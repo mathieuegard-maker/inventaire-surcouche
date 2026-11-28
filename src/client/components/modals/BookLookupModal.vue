@@ -3,6 +3,7 @@
      Partagée entre PhotoItemModal.vue ("Ce n'est pas la bonne référence") et BookEditView.vue ("Ce n'est pas le bon livre"). -->
 <script setup lang="ts">
 import { ref, watch } from 'vue';
+import { Camera } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
 import CameraBarcodeModal from './CameraBarcodeModal.vue';
 import { apiRequest, ApiClientError } from '../../api/client';
@@ -88,13 +89,11 @@ function buildHints(): BookLookupHints {
 function handlePickerDetected(isbn13: string): void {
   manualIsbn.value = isbn13;
   pickerCameraOpen.value = false;
-  if (props.mode === 'pick') {
-    void handleSubmit();
-  }
+  void handleSubmit({ isbn: isbn13 });
 }
 
-async function handleSubmit(): Promise<void> {
-  const hints = buildHints();
+async function handleSubmit(overrideHints?: BookLookupHints): Promise<void> {
+  const hints = overrideHints ?? buildHints();
   if (props.mode === 'retry') {
     emit('submit-hints', hints);
     return;
@@ -126,8 +125,33 @@ async function handleSubmit(): Promise<void> {
     @close="emit('close')"
   >
     <div class="ds-stack">
-      <form id="book-lookup-modal-form" class="ds-stack" @submit.prevent="handleSubmit">
+      <form id="book-lookup-modal-form" class="ds-stack" @submit.prevent="handleSubmit()">
         <p class="ds-text-muted">{{ description || t('scan.photoManualHintDesc') }}</p>
+
+        <div class="lookup-field-row">
+          <div class="ds-field lookup-field-grow">
+            <label class="ds-label" for="lookup-isbn">{{ t('scan.fieldIsbn') }}</label>
+            <input id="lookup-isbn" v-model="manualIsbn" type="text" class="ds-input" />
+          </div>
+          <button
+            type="button"
+            class="ds-btn ds-btn--soft ds-btn--sm lookup-clear-btn"
+            :disabled="searching || busy"
+            :aria-label="t('scan.cameraTitlePicker')"
+            @click="pickerCameraOpen = true"
+          >
+            <Camera :size="18" aria-hidden="true" />
+          </button>
+          <button
+            v-if="manualIsbn"
+            type="button"
+            class="ds-btn ds-btn--ghost ds-btn--sm lookup-clear-btn"
+            :aria-label="t('scan.clearField')"
+            @click="manualIsbn = ''"
+          >
+            ✕
+          </button>
+        </div>
 
         <div class="lookup-field-row">
           <div class="ds-field lookup-field-grow">
@@ -211,30 +235,6 @@ async function handleSubmit(): Promise<void> {
               ✕
             </button>
           </div>
-        </div>
-
-        <div class="lookup-field-row">
-          <div class="ds-field lookup-field-grow">
-            <label class="ds-label" for="lookup-isbn">{{ t('scan.fieldIsbn') }}</label>
-            <input id="lookup-isbn" v-model="manualIsbn" type="text" class="ds-input" />
-          </div>
-          <button
-            type="button"
-            class="ds-btn ds-btn--sm lookup-clear-btn"
-            :aria-label="t('scan.cameraTitlePicker')"
-            @click="pickerCameraOpen = true"
-          >
-            📷
-          </button>
-          <button
-            v-if="manualIsbn"
-            type="button"
-            class="ds-btn ds-btn--ghost ds-btn--sm lookup-clear-btn"
-            :aria-label="t('scan.clearField')"
-            @click="manualIsbn = ''"
-          >
-            ✕
-          </button>
         </div>
       </form>
 
