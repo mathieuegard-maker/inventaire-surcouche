@@ -223,6 +223,22 @@ export class LibraryRepository {
   }
 
   /**
+   * Retourne uniquement les intégrales possédées du foyer (requête ciblée O(K) au lieu de scanner toute la bibliothèque).
+   */
+  listOwnedIntegralLibraryBooks(libraryId: string): LibraryBookRow[] {
+    return this.db.all<LibraryBookRow>(
+      `SELECT lb.*
+       FROM library_books lb
+       JOIN books b ON b.id = lb.book_id
+       WHERE lb.library_id = ?
+         AND lb.status = 'owned'
+         AND lb.deleted_at IS NULL
+         AND (b.is_integral = 1 OR lb.overrides_json LIKE '%"isIntegral":true%')`,
+      [libraryId]
+    );
+  }
+
+  /**
    * Met à jour le statut de possession/wishlist d'un livre dans le foyer
    * SANS JAMAIS écraser `overrides_json` (primauté absolue Couche 3).
    */

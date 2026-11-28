@@ -931,4 +931,84 @@ describe('POST /api/me/import — Import CSV / JSON / Excel (.xlsx) à pivot ISB
     expect(headerLine).toContain('Scénaristes;Dessinateurs;Coloristes');
     expect(csvExportText).toContain('Stephen Desberg;Enrico Marini;Enrico Marini');
   });
+
+  it('reprend automatiquement au point d’arrêt (checkpoint) après un redémarrage sans repartir de zéro', async () => {
+    const cookie = await registerUser('ResumeImportUser', 'resume@biblio.test');
+    const csv =
+      'ISBN;Titre\r\n' +
+      '9782871293019;La Marque du diable\r\n' +
+      '9782205051230;Quelque part entre les ombres\r\n';
+
+    const impRes = await appCtx.app.request('/api/me/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        filename: 'reprise.csv',
+        contentBase64: Buffer.from(csv, 'utf8').toString('base64'),
+        defaultStatus: 'owned'
+      })
+    });
+    expect(impRes.status).toBe(202);
+    const { job } = (await impRes.json()) as { job: { id: string } };
+
+    // Simule un arrêt brutal après le traitement de la 1re ligne (1 item déjà persisté dans result_json)
+    const partialResult: CollectionImportResultPayload = {
+      filename: 'reprise.csv',
+      totalRows: 2,
+      importedCount: 1,
+      resolvedByIsbnCount: 1,
+      resolvedBySearchCount: 0,
+      skippedCount: 0,
+      unmatchedCount: 0,
+      unmatched: [],
+      items: [
+        {
+          rowNumber: 2,
+          input: {
+            isbn: '9782871293019',
+            title: 'La Marque du diable',
+            series: null,
+            volumeNumber: null,
+            author: null,
+            publisher: null,
+            isIntegral: null,
+            includedVolumes: [],
+            testCategory: null,
+            notes: null,
+            inputProfile: 'isbn_title'
+          },
+          status: 'matched',
+          resolutionChannel: 'isbn_direct',
+          unmatchedReason: null,
+          durationMs: 12,
+          resolvedBookId: 'bk_already_done',
+          resolvedIsbn13: '9782871293019',
+          snapshot: null
+        }
+      ]
+    };
+    db.run('UPDATE background_jobs SET progress_done = 1, result_json = ? WHERE id = ?', [
+      JSON.stringify(partialResult),
+      job.id
+    ]);
+
+    // Exécute le worker : doit reprendre uniquement à la ligne 2 (index 1) et ne PAS ré-importer la ligne 1 !
+    while (await appCtx.worker.processNextJob()) {
+      // exécution
+    }
+
+    const finalJob = appCtx.repos.jobRepo.findJobById(job.id)!;
+    expect(finalJob.status).toBe('done');
+    expect(finalJob.progress_done).toBe(2);
+    const finalResult = JSON.parse(finalJob.result_json!) as CollectionImportResultPayload;
+    expect(finalResult.importedCount).toBe(2);
+    expect(finalResult.items).toHaveLength(2);
+    expect(finalResult.items?.[0].resolvedBookId).toBe('bk_already_done');
+    expect(finalResult.items?.[1].resolvedIsbn13).toBe('9782205051230');
+
+    // Seule la ligne 2 a été ingérée lors de la reprise (ligne 1 sautée grâce au checkpoint)
+    const pullRes = await appCtx.app.request('/api/sync/pull', { headers: { cookie } });
+    const pullBody = (await pullRes.json()) as { books: Array<{ primaryIsbn13: string }> };
+    expect(pullBody.books.map((b) => b.primaryIsbn13)).toEqual(['9782205051230']);
+  });
 });

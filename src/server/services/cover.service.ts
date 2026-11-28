@@ -8,6 +8,9 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import sharp from 'sharp';
+// Désactive le cache natif libvips et borne la concurrence C++ pour éviter toute rétention RAM lors des gros imports
+sharp.cache(false);
+sharp.concurrency(2);
 import {
   computeDHashFromRgba,
   DEFAULT_DHASH_THRESHOLD,

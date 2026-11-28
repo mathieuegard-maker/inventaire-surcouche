@@ -12,6 +12,7 @@ services:
       PORT: "3000"
       DATA_DIR: /data
       SQLITE_TMPDIR: /data
+      NODE_OPTIONS: "--max-old-space-size=700"
       CRON_ENABLED: "true"
       CRON_INTERVAL_MINUTES: "60"
     ports:
@@ -25,4 +26,4 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    mem_limit: 512m
+    mem_limit: 1024m
