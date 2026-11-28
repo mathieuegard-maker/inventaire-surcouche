@@ -90,9 +90,11 @@ Ce document s'applique à **toute session de travail** sur ce dépôt. Son but e
 ---
 
 ## 6. Infrastructure, Migrations SQL & Exploitation Serveur (Debian + Docker)
-* **Production :** serveur personnel Debian 13 Trixie (Dell OptiPlex 3060 Micro), dossier `/srv/docker/inventaire-surcouche`, URL publique `https://mabibliocloud.fr`.
-* **Réseau impératif :** trafic public via **Cloudflare Tunnel (`cloudflared`)** vers `127.0.0.1:8082` → port `3000` du conteneur `biblio-collection-app` (non-root `node`, `cap_drop: [ALL]`, `no-new-privileges`, `mem_limit: 512m`).
-  * **Ne jamais** utiliser `docker-compose.yml` (Caddy) ni toucher aux ports `80`, `443` ou `8081` (`effectif_MAR`). Toujours utiliser `docker-compose.tunnel.yml`.
+* **Production (`main`) :** serveur personnel Debian 13 Trixie (Dell OptiPlex 3060 Micro), dossier `/srv/docker/inventaire-surcouche`, URL publique `https://mabibliocloud.fr`, conteneur `biblio-collection-app` sur `127.0.0.1:8082`.
+* **Pré-production / Dev (`dev`) :** dossier isolé `/srv/docker/inventaire-surcouche-dev`, URL privée `https://dev.mabibliocloud.fr` (protégée par **Cloudflare Access**), conteneur `biblio-collection-dev` sur `127.0.0.1:8083`, `APP_ENV=dev`, `CRON_ENABLED=false` (zéro mail/push parasite, `X-Robots-Tag: noindex`, manifeste PWA `Ma Biblio DEV` + badge UI `DEV`). Clonage ponctuel prod → dev (lecture seule sur prod, sessions/push purgés dans dev) via `scripts/clone-prod-to-dev.sh`.
+* **Flux Git obligatoire (`dev` → `main`) :** développer et tester d'abord sur la branche `dev` déployée sur `dev.mabibliocloud.fr` ; ne fusionner sur `main` et déployer en production qu'après validation.
+* **Réseau impératif :** trafic via **Cloudflare Tunnel (`cloudflared`)** vers `127.0.0.1:8082` (prod) et `127.0.0.1:8083` (dev) → port `3000` des conteneurs (non-root `node`, `cap_drop: [ALL]`, `no-new-privileges`, `mem_limit: 512m`).
+  * **Ne jamais** utiliser `docker-compose.yml` (Caddy) ni toucher aux ports `80`, `443` ou `8081` (`effectif_MAR`). Toujours utiliser `docker-compose.tunnel.yml` (paramétré via `.env`).
 * **Données & Sauvegardes :** `/srv/docker/inventaire-surcouche/data/` (`biblio.sqlite` + `covers/`) monté sur `/data` (ignoré par Git). Sauvegarde quotidienne à 03h00 vers Google Drive (`/srv/backups/backup-serveur.sh`) + sauvegarde automatique avant migration dans `deploy.sh`.
 * **Migrations SQL incrémentales strictes :** ne **jamais** modifier une migration déjà appliquée ; toute évolution de schéma crée un nouveau fichier `migrations/XXXX_*.sql` testé automatiquement de `0001` à `N` sur SQLite `:memory:`.
 * **Zéro secret dans Git :** `ADMIN_EMAIL`, `JWT_SECRET`, `GEMINI_API_KEY`, `RESEND_API_KEY` et `VAPID_PRIVATE_JWK` vivent uniquement dans `/srv/docker/inventaire-surcouche/.env` sur le serveur.

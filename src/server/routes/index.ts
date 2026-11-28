@@ -79,6 +79,7 @@ export function createApiRouter(deps: ApiRouterDeps) {
     c.json({
       ok: true,
       version: APP_VERSION,
+      env: deps.config.appEnv,
       mode: 'self-hosted-sqlite',
       uptimeSec: Math.floor((Date.now() - deps.startedAt) / 1000)
     })

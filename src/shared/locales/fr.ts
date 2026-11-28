@@ -5,6 +5,8 @@ export const fr = {
   app: {
     title: 'Ma Bibliothèque Cloud',
     shortTitle: 'Ma Biblio',
+    devEnvBadge: 'DEV',
+    devEnvBanner: 'Environnement de test (DEV) — base isolée de la production',
     loading: 'Chargement...',
     offlineBanner: 'Mode hors-ligne actif — vos actions seront synchronisées dès le retour du réseau.',
     onlineRestored: 'Connexion rétablie : synchronisation en cours...',

@@ -78,7 +78,17 @@ export function createApp(options: CreateAppOptions) {
     if (c.req.header('x-forwarded-proto') === 'https' || options.config.nodeEnv === 'production') {
       c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
+    if (options.config.appEnv === 'dev') {
+      c.header('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
   });
+
+  if (options.config.appEnv === 'dev') {
+    app.get('/robots.txt', (c) => {
+      c.header('Cache-Control', 'no-cache');
+      return c.text('User-agent: *\nDisallow: /\n', 200);
+    });
+  }
 
   // Repositories SQL standard
   const userRepo = new UserRepository(options.db);
@@ -459,6 +469,7 @@ export function createApp(options: CreateAppOptions) {
     c.json({
       ok: true,
       version: APP_VERSION,
+      env: options.config.appEnv,
       mode: 'self-hosted-sqlite',
       uptimeSec: Math.floor((Date.now() - startedAt) / 1000)
     })

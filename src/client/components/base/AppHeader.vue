@@ -4,10 +4,12 @@ import { computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { BookOpen, Home, Library, Search, User, Users } from '@lucide/vue';
 import { useAuthStore } from '../../stores/auth.store';
+import { isDevEnvironment } from '../../utils/env.util';
 import { t } from '../../../shared/locales';
 
 const route = useRoute();
 const authStore = useAuthStore();
+const isDevEnv = isDevEnvironment();
 
 const unreadAlerts = computed(() => authStore.profile?.unreadAlertsCount ?? 0);
 
@@ -40,6 +42,9 @@ function isLinkActive(to: string): boolean {
     <router-link to="/dashboard" class="app-header__brand">
       <BookOpen :size="20" :stroke-width="2.1" class="app-header__brand-icon" aria-hidden="true" />
       <span>{{ t('app.title') }}</span>
+      <span v-if="isDevEnv" class="app-header__env-badge" :title="t('app.devEnvBanner')">
+        {{ t('app.devEnvBadge') }}
+      </span>
     </router-link>
 
     <nav class="app-header__nav" :aria-label="t('nav.menuOpen')">
@@ -74,6 +79,20 @@ function isLinkActive(to: string): boolean {
 .app-header__brand-icon {
   color: var(--accent);
   flex-shrink: 0;
+}
+
+.app-header__env-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--status-wish-bg);
+  color: var(--status-wish-text);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
 }
 
 .app-header__badge {

@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  APP_ENV: z.enum(['production', 'dev']).default('production'),
   HOST: z.string().default('0.0.0.0'),
   PORT: z.coerce.number().int().positive().default(3000),
   DATA_DIR: z.string().default('./data'),
@@ -34,6 +35,7 @@ const envSchema = z.object({
 
 export interface ServerConfig {
   nodeEnv: 'development' | 'production' | 'test';
+  appEnv: 'production' | 'dev';
   host: string;
   port: number;
   dataDir: string;
@@ -65,6 +67,7 @@ export function loadServerConfig(rawEnv: Record<string, string | undefined> = pr
   const dataDir = path.resolve(parsed.DATA_DIR);
   return {
     nodeEnv: parsed.NODE_ENV,
+    appEnv: parsed.APP_ENV,
     host: parsed.HOST,
     port: parsed.PORT,
     dataDir,

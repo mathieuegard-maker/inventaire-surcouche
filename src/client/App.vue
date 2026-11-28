@@ -9,12 +9,14 @@ import { useAuthStore } from './stores/auth.store';
 import { useUiStore } from './stores/ui.store';
 import { useJobsStore } from './stores/jobs.store';
 import { useLibraryStore } from './stores/library.store';
+import { isDevEnvironment } from './utils/env.util';
 import { t } from '../shared/locales';
 
 const authStore = useAuthStore();
 const uiStore = useUiStore();
 const jobsStore = useJobsStore();
 const libraryStore = useLibraryStore();
+const isDevEnv = isDevEnvironment();
 
 watch(
   () => authStore.isAuthenticated,
@@ -48,6 +50,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="app-shell">
+    <div v-if="isDevEnv && !authStore.isAuthenticated" class="dev-env-strip" role="status">
+      {{ t('app.devEnvBanner') }}
+    </div>
     <AppHeader v-if="authStore.isAuthenticated" />
     <ActivityBanner />
 
@@ -61,3 +66,15 @@ onBeforeUnmount(() => {
     />
   </div>
 </template>
+
+<style scoped>
+.dev-env-strip {
+  padding: var(--space-1) var(--space-3);
+  text-align: center;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: var(--status-wish-bg);
+  color: var(--status-wish-text);
+  border-bottom: 1px solid var(--border-subtle);
+}
+</style>

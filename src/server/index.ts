@@ -50,15 +50,59 @@ app.use('/manifest.webmanifest', async (c, next) => {
   }
 });
 
+const indexHtmlPath = path.join(config.staticDir, 'index.html');
+const manifestPath = path.join(config.staticDir, 'manifest.webmanifest');
+
+function renderIndexHtml(): string | null {
+  if (!fs.existsSync(indexHtmlPath)) return null;
+  let html = fs.readFileSync(indexHtmlPath, 'utf-8');
+  if (config.appEnv === 'dev') {
+    html = html
+      .replace(/<title>[^<]*<\/title>/i, '<title>Ma Bibliothèque Cloud — DEV</title>')
+      .replace('</head>', '  <meta name="biblio-env" content="dev" />\n  </head>');
+  }
+  return html;
+}
+
+if (config.appEnv === 'dev') {
+  // Manifeste PWA dédié pour installer l'icône DEV côte à côte avec la prod sur mobile
+  app.get('/manifest.webmanifest', (c) => {
+    if (!fs.existsSync(manifestPath)) {
+      return c.text('Manifest introuvable.', 404);
+    }
+    const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf-8')) as Record<string, unknown>;
+    const devManifest = {
+      ...raw,
+      id: '/?env=dev',
+      name: 'Ma Bibliothèque Cloud (DEV)',
+      short_name: 'Ma Biblio DEV',
+      theme_color: '#b45309'
+    };
+    c.header('Content-Type', 'application/manifest+json; charset=utf-8');
+    c.header('Cache-Control', 'no-cache');
+    return c.body(JSON.stringify(devManifest), 200);
+  });
+
+  for (const entryPath of ['/', '/index.html']) {
+    app.get(entryPath, (c) => {
+      const html = renderIndexHtml();
+      if (!html) {
+        return c.text('Frontend build (dist/index.html) introuvable. Exécutez npm run build.', 503);
+      }
+      c.header('Cache-Control', 'no-cache, no-store, must-revalidate');
+      return c.html(html);
+    });
+  }
+}
+
 app.use('/*', serveStatic({ root: staticRootRel }));
 
-const indexHtmlPath = path.join(config.staticDir, 'index.html');
 app.get('*', (c) => {
   if (c.req.path.startsWith('/api/')) {
     return c.json({ error: { code: 'NOT_FOUND', message: 'Route API introuvable.' } }, 404);
   }
-  if (fs.existsSync(indexHtmlPath)) {
-    const html = fs.readFileSync(indexHtmlPath, 'utf-8');
+  const html = renderIndexHtml();
+  if (html) {
     c.header('Cache-Control', 'no-cache');
     return c.html(html);
   }
