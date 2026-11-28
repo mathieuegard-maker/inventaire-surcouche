@@ -54,6 +54,7 @@ import { BackgroundWorker } from './workers/background-worker';
 import { CronScheduler } from './workers/cron-scheduler';
 import { createApiRouter } from './routes';
 import { handleServerError } from './middleware/error.middleware';
+import { createCsrfOriginMiddleware } from './middleware/csrf-origin.middleware';
 import { extractClientIp, type DnsLookupFn } from './utils/ssrf-guard.util';
 
 export interface CreateAppOptions {
@@ -74,9 +75,26 @@ export function createApp(options: CreateAppOptions) {
 
   app.onError(handleServerError);
 
-  // En-têtes de sécurité & Permissions Caméra PWA
+  // En-têtes de sécurité, CSP stricte (SEC-11) & Permissions Caméra PWA
+  const CONTENT_SECURITY_POLICY = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self' blob: data:",
+    "media-src 'self' blob:",
+    "worker-src 'self' blob:",
+    "manifest-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'"
+  ].join('; ');
+
   app.use('*', async (c, next) => {
     await next();
+    c.header('Content-Security-Policy', CONTENT_SECURITY_POLICY);
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('X-Frame-Options', 'DENY');
     c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -111,6 +129,29 @@ export function createApp(options: CreateAppOptions) {
 
   // Référence différée vers securityMonitor (instancié après notificationService)
   let securityMonitorRef: SecurityMonitorService | null = null;
+
+  // SEC-11 : Défense CSRF en profondeur sur toutes les mutations /api/* (Origin / Referer / Sec-Fetch-Site)
+  app.use(
+    '/api/*',
+    createCsrfOriginMiddleware({
+      nodeEnv: options.config.nodeEnv,
+      onBlocked: (info) => {
+        securityMonitorRef?.recordEvent({
+          eventType: 'CSRF_ORIGIN_BLOCKED',
+          severity: 'high',
+          clientIp: info.clientIp,
+          route: info.route,
+          details: {
+            origin: info.origin,
+            referer: info.referer,
+            secFetchSite: info.secFetchSite,
+            expectedHost: info.expectedHost,
+            reason: info.reason
+          }
+        });
+      }
+    })
+  );
 
   // SEC-06 : limites globales de taille de corps HTTP (anti-OOM)
   const LARGE_BODY_ROUTES = new Set([

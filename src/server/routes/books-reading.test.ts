@@ -156,21 +156,56 @@ describe('Jalon 4 — Fiche Livre, Primauté Couche 3, Lecture Individuelle, Int
     });
     const customCover = ((await upCustom.json()) as { coverKey: string }).coverKey;
 
-    // Création d'un livre de série avec couverture catalogue
-    const created = await appCtx.app.request('/api/books/manual', {
+    // Création d'un livre de série du Catalogue Central (`private_library_id = NULL`) avec couverture catalogue
+    const now = new Date().toISOString();
+    const thorgalSeries = appCtx.repos.catalogRepo.createSeries({
+      id: 'ser_thorgal_central',
+      franchiseId: null,
+      canonicalName: 'Thorgal',
+      normalizedKey: 'thorgal',
+      editionSignature: 'default',
+      aliases: ['Thorgal'],
+      primaryAuthors: ['Jean Van Hamme', 'Grzegorz Rosinski'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+    const centralBook = appCtx.repos.catalogRepo.upsertBookAutomatic({
+      id: 'bk_thorgal_t1_central',
+      workCanonicalId: 'auto:thorgal:1',
+      seriesId: thorgalSeries.id,
+      title: 'Thorgal : La Magicienne trahie',
+      normalizedTitle: 'thorgal la magicienne trahie',
+      volumeNumber: 1,
+      volumeLabel: '1',
+      sortOrder: 1,
+      isHorsSerie: false,
+      isIntegral: false,
+      includedVolumes: [],
+      authors: ['Jean Van Hamme', 'Grzegorz Rosinski'],
+      scriptwriters: ['Jean Van Hamme'],
+      illustrators: ['Grzegorz Rosinski'],
+      publisher: 'Le Lombard',
+      collectionName: null,
+      publishYear: '1980',
+      pageCount: 48,
+      description: null,
+      language: 'fr',
+      mainCategory: 'BD',
+      subgenres: [],
+      coverKey: catCover,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    const bookId = centralBook.id;
+    const addStatusRes = await appCtx.app.request('/api/library/books/batch-status', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: cookie1 },
-      body: JSON.stringify({
-        title: 'Thorgal : La Magicienne trahie',
-        authors: ['Jean Van Hamme', 'Grzegorz Rosinski'],
-        seriesName: 'Thorgal',
-        volumeNumber: 1,
-        oneShot: false,
-        coverKey: catCover,
-        ownershipStatus: 'owned'
-      })
+      body: JSON.stringify({ bookIds: [bookId], status: 'owned' })
     });
-    const bookId = ((await created.json()) as { book: { id: string } }).book.id;
+    expect(addStatusRes.status).toBe(200);
 
     // Surcharge Couche 3 par Foyer 1 (couverture personnalisée + titre personnalisé)
     const patchRes = await appCtx.app.request(`/api/library/books/${bookId}`, {

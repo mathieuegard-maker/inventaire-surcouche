@@ -118,6 +118,7 @@ export class SearchService {
       authorNorm: cleanAuthorIn ? normalizeTextKey(cleanAuthorIn) : undefined,
       collectionNorm: input.collection?.trim() ? normalizeTextKey(input.collection) : undefined,
       publisherNorm: input.publisher?.trim() ? normalizeTextKey(input.publisher) : undefined,
+      viewerLibraryId: input.libraryId,
       limit: 40
     });
 
@@ -136,7 +137,7 @@ export class SearchService {
     });
 
     const localSeries: SeriesView[] = local.series.map((sRow) => {
-      const seriesBooks = this.catalogRepo.listBooksBySeriesId(sRow.id);
+      const seriesBooks = this.catalogRepo.listBooksBySeriesId(sRow.id, input.libraryId);
       const mergedSeriesViews = seriesBooks.map((sb) =>
         this.ingestionService.buildMergedBookView(sb, this.libraryRepo.findLibraryBook(input.libraryId, sb.id))
       );

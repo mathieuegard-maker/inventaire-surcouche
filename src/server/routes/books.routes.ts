@@ -43,6 +43,7 @@ export function createBooksRoutes(deps: {
     const outcome = deps.libraryService.createManualBook({
       libraryId: auth.libraryId,
       userId: auth.userId,
+      isAdmin: auth.isAdmin,
       ...body
     });
     return c.json({ ok: true, ...outcome }, 201);
@@ -78,7 +79,7 @@ export function createBooksRoutes(deps: {
   router.get('/:bookId', (c) => {
     const auth = c.get('auth')!;
     const bookId = c.req.param('bookId');
-    const detail = deps.libraryService.getBookDetail(auth.libraryId, auth.userId, bookId);
+    const detail = deps.libraryService.getBookDetail(auth.libraryId, auth.userId, bookId, auth.isAdmin);
     return c.json({ ok: true, ...detail });
   });
 

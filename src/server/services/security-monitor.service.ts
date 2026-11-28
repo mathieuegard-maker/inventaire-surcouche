@@ -17,6 +17,7 @@ export type SecurityEventType =
   | 'AUTH_RATE_LIMITED'
   | 'SOCIAL_TOKEN_BRUTEFORCE'
   | 'ADMIN_FORBIDDEN_PROBE'
+  | 'CSRF_ORIGIN_BLOCKED'
   | 'QUOTA_BYPASS_ATTEMPT'
   | 'PAYLOAD_FLOOD';
 
@@ -26,6 +27,7 @@ const EVENT_LABELS_FR: Record<SecurityEventType, string> = {
   AUTH_RATE_LIMITED: 'Rafale bloquée sur l’authentification',
   SOCIAL_TOKEN_BRUTEFORCE: 'Rafale bloquée sur les codes Foyer/Amis',
   ADMIN_FORBIDDEN_PROBE: 'Tentative d’accès non autorisé à /api/admin',
+  CSRF_ORIGIN_BLOCKED: 'Requête mutante bloquée (origine CSRF invalide)',
   QUOTA_BYPASS_ATTEMPT: 'Tentative de contournement quota Photo IA',
   PAYLOAD_FLOOD: 'Requête surdimensionnée rejetée (413)'
 };

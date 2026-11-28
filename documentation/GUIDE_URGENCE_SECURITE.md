@@ -2,7 +2,7 @@
 
 > **Document autonome à conserver dans votre cloud privé (iCloud, Dropbox, gestionnaire de mots de passe) pour pouvoir réagir en 30 secondes depuis votre téléphone ou votre ordinateur, même dans 6 mois sans aucun autre contexte.**
 >
-> *Dernière mise à jour : version `v2.12.0` (Vague 1 Sécurité + `SecurityMonitorService`).*
+> *Dernière mise à jour : version `v2.13.0` (Vagues 1 & 2 Sécurité + `SecurityMonitorService`).*
 
 ---
 
@@ -57,6 +57,7 @@ Chaque notification Push indique un **code d'événement exact** et l'**adresse 
 | **`AUTH_RATE_LIMITED`** | **Push immédiat** *(ÉLEVÉ)* | Une IP a dépassé la limite d'appels sur `/login` (>10/15 min), `/register` (>3/h), `/forgot-password` (>5/15 min) ou `/reset-password` (>10/15 min). | **Moyen à élevé** (force brute de mot de passe ou bot qui crée des comptes). | **1.** Si 1 seule alerte isolée : surveiller (un proche a peut-être tapé son mauvais mot de passe 10 fois).<br>**2.** Si répétée ou IP inconnue : **bloquer l'IP dans Cloudflare WAF** (**Fiche B**).<br>**3.** Si rafale multi-IPs : activer **Under Attack Mode** (**Fiche B**). | Vérifier dans `/admin → Utilisateurs` si des comptes spam ont été créés avant le blocage et les supprimer/bannir. |
 | **`SOCIAL_TOKEN_BRUTEFORCE`** | **Push immédiat** *(ÉLEVÉ)* | Une IP a testé en rafale des codes Foyer (`FAM-...`) ou liens Amis (`PUB-...`) (>15 essais / 15 min ou >60 consultations `/share/`). | **Moyen** (tentative de deviner un code Foyer/Amis ; impossible avec les nouveaux codes 96 bits). | **1.** Bloquer l'IP dans Cloudflare WAF (**Fiche B**).<br>**2.** Vérifier dans *Partage & Amis* que vos anciens codes courts à 8 caractères ont bien été régénérés en codes longs (**Fiche D**). | Si un intrus avait rejoint un foyer via un ancien code court, le détacher / bannir et régénérer `FAM-` + `PUB-`. |
 | **`ADMIN_FORBIDDEN_PROBE`** | **Push immédiat** *(à partir de 2 sondes / 15 min)* | Un utilisateur connecté **non-admin** a appelé `/api/admin/*` au moins 2 fois (refusé en `403`). | **Élevé** (utilisateur curieux ou malveillant qui sonde l'interface d'administration). | **1.** Consulter `/admin → Logs` (filtre `security`) pour identifier l'utilisateur et son IP.<br>**2.** **Bannir le compte** si inconnu + **bloquer l'IP** (**Fiche B**). | Aucune donnée admin n'a pu sortir (middleware strict `isAdmin`). |
+| **`CSRF_ORIGIN_BLOCKED`** | **Push immédiat** *(ÉLEVÉ)* | Une requête mutante (`POST`/`PUT`/`PATCH`/`DELETE`) est arrivée depuis une origine externe ou un autre sous-domaine (refusée en `403`). | **Moyen à élevé** (tentative de CSRF ou outil externe pointant vers votre API). | **1.** Vérifier l'IP et l'`Origin` dans `/admin → Logs` (filtre `security`).<br>**2.** Si récurrente ou origine suspecte : **bloquer l'IP dans Cloudflare WAF** (**Fiche B**). | Aucune modification n'a pu être appliquée (bloquée avant exécution). |
 | **`QUOTA_BYPASS_ATTEMPT`** | **Digest mail quotidien** *(MOYEN)* | Un utilisateur a tenté de relancer `retry-ocr` sur un lot Photo IA déjà réussi (`done`) ou plus de 3 fois sur une erreur. Bloqué en `409`/`429`. | **Faible** (tentative d'abus du quota Gemini, bloquée). | Lire tranquillement le digest du matin. Si récurrent par le même compte : bannir le compte depuis `/admin`. | Contrôler l'usage API sur Google AI Studio si nécessaire. |
 | **`PAYLOAD_FLOOD`** | **Digest mail quotidien** *(MOYEN)* | Une requête surdimensionnée (>1 Mo sur route standard ou >20 Mo sur upload) a été rejetée immédiatement en `413`. | **Faible** (tentative de saturation RAM ou bug client, bloquée). | Si isolé : rien à faire. Si dizaines d'occurrences de la même IP : bloquer l'IP (**Fiche B**). | Vérifier la santé du serveur (`docker stats --no-stream`). |
 | **Scénario hors-Push : Comportement anormal / Compromission suspectée** | *Constaté par vous* | Connexion suspecte, livres modifiés à votre insu, facture/quota Gemini qui explose, ou doute grave sur la sécurité du serveur. | **Critique** | **Couper immédiatement la route Tunnel** (**Fiche A**) ou `docker stop biblio-collection-app` (**Fiche C**). | Suivre l'intégralité de la **Fiche C** (inspection) + **Fiche D** (révocation totale des sessions, rotation des secrets, restauration sauvegarde si besoin). |
@@ -146,16 +147,11 @@ ssh serveur "docker logs --tail 100 biblio-collection-app"
 * *Effet immédiat :* ses sessions actives sont détruites à la seconde et il ne peut plus se reconnecter.
 
 #### 2. Déconnecter instantanément TOUS les utilisateurs (révocation globale des sessions)
-Utile si vous soupçonnez un vol de cookie de session ou de `JWT_SECRET` :
+Utile si vous soupçonnez un vol de cookie de session (toutes les sessions reposent sur des jetons aléatoires SHA-256 stockés uniquement dans `sessions`) :
 ```bash
 ssh serveur "docker exec biblio-collection-app node -e \"const D=require('better-sqlite3');const db=new D('/data/biblio.sqlite');const r=db.prepare('DELETE FROM sessions').run();console.log('Sessions supprimées:', r.changes);\""
 ```
-Si vous voulez aussi renouveler la clé `JWT_SECRET` :
-1. `ssh serveur "nano /srv/docker/inventaire-surcouche/.env"` → remplacez `JWT_SECRET` par une nouvelle chaîne aléatoire (`openssl rand -hex 32`).
-2. Recréez le conteneur :
-   ```bash
-   ssh serveur "cd /srv/docker/inventaire-surcouche && docker compose -f docker-compose.tunnel.yml up -d --force-recreate"
-   ```
+*Effet immédiat :* tous les appareils connectés doivent se ré-authentifier avec leur mot de passe.
 
 #### 3. Régénérer vos codes Foyer (`FAM-`) et Amis (`PUB-`)
 * Dans l'application : **Partage & Amis** → cliquez sur **Régénérer** pour le code Foyer et/ou le lien de partage Amis (seul le propriétaire du foyer peut le faire).

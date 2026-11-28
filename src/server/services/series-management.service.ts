@@ -125,7 +125,7 @@ export class SeriesManagementService {
   }
 
   private buildBookViewsForSeries(libraryId: string, userId: string, seriesId: string): BookView[] {
-    const catalogBooks = this.catalogRepo.listBooksBySeriesId(seriesId);
+    const catalogBooks = this.catalogRepo.listBooksBySeriesId(seriesId, libraryId);
     const seenIds = new Set(catalogBooks.map((b) => b.id));
 
     // Inclut aussi les livres rattachés à cette série uniquement en Couche 3 Foyer (`overrides_json.seriesId`)
@@ -306,9 +306,9 @@ export class SeriesManagementService {
     const cleanInputIsbn = input.isbn13 ? isbnUtil.normalizeToIsbn13(input.isbn13) : null;
 
     // 1. Chercher une intégrale déjà existante dans cette série (par ISBN ou même plage de tomes)
-    const seriesBooks = this.catalogRepo.listBooksBySeriesId(series.id);
+    const seriesBooks = this.catalogRepo.listBooksBySeriesId(series.id, input.libraryId);
     let targetBook =
-      (cleanInputIsbn ? this.catalogRepo.findBookByIsbn13(cleanInputIsbn) : null) ??
+      (cleanInputIsbn ? this.catalogRepo.findBookByIsbn13(cleanInputIsbn, input.libraryId) : null) ??
       seriesBooks.find((b) => {
         if (b.is_integral !== 1) return false;
         const existingVols = parseIncludedVolumeNumbers(parseJsonArray(b.included_volumes_json));
@@ -475,7 +475,7 @@ export class SeriesManagementService {
 
     const bookIdSet = new Set(input.bookIds);
     if (input.mergeEntireSourceSeriesId) {
-      const sourceBooks = this.catalogRepo.listBooksBySeriesId(input.mergeEntireSourceSeriesId);
+      const sourceBooks = this.catalogRepo.listBooksBySeriesId(input.mergeEntireSourceSeriesId, input.libraryId);
       for (const b of sourceBooks) bookIdSet.add(b.id);
       // Inclure également les livres rattachés à la série source en Couche 3 (fusions en cascade)
       for (const lr of this.libraryRepo.listLibraryBooks(input.libraryId)) {
@@ -490,7 +490,7 @@ export class SeriesManagementService {
     const targetId = targetSeries.id;
     const targetName = targetSeries.canonical_name;
     const existingTargetBooks = input.mergeEntireSourceSeriesId
-      ? this.catalogRepo.listBooksBySeriesId(targetId)
+      ? this.catalogRepo.listBooksBySeriesId(targetId, input.libraryId)
       : [];
 
     this.db.transaction(() => {
@@ -611,7 +611,7 @@ export class SeriesManagementService {
       return { authorName: cleanName, series: [], books: [], externalSeries: [], externalBooks: [] };
     }
 
-    const found = this.catalogRepo.searchLocalCatalog({ authorNorm, limit: 200 });
+    const found = this.catalogRepo.searchLocalCatalog({ authorNorm, viewerLibraryId: libraryId, limit: 200 });
     const activeLoans = this.loanRepo.listActiveLoans(libraryId);
     const loanByBookId = new Map(activeLoans.map((l) => [l.book_id, mapLoanRowToView(l)]));
 

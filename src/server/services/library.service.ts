@@ -235,7 +235,7 @@ export class LibraryService {
       const sRow = this.catalogRepo.findSeriesById(sId);
       if (!sRow) continue;
 
-      const catalogSeriesBooks = this.catalogRepo.listBooksBySeriesId(sId);
+      const catalogSeriesBooks = this.catalogRepo.listBooksBySeriesId(sId, libraryId);
       const seenBookIds = new Set(catalogSeriesBooks.map((b) => b.id));
       for (const libBook of annotatedActiveViews) {
         if (libBook.seriesId === sId && !seenBookIds.has(libBook.id)) {
@@ -437,11 +437,11 @@ export class LibraryService {
 
   // ==================== FICHE LIVRE, COUCHES 3, COUVERTURES & CRÉATION MANUELLE (JALON 4) ====================
 
-  private resolveBookRowByIdOrIsbn(bookIdOrIsbn: string): BookRow | null {
+  private resolveBookRowByIdOrIsbn(bookIdOrIsbn: string, viewerLibraryId?: string | null): BookRow | null {
     const clean = bookIdOrIsbn.trim();
     if (clean.toLowerCase().startsWith('isbn:')) {
       const isbn13 = isbnUtil.normalizeToIsbn13(clean.slice(5));
-      return isbn13 ? this.catalogRepo.findBookByIsbn13(isbn13) : null;
+      return isbn13 ? this.catalogRepo.findBookByIsbn13(isbn13, viewerLibraryId) : null;
     }
     return this.catalogRepo.findBookById(clean);
   }
@@ -500,9 +500,12 @@ export class LibraryService {
     return merged;
   }
 
-  getBookDetail(libraryId: string, userId: string, bookIdOrIsbn: string): BookDetailPayload {
-    const bookRow = this.resolveBookRowByIdOrIsbn(bookIdOrIsbn);
+  getBookDetail(libraryId: string, userId: string, bookIdOrIsbn: string, isAdmin = false): BookDetailPayload {
+    const bookRow = this.resolveBookRowByIdOrIsbn(bookIdOrIsbn, libraryId);
     if (!bookRow) {
+      throw new AppError(404, 'BOOK_NOT_FOUND', 'Ouvrage introuvable.');
+    }
+    if (bookRow.private_library_id && bookRow.private_library_id !== libraryId && !isAdmin) {
       throw new AppError(404, 'BOOK_NOT_FOUND', 'Ouvrage introuvable.');
     }
 
@@ -512,7 +515,7 @@ export class LibraryService {
     if (book.seriesId && !book.hiddenSeriesIds.includes(book.seriesId)) {
       const seriesRow = this.catalogRepo.findSeriesById(book.seriesId);
       if (seriesRow) {
-        const seriesBooks = this.catalogRepo.listBooksBySeriesId(seriesRow.id);
+        const seriesBooks = this.catalogRepo.listBooksBySeriesId(seriesRow.id, libraryId);
         const rawVisibleViews: BookView[] = [];
         for (const sb of seriesBooks) {
           const lr = this.libraryRepo.findLibraryBook(libraryId, sb.id);
@@ -963,6 +966,7 @@ export class LibraryService {
   createManualBook(input: {
     libraryId: string;
     userId: string;
+    isAdmin?: boolean;
     isbn13?: string;
     title: string;
     authors: string[];
@@ -994,8 +998,9 @@ export class LibraryService {
     let savedBookId = '';
 
     this.db.transaction(() => {
-      // Si ISBN déjà présent dans le Catalogue Central, on le réutilise proprement
-      const existingByIsbn = cleanIsbn13 ? this.catalogRepo.findBookByIsbn13(cleanIsbn13) : null;
+      // Si ISBN déjà présent dans le Catalogue Central (ou dans ce foyer), on le réutilise proprement
+      const existingByIsbn = cleanIsbn13 ? this.catalogRepo.findBookByIsbn13(cleanIsbn13, input.libraryId) : null;
+      const isPrivateManual = !input.isAdmin;
 
       let resolvedSeriesId: string | null = null;
       if (!input.oneShot) {
@@ -1036,9 +1041,11 @@ export class LibraryService {
         ? existingByIsbn
         : this.catalogRepo.upsertBookAutomatic({
             id: `bk_${crypto.randomBytes(6).toString('hex')}`,
-            workCanonicalId: cleanIsbn13
-              ? `manual:isbn:${cleanIsbn13}`
-              : `manual:${crypto.randomBytes(6).toString('hex')}`,
+            workCanonicalId: isPrivateManual
+              ? `manual:priv:${input.libraryId}:${crypto.randomBytes(6).toString('hex')}`
+              : cleanIsbn13
+                ? `manual:isbn:${cleanIsbn13}`
+                : `manual:${crypto.randomBytes(6).toString('hex')}`,
             seriesId: resolvedSeriesId,
             title: cleanTitle,
             normalizedTitle: normTitle,
@@ -1064,6 +1071,7 @@ export class LibraryService {
             wikidataQid: null,
             inventaireUri: null,
             sourceOrigin: 'manual',
+            privateLibraryId: isPrivateManual ? input.libraryId : null,
             now
           });
 

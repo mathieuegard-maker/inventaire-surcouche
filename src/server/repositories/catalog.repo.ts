@@ -71,6 +71,7 @@ export interface BookRow {
   wikidata_qid: string | null;
   inventaire_uri: string | null;
   source_origin: BookSourceOrigin;
+  private_library_id?: string | null;
   locked_fields_json: string;
   created_at: string;
   updated_at: string;
@@ -116,6 +117,7 @@ export interface UpsertBookAutomaticInput {
   wikidataQid: string | null;
   inventaireUri: string | null;
   sourceOrigin: BookSourceOrigin;
+  privateLibraryId?: string | null;
   now: string;
 }
 
@@ -370,15 +372,18 @@ export class CatalogRepository {
   }
 
   recountSeriesVolumes(seriesId: string, now: string): number {
-    // Exclut les intégrales du nombre total de tomes unitaires de la série (repli sur total uniquement si la série ne contient que des intégrales)
+    // Exclut les intégrales et les livres manuels privés d'un foyer du total public de la série
     const unitaryRow = this.db.get<{ cnt: number }>(
-      'SELECT COUNT(*) AS cnt FROM books WHERE series_id = ? AND is_integral = 0',
+      'SELECT COUNT(*) AS cnt FROM books WHERE series_id = ? AND private_library_id IS NULL AND is_integral = 0',
       [seriesId]
     );
     const unitaryCnt = Number(unitaryRow?.cnt ?? 0);
     let cnt = unitaryCnt;
     if (cnt === 0) {
-      const totalRow = this.db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM books WHERE series_id = ?', [seriesId]);
+      const totalRow = this.db.get<{ cnt: number }>(
+        'SELECT COUNT(*) AS cnt FROM books WHERE series_id = ? AND private_library_id IS NULL',
+        [seriesId]
+      );
       cnt = Number(totalRow?.cnt ?? 0);
     }
     this.db.run('UPDATE series SET known_volumes_count = ?, updated_at = ? WHERE id = ?', [cnt, now, seriesId]);
@@ -399,11 +404,22 @@ export class CatalogRepository {
     return this.db.get<BookRow>('SELECT * FROM books WHERE wikidata_qid = ? LIMIT 1', [wikidataQid]);
   }
 
-  findBookByIsbn13(isbn13: string): BookRow | null {
+  findBookByIsbn13(isbn13: string, viewerLibraryId?: string | null): BookRow | null {
+    if (viewerLibraryId) {
+      return this.db.get<BookRow>(
+        `SELECT b.* FROM books b
+         JOIN book_editions be ON be.book_id = b.id
+         WHERE be.isbn13 = ?
+           AND (b.private_library_id IS NULL OR b.private_library_id = ?)
+         LIMIT 1`,
+        [isbn13, viewerLibraryId]
+      );
+    }
     return this.db.get<BookRow>(
       `SELECT b.* FROM books b
        JOIN book_editions be ON be.book_id = b.id
        WHERE be.isbn13 = ?
+         AND b.private_library_id IS NULL
        LIMIT 1`,
       [isbn13]
     );
@@ -420,10 +436,20 @@ export class CatalogRepository {
     );
   }
 
-  listBooksBySeriesId(seriesId: string): BookRow[] {
+  listBooksBySeriesId(seriesId: string, viewerLibraryId?: string | null): BookRow[] {
+    if (viewerLibraryId) {
+      return this.db.all<BookRow>(
+        `SELECT * FROM books
+         WHERE series_id = ?
+           AND (private_library_id IS NULL OR private_library_id = ?)
+         ORDER BY COALESCE(sort_order, volume_number, 999999) ASC, title ASC`,
+        [seriesId, viewerLibraryId]
+      );
+    }
     return this.db.all<BookRow>(
       `SELECT * FROM books
        WHERE series_id = ?
+         AND private_library_id IS NULL
        ORDER BY COALESCE(sort_order, volume_number, 999999) ASC, title ASC`,
       [seriesId]
     );
@@ -431,14 +457,14 @@ export class CatalogRepository {
 
   findBookInSeriesByVolume(seriesId: string, volumeNumber: number): BookRow | null {
     return this.db.get<BookRow>(
-      'SELECT * FROM books WHERE series_id = ? AND volume_number = ? AND is_hors_serie = 0 AND is_integral = 0 LIMIT 1',
+      'SELECT * FROM books WHERE series_id = ? AND volume_number = ? AND is_hors_serie = 0 AND is_integral = 0 AND private_library_id IS NULL LIMIT 1',
       [seriesId, volumeNumber]
     );
   }
 
   findBookInSeriesByNormalizedTitle(seriesId: string, normalizedTitle: string): BookRow | null {
     return this.db.get<BookRow>(
-      'SELECT * FROM books WHERE series_id = ? AND normalized_title = ? LIMIT 1',
+      'SELECT * FROM books WHERE series_id = ? AND normalized_title = ? AND private_library_id IS NULL LIMIT 1',
       [seriesId, normalizedTitle]
     );
   }
@@ -460,8 +486,8 @@ export class CatalogRepository {
            authors_json, scriptwriters_json, illustrators_json, colorists_json,
            publisher, collection_name, publish_year, page_count, description, language,
            main_category, subgenres_json, cover_key, wikidata_qid, inventaire_uri,
-           source_origin, locked_fields_json, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
+           source_origin, private_library_id, locked_fields_json, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
         [
           input.id,
           input.workCanonicalId,
@@ -490,6 +516,7 @@ export class CatalogRepository {
           input.wikidataQid,
           input.inventaireUri,
           input.sourceOrigin,
+          input.privateLibraryId ?? null,
           input.now,
           input.now
         ]
@@ -661,6 +688,8 @@ export class CatalogRepository {
          isbn13, book_id, publisher, collection_name, publish_year, page_count, cover_key, source, created_at
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(isbn13) DO UPDATE SET
+         book_id = CASE WHEN book_editions.source = 'manual' AND excluded.source != 'manual' THEN excluded.book_id ELSE book_editions.book_id END,
+         source = CASE WHEN book_editions.source = 'manual' AND excluded.source != 'manual' THEN excluded.source ELSE book_editions.source END,
          publisher = COALESCE(book_editions.publisher, excluded.publisher),
          collection_name = COALESCE(book_editions.collection_name, excluded.collection_name),
          publish_year = COALESCE(book_editions.publish_year, excluded.publish_year),
@@ -682,7 +711,8 @@ export class CatalogRepository {
 
   /**
    * Recherche SQLite exhaustive et propre sur le Catalogue Central (`books` + `book_editions` + `series`).
-   * Zéro concaténation risquée : 100 % paramètres liés `?`.
+   * Filtre strictement les livres manuels privés d'autres foyers (SEC-09) : seuls les livres centraux
+   * (`private_library_id IS NULL`) et ceux du foyer appelant (`viewerLibraryId`) sont visibles.
    */
   searchLocalCatalog(criteria: {
     titleNorm?: string;
@@ -691,18 +721,33 @@ export class CatalogRepository {
     authorNorm?: string;
     collectionNorm?: string;
     publisherNorm?: string;
+    viewerLibraryId?: string | null;
     limit?: number;
   }): { series: SeriesRow[]; books: BookRow[] } {
     const limit = criteria.limit ?? 40;
+    const viewerLib = criteria.viewerLibraryId ?? null;
 
     // 1. Recherche Séries (unifie & et et via extractFranchiseBaseName)
     const seriesClauses: string[] = [];
     const seriesParams: Array<string | number> = [];
 
+    // Masque les séries créées ad-hoc qui ne contiennent que des livres manuels privés d'autres foyers
+    if (viewerLib) {
+      seriesClauses.push(
+        `(is_complete_expanded = 1 OR wikidata_qid IS NOT NULL OR bnf_ensemble_ids_json != '[]' OR EXISTS (SELECT 1 FROM books b_vis WHERE b_vis.series_id = series.id AND (b_vis.private_library_id IS NULL OR b_vis.private_library_id = ?)) OR NOT EXISTS (SELECT 1 FROM books b_any WHERE b_any.series_id = series.id))`
+      );
+      seriesParams.push(viewerLib);
+    } else {
+      seriesClauses.push(
+        `(is_complete_expanded = 1 OR wikidata_qid IS NOT NULL OR bnf_ensemble_ids_json != '[]' OR EXISTS (SELECT 1 FROM books b_vis WHERE b_vis.series_id = series.id AND b_vis.private_library_id IS NULL) OR NOT EXISTS (SELECT 1 FROM books b_any WHERE b_any.series_id = series.id))`
+      );
+    }
+
     const rawSeriesNeedle = criteria.seriesNorm || criteria.titleNorm;
     const seriesNeedle = rawSeriesNeedle
       ? rawSeriesNeedle.replace(/\s*&\s*/g, ' et ').replace(/\s+/g, ' ').trim()
       : undefined;
+    const hasSeriesFilter = Boolean(seriesNeedle);
     if (seriesNeedle) {
       seriesClauses.push('(normalized_key LIKE ? OR lower(canonical_name) LIKE ? OR lower(aliases_json) LIKE ?)');
       const pat = `%${seriesNeedle}%`;
@@ -710,14 +755,15 @@ export class CatalogRepository {
     }
 
     let seriesRows: SeriesRow[] = [];
-    if (seriesClauses.length > 0) {
+    if (hasSeriesFilter) {
       seriesRows = this.db.all<SeriesRow>(
         `SELECT * FROM series WHERE ${seriesClauses.join(' AND ')} ORDER BY known_volumes_count DESC, canonical_name ASC LIMIT ?`,
         [...seriesParams, criteria.authorNorm ? 200 : 20]
       );
     } else if (criteria.authorNorm) {
       seriesRows = this.db.all<SeriesRow>(
-        'SELECT * FROM series ORDER BY known_volumes_count DESC, canonical_name ASC LIMIT 500'
+        `SELECT * FROM series WHERE ${seriesClauses.join(' AND ')} ORDER BY known_volumes_count DESC, canonical_name ASC LIMIT 500`,
+        seriesParams
       );
     }
 
@@ -769,20 +815,33 @@ export class CatalogRepository {
       bookParams.push(pat, pat);
     }
 
+    const visibilityClause = viewerLib
+      ? '(b.private_library_id IS NULL OR b.private_library_id = ?)'
+      : 'b.private_library_id IS NULL';
+
     let bookRows: BookRow[] = [];
     if (bookClauses.length > 0) {
+      const whereSql = `${visibilityClause} AND ${bookClauses.join(' AND ')}`;
+      const queryParams = viewerLib ? [viewerLib, ...bookParams] : bookParams;
       bookRows = this.db.all<BookRow>(
         `SELECT b.*
          FROM books b
          LEFT JOIN series s ON s.id = b.series_id
-         WHERE ${bookClauses.join(' AND ')}
+         WHERE ${whereSql}
          ORDER BY b.updated_at DESC
          LIMIT ?`,
-        [...bookParams, criteria.authorNorm ? Math.max(limit * 4, 300) : limit]
+        [...queryParams, criteria.authorNorm ? Math.max(limit * 4, 300) : limit]
       );
     } else if (criteria.authorNorm) {
       // Filtrage auteur en TypeScript via matchesAuthorName (insensible aux accents/tirets/ordre, ex: Hergé, Jean-Pierre Gibrat)
-      bookRows = this.db.all<BookRow>('SELECT * FROM books ORDER BY updated_at DESC LIMIT 2000');
+      bookRows = viewerLib
+        ? this.db.all<BookRow>(
+            'SELECT * FROM books WHERE private_library_id IS NULL OR private_library_id = ? ORDER BY updated_at DESC LIMIT 2000',
+            [viewerLib]
+          )
+        : this.db.all<BookRow>(
+            'SELECT * FROM books WHERE private_library_id IS NULL ORDER BY updated_at DESC LIMIT 2000'
+          );
     }
 
     if (criteria.authorNorm) {
@@ -824,6 +883,7 @@ export class CatalogRepository {
              AND b.normalized_title = ?
              AND b.is_integral = ?
              AND b.cover_key IS NOT NULL
+             AND b.private_library_id IS NULL
              AND b.id != ?
            ORDER BY b.updated_at DESC
            LIMIT 1`,
@@ -837,6 +897,7 @@ export class CatalogRepository {
              AND b.normalized_title = ?
              AND b.is_integral = ?
              AND b.cover_key IS NOT NULL
+             AND b.private_library_id IS NULL
            ORDER BY b.updated_at DESC
            LIMIT 1`,
           [franchiseId, normalizedTitle, integralFlag]
@@ -857,6 +918,7 @@ export class CatalogRepository {
        JOIN series s ON s.id = b.series_id
        WHERE s.franchise_id = ?
          AND b.cover_key IS NOT NULL
+         AND b.private_library_id IS NULL
        ORDER BY b.updated_at DESC
        LIMIT 300`,
       [franchiseId]
@@ -887,6 +949,7 @@ export class CatalogRepository {
          WHERE normalized_title = ?
            AND is_integral = ?
            AND cover_key IS NOT NULL
+           AND private_library_id IS NULL
            AND id != ?
          ORDER BY updated_at DESC
          LIMIT 15`,
@@ -905,6 +968,7 @@ export class CatalogRepository {
        WHERE normalized_title = ?
          AND is_integral = ?
          AND cover_key IS NOT NULL
+         AND private_library_id IS NULL
        ORDER BY updated_at DESC
        LIMIT 15`,
       [normalizedTitle, integralFlag]
@@ -920,6 +984,7 @@ export class CatalogRepository {
        FROM books b
        WHERE b.series_id IS NOT NULL
          AND b.cover_key IS NULL
+         AND b.private_library_id IS NULL
        GROUP BY b.series_id
        ORDER BY COUNT(*) DESC
        LIMIT ?`,

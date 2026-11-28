@@ -15,7 +15,6 @@ const envSchema = z.object({
   STATIC_DIR: z.string().default('./dist'),
   MIGRATIONS_DIR: z.string().default('./migrations'),
   ADMIN_EMAIL: z.string().trim().email().or(z.literal('')).default(''),
-  JWT_SECRET: z.string().default('dev-only-secret-change-in-production'),
   GEMINI_API_KEY: z.string().default(''),
   RESEND_API_KEY: z.string().default(''),
   SMTP_HOST: z.string().trim().default(''),
@@ -44,7 +43,6 @@ export interface ServerConfig {
   staticDir: string;
   migrationsDir: string;
   adminEmail: string;
-  jwtSecret: string;
   geminiApiKey: string;
   resendApiKey: string;
   smtpHost: string;
@@ -76,7 +74,6 @@ export function loadServerConfig(rawEnv: Record<string, string | undefined> = pr
     staticDir: path.resolve(parsed.STATIC_DIR),
     migrationsDir: path.resolve(parsed.MIGRATIONS_DIR),
     adminEmail: parsed.ADMIN_EMAIL.toLowerCase(),
-    jwtSecret: parsed.JWT_SECRET,
     geminiApiKey: parsed.GEMINI_API_KEY,
     resendApiKey: parsed.RESEND_API_KEY,
     smtpHost: parsed.SMTP_HOST,

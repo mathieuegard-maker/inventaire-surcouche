@@ -921,4 +921,195 @@ describe('Durcissement Sécurité Vague 1 (SEC-01 → SEC-10) & SecurityMonitorS
     expect(devDigest.emailSent).toBe(false);
     expect(sentEmails.length).toBe(1);
   });
+
+  // ==================== VAGUE 2 : SEC-11 (CSP + CSRF Origin) & SEC-09 (Livres manuels privés) ====================
+
+  it('SEC-11 : émet une CSP stricte sans unsafe-inline script et bloque toute mutation cross-origin / inter-sous-domaine (403 + Push CSRF_ORIGIN_BLOCKED)', async () => {
+    const appCtx = buildTestApp({ appEnv: 'production' });
+    const admin = await registerUser(appCtx, {
+      username: 'Admin',
+      email: 'admin@mabibliocloud.test',
+      password: 'AdminPassword123!',
+      ip: '198.51.100.1'
+    });
+    await subscribeAdminPush(appCtx, admin.cookie);
+
+    // 1. Vérifie l'en-tête CSP sur une réponse standard (script-src strict sans unsafe-inline)
+    const healthRes = await appCtx.app.request('/api/health');
+    expect(healthRes.status).toBe(200);
+    const csp = healthRes.headers.get('content-security-policy') || '';
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain('https://fonts.googleapis.com');
+    expect(csp).toContain('https://fonts.gstatic.com');
+
+    // 2. Mutation légitime same-origin (Origin === Host) -> autorisée (200)
+    const sameOriginRes = await appCtx.app.request('https://mabibliocloud.fr/api/me', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'mabibliocloud.fr',
+        Origin: 'https://mabibliocloud.fr',
+        'Sec-Fetch-Site': 'same-origin',
+        Cookie: admin.cookie
+      },
+      body: JSON.stringify({ theme: 'dark' })
+    });
+    expect(sameOriginRes.status).toBe(200);
+
+    // 3. Mutation depuis un site tiers externe -> 403 CSRF_ORIGIN_FORBIDDEN
+    const crossOriginRes = await appCtx.app.request('https://mabibliocloud.fr/api/me', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'mabibliocloud.fr',
+        Origin: 'https://evil.example.org',
+        'Sec-Fetch-Site': 'cross-site',
+        'cf-connecting-ip': '203.0.113.120',
+        Cookie: admin.cookie
+      },
+      body: JSON.stringify({ theme: 'light' })
+    });
+    expect(crossOriginRes.status).toBe(403);
+    expect(((await crossOriginRes.json()) as { error?: { code?: string } }).error?.code).toBe(
+      'CSRF_ORIGIN_FORBIDDEN'
+    );
+
+    // 4. Mutation inter-sous-domaine (same-site mais pas same-origin : dev.mabibliocloud.fr -> mabibliocloud.fr) -> 403
+    const crossSubdomainRes = await appCtx.app.request('https://mabibliocloud.fr/api/me', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'mabibliocloud.fr',
+        Origin: 'https://autre.mabibliocloud.fr',
+        'Sec-Fetch-Site': 'same-site',
+        'cf-connecting-ip': '203.0.113.121',
+        Cookie: admin.cookie
+      },
+      body: JSON.stringify({ theme: 'light' })
+    });
+    expect(crossSubdomainRes.status).toBe(403);
+
+    // 5. Mutation sans Origin mais avec Sec-Fetch-Site: cross-site ou Referer étranger -> 403
+    const badRefererRes = await appCtx.app.request('https://mabibliocloud.fr/api/me', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Host: 'mabibliocloud.fr',
+        Referer: 'https://phishing.example.org/form',
+        'cf-connecting-ip': '203.0.113.122',
+        Cookie: admin.cookie
+      },
+      body: JSON.stringify({ theme: 'light' })
+    });
+    expect(badRefererRes.status).toBe(403);
+
+    await new Promise((r) => setTimeout(r, 20));
+    const csrfEvents = appCtx.repos.securityRepo
+      .listRecent(20)
+      .filter((e) => e.event_type === 'CSRF_ORIGIN_BLOCKED');
+    expect(csrfEvents.length).toBe(3);
+    expect(sentPushes.some((p) => String(p.payload.title).includes('CSRF_ORIGIN_BLOCKED'))).toBe(true);
+  });
+
+  it('SEC-09 : isole strictement les livres créés manuellement par un compte standard hors du Catalogue Central tout en préservant l’accès foyer, vitrine Amis et Admin', async () => {
+    const appCtx = buildTestApp({ appEnv: 'production' });
+    const admin = await registerUser(appCtx, {
+      username: 'Admin',
+      email: 'admin@mabibliocloud.test',
+      password: 'AdminPassword123!',
+      ip: '198.51.100.1'
+    });
+    const foyerA = await registerUser(appCtx, {
+      username: 'FoyerA',
+      email: 'foyer-a-sec09@exemple.test',
+      password: 'ValidPassword123!',
+      ip: '198.51.100.2'
+    });
+    const foyerB = await registerUser(appCtx, {
+      username: 'FoyerB',
+      email: 'foyer-b-sec09@exemple.test',
+      password: 'ValidPassword123!',
+      ip: '198.51.100.3'
+    });
+
+    // Foyer A (non-admin) crée un livre manuel dans une nouvelle série ad-hoc
+    const manualRes = await appCtx.app.request('/api/books/manual', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: foyerA.cookie },
+      body: JSON.stringify({
+        title: 'Carnet Secret Prive A',
+        authors: ['Auteur Prive A'],
+        seriesName: 'Serie Privee Spam A',
+        volumeNumber: 1,
+        oneShot: false,
+        ownershipStatus: 'owned'
+      })
+    });
+    expect(manualRes.status).toBe(201);
+    const manualBody = (await manualRes.json()) as { book: { id: string; seriesId: string } };
+    const privateBookId = manualBody.book.id;
+
+    // 1. Foyer A le voit dans sa fiche et sa recherche locale
+    const detA = await appCtx.app.request(`/api/books/${privateBookId}`, { headers: { Cookie: foyerA.cookie } });
+    expect(detA.status).toBe(200);
+    const searchA = await appCtx.app.request('/api/search/catalog', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: foyerA.cookie },
+      body: JSON.stringify({ title: 'Carnet Secret Prive' })
+    });
+    expect(searchA.status).toBe(200);
+    const searchABody = (await searchA.json()) as {
+      books: Array<{ id: string }>;
+      series: Array<{ canonicalName: string }>;
+    };
+    expect(searchABody.books.some((b) => b.id === privateBookId)).toBe(true);
+
+    // 2. Foyer B NE le voit NI en fiche directe (404), NI en recherche titre/série, NI en recherche auteur !
+    const detB = await appCtx.app.request(`/api/books/${privateBookId}`, { headers: { Cookie: foyerB.cookie } });
+    expect(detB.status).toBe(404);
+
+    const searchBTitle = await appCtx.app.request('/api/search/catalog', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: foyerB.cookie },
+      body: JSON.stringify({ title: 'Carnet Secret Prive' })
+    });
+    expect(searchBTitle.status).toBe(200);
+    const searchBTitleBody = (await searchBTitle.json()) as { books: Array<{ id: string }> };
+    expect(searchBTitleBody.books.some((b) => b.id === privateBookId)).toBe(false);
+
+    const searchBSeries = await appCtx.app.request('/api/search/catalog', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: foyerB.cookie },
+      body: JSON.stringify({ series: 'Serie Privee Spam' })
+    });
+    expect(searchBSeries.status).toBe(200);
+    const searchBSeriesBody = (await searchBSeries.json()) as {
+      books: Array<{ id: string }>;
+      series: Array<{ canonicalName: string }>;
+    };
+    expect(searchBSeriesBody.books.some((b) => b.id === privateBookId)).toBe(false);
+    expect(searchBSeriesBody.series.some((s) => s.canonicalName === 'Serie Privee Spam A')).toBe(false);
+
+    const authorB = await appCtx.app.request(`/api/authors/${encodeURIComponent('Auteur Prive A')}`, {
+      headers: { Cookie: foyerB.cookie }
+    });
+    const authorBBody = (await authorB.json()) as { books: Array<{ id: string }> };
+    expect(authorBBody.books.some((b) => b.id === privateBookId)).toBe(false);
+
+    // 3. Un ami ouvrant la vitrine partagée /share/:token de Foyer A voit bien les livres de Foyer A
+    const shareRes = await appCtx.app.request(`/api/social/share/${foyerA.shareToken}`);
+    expect(shareRes.status).toBe(200);
+    const shareBody = (await shareRes.json()) as { shared: { books: Array<{ id: string }> } };
+    expect(shareBody.shared.books.some((b) => b.id === privateBookId)).toBe(true);
+
+    // 4. L'Admin conserve la visibilité complète pour la modération
+    const detAdmin = await appCtx.app.request(`/api/books/${privateBookId}`, {
+      headers: { Cookie: admin.cookie }
+    });
+    expect(detAdmin.status).toBe(200);
+  });
 });
