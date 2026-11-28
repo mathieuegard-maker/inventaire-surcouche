@@ -305,6 +305,26 @@ export class CollectionImportService {
       items: []
     };
 
+    // Reprise automatique sur point d'arrêt (checkpoint) si le job a été interrompu puis remis en file
+    let startIndex = 0;
+    if (ctx.job.result_json) {
+      try {
+        const prev = JSON.parse(ctx.job.result_json) as Partial<CollectionImportResultPayload>;
+        if (prev && Array.isArray(prev.items) && prev.items.length > 0 && prev.items.length <= total) {
+          result.importedCount = typeof prev.importedCount === 'number' ? prev.importedCount : 0;
+          result.resolvedByIsbnCount = typeof prev.resolvedByIsbnCount === 'number' ? prev.resolvedByIsbnCount : 0;
+          result.resolvedBySearchCount =
+            typeof prev.resolvedBySearchCount === 'number' ? prev.resolvedBySearchCount : 0;
+          result.unmatched = Array.isArray(prev.unmatched) ? [...prev.unmatched] : [];
+          result.unmatchedCount = result.unmatched.length;
+          result.items = [...prev.items];
+          startIndex = result.items.length;
+        }
+      } catch {
+        startIndex = 0;
+      }
+    }
+
     const buildInputTrace = (row: ImportedBookRow): CollectionImportComparisonItem['input'] => ({
       isbn: row.isbn,
       title: row.title,
@@ -346,12 +366,13 @@ export class CollectionImportService {
       });
     };
 
+    const persistStep = total > 500 ? 25 : total > 50 ? 10 : 1;
     const reportRowProgress = (done: number) => {
-      const shouldPersistFullResult = total <= 50 || done % 5 === 0 || done === total;
+      const shouldPersistFullResult = done % persistStep === 0 || done === total;
       ctx.reportProgress(done, total, shouldPersistFullResult ? { ...result } : undefined);
     };
 
-    for (let i = 0; i < total; i++) {
+    for (let i = startIndex; i < total; i++) {
       if (ctx.isCancelled?.()) break;
       const row = rows[i];
       const rowStartedAt = Date.now();
@@ -518,7 +539,8 @@ export class CollectionImportService {
             payload.libraryId,
             payload.userId,
             item.book.id,
-            overridesPatch
+            overridesPatch,
+            { skipIntegralCoverage: true }
           );
         }
 

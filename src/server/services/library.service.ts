@@ -446,7 +446,12 @@ export class LibraryService {
     return this.catalogRepo.findBookById(clean);
   }
 
-  private enrichSingleBookView(libraryId: string, userId: string, bookRow: BookRow): BookView {
+  private enrichSingleBookView(
+    libraryId: string,
+    userId: string,
+    bookRow: BookRow,
+    options?: { skipIntegralCoverage?: boolean }
+  ): BookView {
     const libRow = this.libraryRepo.findLibraryBook(libraryId, bookRow.id);
     const ov = parseOverrides(libRow?.overrides_json);
     const effectiveSid = ov.oneShotForced ? null : (ov.seriesId !== undefined ? ov.seriesId : bookRow.series_id);
@@ -472,21 +477,24 @@ export class LibraryService {
       merged.wishedByName = names.get(libRow.wished_by_user_id) ?? null;
     }
 
-    // Calcul de la couverture par intégrale possédée dans le foyer
-    if (!merged.isIntegral && (merged.seriesId || merged.seriesName)) {
-      const allLibRows = this.libraryRepo.listLibraryBooks(libraryId);
-      const ownedIntegrals: BookView[] = [];
-      for (const lr of allLibRows) {
-        if (lr.status !== 'owned' || lr.deleted_at) continue;
-        const br = this.catalogRepo.findBookById(lr.book_id);
-        if (!br) continue;
-        const mv = this.ingestionService.buildMergedBookView(br, lr);
-        if (mv.isIntegral && mv.includedVolumes.length > 0) {
-          ownedIntegrals.push(mv);
+    // Calcul ciblé de la couverture par intégrale possédée dans le foyer (ne scanne QUE les intégrales possédées)
+    if (!options?.skipIntegralCoverage && !merged.isIntegral && (merged.seriesId || merged.seriesName)) {
+      const integralLibRows = this.libraryRepo.listOwnedIntegralLibraryBooks(libraryId);
+      if (integralLibRows.length > 0) {
+        const ownedIntegrals: BookView[] = [];
+        for (const lr of integralLibRows) {
+          const br = this.catalogRepo.findBookById(lr.book_id);
+          if (!br) continue;
+          const mv = this.ingestionService.buildMergedBookView(br, lr);
+          if (mv.isIntegral && mv.includedVolumes.length > 0) {
+            ownedIntegrals.push(mv);
+          }
+        }
+        if (ownedIntegrals.length > 0) {
+          const [annotated] = annotateIntegralCoverage([merged], ownedIntegrals);
+          merged.ownedViaIntegral = annotated.ownedViaIntegral;
         }
       }
-      const [annotated] = annotateIntegralCoverage([merged], ownedIntegrals);
-      merged.ownedViaIntegral = annotated.ownedViaIntegral;
     }
 
     return merged;
@@ -558,7 +566,8 @@ export class LibraryService {
     libraryId: string,
     userId: string,
     bookId: string,
-    patch: LibraryBookOverrides & { propagateGenresToSeries?: boolean }
+    patch: LibraryBookOverrides & { propagateGenresToSeries?: boolean },
+    options?: { skipIntegralCoverage?: boolean }
   ): BookView {
     const bookRow = this.catalogRepo.findBookById(bookId);
     if (!bookRow) {
@@ -631,7 +640,7 @@ export class LibraryService {
       }
     });
 
-    return this.enrichSingleBookView(libraryId, userId, bookRow);
+    return this.enrichSingleBookView(libraryId, userId, bookRow, options);
   }
 
   /**

@@ -337,6 +337,8 @@ export class BackgroundWorker {
     const isCancelled = (): boolean =>
       this.cancelGeneration !== startGeneration || !this.jobRepo.findJobById(job.id);
     const lanePriority: RequestPriority = INTERACTIVE_LANE_TYPES.includes(job.type) ? 'high' : 'low';
+    const baseView = mapJobRowToView(job);
+    let lastEmittedResult: unknown = baseView.result;
     try {
       const { result, total } = await runWithRequestPriority(lanePriority, () =>
         handler({
@@ -345,8 +347,33 @@ export class BackgroundWorker {
           isCancelled,
           reportProgress: (done, nextTotal, partialResult) => {
             if (isCancelled()) return;
-            this.jobRepo.updateJobProgress(job.id, done, nextTotal, new Date().toISOString(), partialResult);
-            this.emitRow(this.jobRepo.findJobById(job.id));
+            const nowProgress = new Date().toISOString();
+            this.jobRepo.updateJobProgress(job.id, done, nextTotal, nowProgress, partialResult);
+            if (partialResult !== undefined) {
+              if (
+                job.type === 'collection_import' &&
+                partialResult &&
+                typeof partialResult === 'object' &&
+                'items' in partialResult
+              ) {
+                const { items: _omitItems, ...summary } = partialResult as Record<string, unknown>;
+                lastEmittedResult = summary;
+              } else {
+                lastEmittedResult = partialResult;
+              }
+            }
+            this.emitter.emit('job:updated', {
+              userId: job.user_id,
+              libraryId: job.library_id,
+              job: {
+                ...baseView,
+                status: 'running',
+                progressDone: done,
+                progressTotal: nextTotal,
+                result: lastEmittedResult,
+                updatedAt: nowProgress
+              }
+            } satisfies JobUpdatedEvent);
           }
         })
       );
