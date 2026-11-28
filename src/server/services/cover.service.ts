@@ -26,9 +26,15 @@ import type { CoverCandidateEditionMeta } from '../../shared/types/domain.types'
 import type { CatalogRepository, CoverRow } from '../repositories/catalog.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import { AppError } from '../middleware/error.middleware';
+import {
+  assertSafePublicUrl,
+  readResponseWithByteLimit,
+  type DnsLookupFn
+} from '../utils/ssrf-guard.util';
 
 const SAFE_COVER_KEY_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024; // 12 Mo brut max avant compression WebP
+const MAX_SHARP_INPUT_PIXELS = 64_000_000; // 64 MP max (compatible photos 48 MP, bloque bombes de pixels)
 const EYROLLES_PLACEHOLDER_BYTES = 63601;
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) BiblioCollection/2.0 Safari/537.36';
@@ -94,7 +100,10 @@ function fetchBinaryIpv4(
           if (location && status >= 300 && status < 400 && redirectsLeft > 0) {
             res.resume();
             const nextUrl = new URL(location, parsed).toString();
-            fetchBinaryIpv4(nextUrl, timeoutMs, redirectsLeft - 1).then(resolve);
+            assertSafePublicUrl(nextUrl, { allowHttp: true })
+              .then(() => fetchBinaryIpv4(nextUrl, timeoutMs, redirectsLeft - 1))
+              .then(resolve)
+              .catch(() => resolve(null));
             return;
           }
           if (status < 200 || status >= 300) {
@@ -134,10 +143,12 @@ function fetchBinaryIpv4(
 
 export class CoverService {
   private readonly coversDir: string;
+  private readonly photoPreviewsDir: string;
   private readonly catalogRepo: CatalogRepository;
   private readonly libraryRepo: LibraryRepository;
   private readonly fetchImpl: typeof fetch;
   private readonly hasCustomFetch: boolean;
+  private readonly dnsLookup?: DnsLookupFn;
   private readonly rateLimiter: PriorityRateLimiter;
   private readonly inFlightItunes = new Map<string, Promise<string[]>>();
   private readonly inFlightIngest = new Map<string, Promise<StoredCoverResult | null>>();
@@ -148,13 +159,16 @@ export class CoverService {
     catalogRepo: CatalogRepository;
     libraryRepo: LibraryRepository;
     fetchImpl?: typeof fetch;
+    dnsLookup?: DnsLookupFn;
     rateLimiter?: PriorityRateLimiter;
   }) {
     this.coversDir = path.resolve(deps.coversDir);
+    this.photoPreviewsDir = path.resolve(path.dirname(this.coversDir), 'photo-previews');
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
     this.fetchImpl = deps.fetchImpl ?? fetch;
     this.hasCustomFetch = Boolean(deps.fetchImpl);
+    this.dnsLookup = deps.dnsLookup;
     this.rateLimiter = deps.rateLimiter ?? new PriorityRateLimiter({ bypassTiming: this.hasCustomFetch });
   }
 
@@ -170,12 +184,24 @@ export class CoverService {
     await fs.mkdir(this.coversDir, { recursive: true });
   }
 
+  private async ensurePhotoPreviewsDir(): Promise<void> {
+    await fs.mkdir(this.photoPreviewsDir, { recursive: true });
+  }
+
+  private async validateExternalImageUrl(rawUrl: string): Promise<URL> {
+    return assertSafePublicUrl(rawUrl, {
+      allowHttp: true,
+      skipDnsLookup: this.hasCustomFetch && !this.dnsLookup,
+      dnsLookup: this.dnsLookup
+    });
+  }
+
   private async compressToWebp(
     inputBuffer: Buffer,
     options?: { maxWidth?: number; maxHeight?: number; quality?: number }
   ): Promise<Buffer> {
     try {
-      return await sharp(inputBuffer, { failOn: 'none' })
+      return await sharp(inputBuffer, { failOn: 'none', limitInputPixels: MAX_SHARP_INPUT_PIXELS })
         .rotate()
         .resize({
           width: options?.maxWidth ?? 420,
@@ -260,16 +286,76 @@ export class CoverService {
   }
 
   /**
-   * Stocke une photo d'étagère / couverture Photo IA en haute définition (jusqu'à 2048 px, qualité 88)
-   * pour préserver les fins liserés d'ombre entre tranches penchées et rester nette au zoom tactile à 2 doigts.
+   * Stocke une photo privée Photo IA hors du dossier public `/data/covers/`, dans `/data/photo-previews/` (SEC-04).
+   * Non exposée sur `GET /api/covers/:key`, servie uniquement via la route authentifiée `/api/jobs/photo/:jobId/preview`.
    */
-  async storePreviewDataUrlAsWebp(dataUrl: string): Promise<StoredCoverResult> {
+  async storePrivatePhotoPreview(dataUrl: string): Promise<{ previewKey: string; byteSize: number }> {
     const match = dataUrl.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/);
     if (!match) {
       throw new AppError(400, 'INVALID_DATA_URL', 'Format data URL image invalide.');
     }
     const rawBuffer = Buffer.from(match[1], 'base64');
-    return this.storeBufferAsWebp(rawBuffer, null, { maxWidth: 2048, maxHeight: 2048, quality: 88 });
+    if (rawBuffer.length === 0) {
+      throw new AppError(400, 'EMPTY_IMAGE', 'Image vide.');
+    }
+    if (rawBuffer.length > MAX_UPLOAD_BYTES) {
+      throw new AppError(413, 'IMAGE_TOO_LARGE', 'Image trop volumineuse (max 12 Mo).');
+    }
+
+    const webpBuffer = await this.compressToWebp(rawBuffer, { maxWidth: 2048, maxHeight: 2048, quality: 88 });
+    await this.ensurePhotoPreviewsDir();
+    const previewKey = `prv_${crypto.randomBytes(12).toString('hex')}`;
+    const fullPath = path.join(this.photoPreviewsDir, `${previewKey}.webp`);
+    await fs.writeFile(fullPath, webpBuffer);
+    return { previewKey, byteSize: webpBuffer.length };
+  }
+
+  /**
+   * Lit une photo privée Photo IA (`prv_...` depuis `/data/photo-previews/`, avec repli rétrocompatible sur `/data/covers/` pour l'historique existant).
+   */
+  async readPrivatePhotoPreview(previewKey: string): Promise<{ buffer: Buffer; mimeType: string } | null> {
+    if (!SAFE_COVER_KEY_RE.test(previewKey)) return null;
+    if (previewKey.startsWith('prv_')) {
+      const fullPath = path.join(this.photoPreviewsDir, `${path.basename(previewKey)}.webp`);
+      try {
+        const buffer = await fs.readFile(fullPath);
+        return { buffer, mimeType: 'image/webp' };
+      } catch {
+        return null;
+      }
+    }
+    return this.readCoverBinary(previewKey);
+  }
+
+  async deletePrivatePhotoPreview(previewKey: string | null | undefined): Promise<void> {
+    if (!previewKey || !SAFE_COVER_KEY_RE.test(previewKey) || !previewKey.startsWith('prv_')) return;
+    const fullPath = path.join(this.photoPreviewsDir, `${path.basename(previewKey)}.webp`);
+    await fs.unlink(fullPath).catch(() => undefined);
+  }
+
+  async purgeOldPhotoPreviews(olderThanDays = 30, nowMs = Date.now()): Promise<number> {
+    let entries: string[];
+    try {
+      entries = await fs.readdir(this.photoPreviewsDir);
+    } catch {
+      return 0;
+    }
+    const cutoffMs = nowMs - olderThanDays * 24 * 60 * 60 * 1000;
+    let deleted = 0;
+    for (const name of entries) {
+      if (!name.toLowerCase().endsWith('.webp')) continue;
+      const fullPath = path.join(this.photoPreviewsDir, path.basename(name));
+      try {
+        const stat = await fs.stat(fullPath);
+        if (stat.mtimeMs < cutoffMs) {
+          await fs.unlink(fullPath);
+          deleted++;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return deleted;
   }
 
   /**
@@ -388,20 +474,38 @@ export class CoverService {
 
     try {
       const timeoutMs = options?.timeoutMs ?? 4000;
+      const initialUrl = await this.validateExternalImageUrl(cleanUrl);
       const downloaded = await this.rateLimiter.schedule('covers_cdn', async () => {
-        if (!this.hasCustomFetch && /^https?:\/\/catalogue\.bnf\.fr\b/i.test(cleanUrl)) {
-          const res = await fetchBinaryIpv4(cleanUrl, Math.max(timeoutMs, 4500));
+        if (!this.hasCustomFetch && /^https?:\/\/catalogue\.bnf\.fr\b/i.test(initialUrl.toString())) {
+          const res = await fetchBinaryIpv4(initialUrl.toString(), Math.max(timeoutMs, 4500));
           if (!res) return null;
           return { contentType: res.contentType, rawBuf: res.buffer };
         }
-        const res = await this.fetchImpl(cleanUrl, {
-          headers: { 'User-Agent': BROWSER_USER_AGENT, Accept: 'image/*,*/*;q=0.8' },
-          signal: AbortSignal.timeout(timeoutMs)
-        });
-        if (!res.ok) return null;
-        const contentType = (res.headers.get('content-type') || '').toLowerCase();
-        const arrayBuf = await res.arrayBuffer();
-        return { contentType, rawBuf: Buffer.from(arrayBuf) };
+        let currentUrl = initialUrl;
+        for (let hop = 0; hop <= 3; hop++) {
+          const res = await this.fetchImpl(currentUrl.toString(), {
+            headers: { 'User-Agent': BROWSER_USER_AGENT, Accept: 'image/*,*/*;q=0.8' },
+            redirect: 'manual',
+            signal: AbortSignal.timeout(timeoutMs)
+          });
+          if (res.status >= 300 && res.status < 400) {
+            const loc = res.headers.get('location');
+            await res.body?.cancel().catch(() => undefined);
+            if (!loc || hop === 3) return null;
+            const resolvedNext = new URL(loc, currentUrl).toString();
+            currentUrl = await this.validateExternalImageUrl(resolvedNext);
+            continue;
+          }
+          if (!res.ok) {
+            await res.body?.cancel().catch(() => undefined);
+            return null;
+          }
+          const contentType = (res.headers.get('content-type') || '').toLowerCase();
+          const rawBuf = await readResponseWithByteLimit(res, MAX_UPLOAD_BYTES);
+          if (!rawBuf) return null;
+          return { contentType, rawBuf };
+        }
+        return null;
       });
 
       if (!downloaded || !downloaded.rawBuf) return null;
@@ -419,13 +523,16 @@ export class CoverService {
         return null;
       }
 
-      const meta = await sharp(rawBuf, { failOn: 'none' }).metadata();
+      const meta = await sharp(rawBuf, { failOn: 'none', limitInputPixels: MAX_SHARP_INPUT_PIXELS }).metadata();
       if (!meta.width || !meta.height || meta.width < 40 || meta.height < 40) {
         return null;
       }
 
       return rawBuf;
-    } catch {
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'SSRF_BLOCKED_URL') {
+        throw err;
+      }
       return null;
     }
   }
@@ -437,12 +544,12 @@ export class CoverService {
     rawBuffer: Buffer
   ): Promise<{ hash: string; width: number; height: number; area: number } | null> {
     try {
-      const meta = await sharp(rawBuffer, { failOn: 'none' }).metadata();
+      const meta = await sharp(rawBuffer, { failOn: 'none', limitInputPixels: MAX_SHARP_INPUT_PIXELS }).metadata();
       const width = meta.width ?? 0;
       const height = meta.height ?? 0;
       if (width < 40 || height < 40) return null;
 
-      const rawRgba = await sharp(rawBuffer, { failOn: 'none' })
+      const rawRgba = await sharp(rawBuffer, { failOn: 'none', limitInputPixels: MAX_SHARP_INPUT_PIXELS })
         .rotate()
         .resize(DHASH_WIDTH, DHASH_HEIGHT, { fit: 'fill' })
         .ensureAlpha()
@@ -689,6 +796,32 @@ export class CoverService {
       timeoutMs: 3500
     });
     return buf !== null;
+  }
+
+  /**
+   * Import d'une couverture depuis une URL fournie par un utilisateur (`POST /api/covers/import-url`).
+   * Propage explicitement `AppError('SSRF_BLOCKED_URL')` si l'URL ou l'une de ses redirections pointe vers une IP privée/locale.
+   */
+  async ingestFromUserProvidedUrl(url: string): Promise<StoredCoverResult | null> {
+    const cleanUrl = (url || '').trim();
+    await this.validateExternalImageUrl(cleanUrl);
+    if (/\.svg(?:[?#]|$)/i.test(cleanUrl)) {
+      return null;
+    }
+    const existingByUrl = this.catalogRepo.findCoverBySourceUrl(cleanUrl);
+    if (existingByUrl) {
+      const now = new Date().toISOString();
+      this.catalogRepo.touchCoverReference(existingByUrl.cover_key, now);
+      return {
+        coverKey: existingByUrl.cover_key,
+        coverUrl: `/api/covers/${existingByUrl.cover_key}`,
+        byteSize: existingByUrl.byte_size,
+        reused: true
+      };
+    }
+    const rawBuf = await this.fetchAndValidateImageBuffer(cleanUrl);
+    if (!rawBuf) return null;
+    return this.storeBufferAsWebp(rawBuf, cleanUrl);
   }
 
   /**

@@ -10,9 +10,13 @@ import {
   updatePhotoJobItemSchema
 } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
+import { AppError } from '../middleware/error.middleware';
 import type { JobRepository } from '../repositories/job.repo';
 import type { PhotoAiService } from '../services/photo-ai.service';
+import { extractClientIp } from '../utils/ssrf-guard.util';
 import { mapJobRowToView, type BackgroundWorker } from '../workers/background-worker';
+
+const MAX_SSE_CONNECTIONS_PER_USER = 5;
 
 export function createJobsRoutes(deps: {
   jobRepo: JobRepository;
@@ -21,6 +25,7 @@ export function createJobsRoutes(deps: {
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
+  const activeSseByUser = new Map<string, Set<() => void>>();
 
   router.use('*', deps.requireAuth);
 
@@ -39,8 +44,12 @@ export function createJobsRoutes(deps: {
 
     let unsubscribe: (() => void) | null = null;
     let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+    let controllerRef: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let closed = false;
 
     const cleanup = () => {
+      if (closed) return;
+      closed = true;
       if (unsubscribe) {
         unsubscribe();
         unsubscribe = null;
@@ -49,10 +58,38 @@ export function createJobsRoutes(deps: {
         clearInterval(keepAliveTimer);
         keepAliveTimer = null;
       }
+      const userSet = activeSseByUser.get(auth.userId);
+      if (userSet) {
+        userSet.delete(forceClose);
+        if (userSet.size === 0) activeSseByUser.delete(auth.userId);
+      }
+    };
+
+    const forceClose = () => {
+      cleanup();
+      try {
+        controllerRef?.close();
+      } catch {
+        // déjà fermé
+      }
     };
 
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
+        controllerRef = controller;
+        let userSet = activeSseByUser.get(auth.userId);
+        if (!userSet) {
+          userSet = new Set();
+          activeSseByUser.set(auth.userId, userSet);
+        }
+        // SEC-06 : plafonne à 5 connexions SSE simultanées par utilisateur (ferme la plus ancienne)
+        while (userSet.size >= MAX_SSE_CONNECTIONS_PER_USER) {
+          const oldest = userSet.values().next().value;
+          if (!oldest) break;
+          oldest();
+        }
+        userSet.add(forceClose);
+
         const sendEvent = (eventName: string, data: unknown) => {
           try {
             controller.enqueue(encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`));
@@ -180,13 +217,35 @@ export function createJobsRoutes(deps: {
     return c.json({ ok: true, job });
   });
 
+  router.get('/photo/:jobId/preview', async (c) => {
+    const auth = c.get('auth')!;
+    const jobId = c.req.param('jobId');
+    const binary = await deps.photoAiService.readJobPreviewBinary({
+      userId: auth.userId,
+      libraryId: auth.libraryId,
+      jobId
+    });
+    if (!binary) {
+      throw new AppError(404, 'PHOTO_PREVIEW_NOT_FOUND', 'Aperçu photo introuvable.');
+    }
+    return new Response(new Uint8Array(binary.buffer), {
+      status: 200,
+      headers: {
+        'Content-Type': binary.mimeType,
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff'
+      }
+    });
+  });
+
   router.post('/photo/:jobId/retry-ocr', (c) => {
     const auth = c.get('auth')!;
     const jobId = c.req.param('jobId');
     const job = deps.photoAiService.retryOcrJob({
       userId: auth.userId,
       libraryId: auth.libraryId,
-      jobId
+      jobId,
+      clientIp: extractClientIp((name) => c.req.header(name))
     });
     deps.worker.nudge();
     return c.json({ ok: true, job });
@@ -222,10 +281,10 @@ export function createJobsRoutes(deps: {
     return c.json({ ok: true, job });
   });
 
-  router.delete('/photo/:jobId', (c) => {
+  router.delete('/photo/:jobId', async (c) => {
     const auth = c.get('auth')!;
     const jobId = c.req.param('jobId');
-    deps.photoAiService.deletePhotoJob({
+    await deps.photoAiService.deletePhotoJob({
       userId: auth.userId,
       libraryId: auth.libraryId,
       jobId

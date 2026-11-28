@@ -37,7 +37,7 @@ export function createProfileRoutes(
   router.patch('/', zValidator('json', updateProfileSchema), (c) => {
     const auth = c.get('auth')!;
     const body = c.req.valid('json');
-    const profile = authService.updateProfile(auth.userId, body);
+    const profile = authService.updateProfile(auth.userId, body, auth.sessionTokenHash);
     return c.json({ ok: true, profile });
   });
 

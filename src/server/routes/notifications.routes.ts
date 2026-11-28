@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { notificationPrefsSchema, pushSubscribeSchema } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
 import type { NotificationService } from '../services/notification.service';
+import { extractClientIp } from '../utils/ssrf-guard.util';
 
 const dismissReleaseSchema = z.object({
   alertId: z.string().trim().min(1).optional(),
@@ -67,10 +68,14 @@ export function createNotificationsRoutes(deps: {
     return c.json({ ok: true, prefs });
   });
 
-  router.post('/push', zValidator('json', pushSubscribeSchema), (c) => {
+  router.post('/push', zValidator('json', pushSubscribeSchema), async (c) => {
     const auth = c.get('auth')!;
     const body = c.req.valid('json');
-    deps.notificationService.subscribePush(auth.userId, body);
+    await deps.notificationService.subscribePush(
+      auth.userId,
+      body,
+      extractClientIp((name) => c.req.header(name))
+    );
     return c.json({ ok: true }, 201);
   });
 

@@ -102,7 +102,8 @@ export interface SharedLibraryPayload {
 }
 
 function generateShareCode(prefix: 'FAM' | 'PUB'): string {
-  return `${prefix}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  // 96 bits d'entropie (24 caractères hex) pour empêcher l'énumération des codes Foyer / Amis
+  return `${prefix}-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
 }
 
 function extractTokenCode(raw: string): string {
@@ -476,8 +477,20 @@ export class SocialService {
 
   /**
    * Régénère le code Foyer (`FAM-...`) ou le code Amis (`PUB-...`), révoquant immédiatement l'ancien lien.
+   * Strictement réservé au propriétaire (`owner`) du foyer.
    */
-  regenerateToken(libraryId: string, tokenType: 'family' | 'friend'): { newCode: string } {
+  regenerateToken(libraryId: string, actorUserId: string, tokenType: 'family' | 'friend'): { newCode: string } {
+    const lib = this.libraryRepo.findLibraryById(libraryId);
+    if (!lib) {
+      throw new AppError(404, 'LIBRARY_NOT_FOUND', 'Foyer introuvable.');
+    }
+    if (lib.owner_user_id !== actorUserId) {
+      throw new AppError(
+        403,
+        'FORBIDDEN_NOT_OWNER',
+        'Seul le propriétaire du foyer peut régénérer les codes de partage.'
+      );
+    }
     const now = new Date().toISOString();
     if (tokenType === 'family') {
       const newCode = generateShareCode('FAM');

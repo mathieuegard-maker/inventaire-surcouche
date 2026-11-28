@@ -5,20 +5,23 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import type { CoverService } from '../services/cover.service';
+import type { SecurityMonitorService } from '../services/security-monitor.service';
 import type { AppVariables } from '../middleware/auth.middleware';
 import { AppError } from '../middleware/error.middleware';
+import { extractClientIp } from '../utils/ssrf-guard.util';
 
 const uploadCoverSchema = z.object({
-  imageDataUrl: z.string().startsWith('data:image/')
+  imageDataUrl: z.string().startsWith('data:image/').max(20_000_000)
 });
 
 const importCoverUrlSchema = z.object({
-  url: z.string().url()
+  url: z.string().url().max(2048)
 });
 
 export function createCoversRoutes(deps: {
   coverService: CoverService;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
+  securityMonitor?: SecurityMonitorService;
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
 
@@ -46,12 +49,27 @@ export function createCoversRoutes(deps: {
   });
 
   router.post('/import-url', deps.requireAuth, zValidator('json', importCoverUrlSchema), async (c) => {
+    const auth = c.get('auth')!;
     const { url } = c.req.valid('json');
-    const stored = await deps.coverService.ingestFromExternalUrl(url);
-    if (!stored) {
-      throw new AppError(400, 'COVER_IMPORT_FAILED', "Impossible d'importer cette image.");
+    try {
+      const stored = await deps.coverService.ingestFromUserProvidedUrl(url);
+      if (!stored) {
+        throw new AppError(400, 'COVER_IMPORT_FAILED', "Impossible d'importer cette image.");
+      }
+      return c.json({ ok: true, ...stored }, 201);
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'SSRF_BLOCKED_URL') {
+        deps.securityMonitor?.recordEvent({
+          eventType: 'SSRF_BLOCKED',
+          severity: 'critical',
+          clientIp: extractClientIp((name) => c.req.header(name)),
+          userId: auth.userId,
+          route: '/api/covers/import-url',
+          details: { targetUrl: url.slice(0, 300), reason: err.message }
+        });
+      }
+      throw err;
     }
-    return c.json({ ok: true, ...stored }, 201);
   });
 
   return router;

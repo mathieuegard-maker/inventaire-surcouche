@@ -287,6 +287,13 @@ export class PhotoAiService {
     includedVolumes: string[];
     ownershipStatus: 'owned' | 'wish';
   }) => Promise<{ book: { id: string } }>;
+  private readonly onQuotaBypassAttempt?: (info: {
+    userId: string;
+    jobId: string;
+    status: string;
+    reason: string;
+    clientIp: string;
+  }) => void;
 
   constructor(deps: {
     config: ServerConfig;
@@ -309,6 +316,13 @@ export class PhotoAiService {
       includedVolumes: string[];
       ownershipStatus: 'owned' | 'wish';
     }) => Promise<{ book: { id: string } }>;
+    onQuotaBypassAttempt?: (info: {
+      userId: string;
+      jobId: string;
+      status: string;
+      reason: string;
+      clientIp: string;
+    }) => void;
   }) {
     this.config = deps.config;
     this.gemini = deps.gemini;
@@ -324,14 +338,15 @@ export class PhotoAiService {
     this.onJobChanged = deps.onJobChanged;
     this.onNotifyUser = deps.onNotifyUser;
     this.onCreateSeparateIntegral = deps.onCreateSeparateIntegral;
+    this.onQuotaBypassAttempt = deps.onQuotaBypassAttempt;
   }
 
-  private assertOwnedJob(jobId: string, userId: string, libraryId: string): BackgroundJobRow {
+  private assertOwnedJob(jobId: string, _userId: string, libraryId: string): BackgroundJobRow {
     const row = this.jobRepo.findJobById(jobId);
     if (!row || row.type !== 'photo_ocr') {
       throw new AppError(404, 'PHOTO_JOB_NOT_FOUND', 'Lot Photo IA introuvable.');
     }
-    if (row.user_id !== userId && row.library_id !== libraryId) {
+    if (row.library_id !== libraryId) {
       throw new AppError(403, 'FORBIDDEN', 'Accès refusé à ce lot Photo IA.');
     }
     return row;
@@ -344,7 +359,9 @@ export class PhotoAiService {
         return {
           mode: parsed.mode === 'cover' ? 'cover' : parsed.mode === 'shelf' ? 'shelf' : 'auto',
           previewCoverKey: parsed.previewCoverKey ?? null,
-          previewUrl: parsed.previewCoverKey ? `/api/covers/${parsed.previewCoverKey}` : (parsed.previewUrl ?? null),
+          previewUrl: parsed.previewCoverKey
+            ? `/api/jobs/photo/${encodeURIComponent(row.id)}/preview`
+            : (parsed.previewUrl ?? null),
           notifyOnComplete: Boolean(parsed.notifyOnComplete),
           committedAt: parsed.committedAt ?? null,
           items: Array.isArray(parsed.items) ? parsed.items : []
@@ -1637,20 +1654,31 @@ export class PhotoAiService {
 
     const monthKey = currentMonthKey();
     const limit = this.config.monthlyAiQuota;
-    const currentUsage = this.userRepo.getAiUsage(input.userId);
-    const currentUsed = currentUsage && currentUsage.month_key === monthKey ? currentUsage.month_used : 0;
+    const now = new Date().toISOString();
 
-    if (!input.isAdmin && currentUsed >= limit) {
+    // SEC-03 : réservation atomique du crédit quota AVANT l'écriture disque (anti-TOCTOU)
+    const reservation = this.userRepo.consumeAiUsageIfAvailable(
+      input.userId,
+      monthKey,
+      limit,
+      input.isAdmin,
+      now
+    );
+    if (!reservation.allowed) {
       throw new AppError(429, 'AI_QUOTA_EXCEEDED', `Quota mensuel Photo IA atteint (${limit}/${limit}).`);
     }
 
-    const now = new Date().toISOString();
+    // SEC-04 : compresse la photo privée Photo IA hors du dossier public /data/covers/ -> /data/photo-previews/
+    let previewCoverKey: string;
+    try {
+      const storedPreview = await this.coverService.storePrivatePhotoPreview(input.imageDataUrl);
+      previewCoverKey = storedPreview.previewKey;
+    } catch (err) {
+      this.userRepo.refundAiUsage(input.userId, monthKey, new Date().toISOString());
+      throw err;
+    }
 
-    // Compresse la photo d'étagère en WebP haute définition (2048 px) sur disque (/data/covers/) — zéro image base64 dans SQLite
-    const storedPreview = await this.coverService.storePreviewDataUrlAsWebp(input.imageDataUrl);
-    const previewCoverKey = storedPreview.coverKey;
-
-    const updatedUsage = this.userRepo.incrementAiUsage(input.userId, monthKey, now);
+    const updatedUsage = reservation.usage;
 
     const row = this.jobRepo.createJob({
       id: generateId('pjob'),
@@ -1693,7 +1721,7 @@ export class PhotoAiService {
     const libraryId = ctx.job.library_id ?? '';
 
     if (!imageDataUrl && previewCoverKey) {
-      const storedBin = await this.coverService.readCoverBinary(previewCoverKey);
+      const storedBin = await this.coverService.readPrivatePhotoPreview(previewCoverKey);
       if (!storedBin) {
         throw new AppError(400, 'PHOTO_IMAGE_MISSING', "L'image de cette analyse n'est plus disponible : reprenez une photo.");
       }
@@ -1725,7 +1753,7 @@ export class PhotoAiService {
       return {
         mode,
         previewCoverKey,
-        previewUrl: previewCoverKey ? `/api/covers/${previewCoverKey}` : null,
+        previewUrl: previewCoverKey ? `/api/jobs/photo/${encodeURIComponent(ctx.job.id)}/preview` : null,
         notifyOnComplete,
         committedAt: null,
         items: [...items]
@@ -2509,28 +2537,103 @@ export class PhotoAiService {
   }
 
   /**
-   * Relance l'analyse OCR Gemini d'un job Photo IA en erreur sans re-décompter le quota utilisateur.
+   * Lit le binaire WebP privé d'une photo Photo IA (strictement authentifié et scopé au foyer propriétaire).
    */
-  retryOcrJob(input: { userId: string; libraryId: string; jobId: string }): BackgroundJobView {
+  async readJobPreviewBinary(input: {
+    userId: string;
+    libraryId: string;
+    jobId: string;
+  }): Promise<{ buffer: Buffer; mimeType: string } | null> {
     const row = this.assertOwnedJob(input.jobId, input.userId, input.libraryId);
+    let previewCoverKey: string | null = null;
+    try {
+      const payload = JSON.parse(row.payload_json || '{}') as { previewCoverKey?: unknown };
+      if (typeof payload.previewCoverKey === 'string' && payload.previewCoverKey.length > 0) {
+        previewCoverKey = payload.previewCoverKey;
+      }
+    } catch {
+      // ignore
+    }
+    if (!previewCoverKey) {
+      previewCoverKey = this.parseResult(row).previewCoverKey;
+    }
+    if (!previewCoverKey) return null;
+    return this.coverService.readPrivatePhotoPreview(previewCoverKey);
+  }
+
+  /**
+   * Relance l'analyse OCR Gemini d'un job Photo IA en erreur sans re-décompter le quota utilisateur.
+   * SEC-03 : strictement limité aux jobs en statut `error` et plafonné à 3 relances gratuites max.
+   */
+  retryOcrJob(input: { userId: string; libraryId: string; jobId: string; clientIp?: string }): BackgroundJobView {
+    const row = this.assertOwnedJob(input.jobId, input.userId, input.libraryId);
+    if (row.status !== 'error') {
+      this.onQuotaBypassAttempt?.({
+        userId: input.userId,
+        jobId: row.id,
+        status: row.status,
+        reason: 'retry_ocr_non_error_status',
+        clientIp: input.clientIp ?? 'local'
+      });
+      throw new AppError(
+        409,
+        'PHOTO_RETRY_NOT_ALLOWED',
+        "Seule une analyse Photo IA en erreur peut être relancée sans consommer de quota."
+      );
+    }
+
     let payload: Record<string, unknown> = {};
     try {
       payload = JSON.parse(row.payload_json || '{}') as Record<string, unknown>;
     } catch {
       payload = {};
     }
+
+    const ocrRetryCount = typeof payload.ocrRetryCount === 'number' ? payload.ocrRetryCount : 0;
+    if (ocrRetryCount >= 3) {
+      this.onQuotaBypassAttempt?.({
+        userId: input.userId,
+        jobId: row.id,
+        status: row.status,
+        reason: 'retry_ocr_max_retries_exceeded',
+        clientIp: input.clientIp ?? 'local'
+      });
+      throw new AppError(
+        429,
+        'PHOTO_RETRY_LIMIT_EXCEEDED',
+        'Nombre maximal de relances atteint pour cette photo (3). Veuillez prendre une nouvelle photo.'
+      );
+    }
+
     const hasDiskImage = typeof payload.previewCoverKey === 'string' && payload.previewCoverKey.length > 0;
     const hasLegacyInlineImage = typeof payload.imageDataUrl === 'string' && payload.imageDataUrl.length > 0;
     if (!hasDiskImage && !hasLegacyInlineImage) {
       throw new AppError(400, 'PHOTO_IMAGE_MISSING', "L'image de cette analyse n'est plus disponible : reprenez une photo.");
     }
-    const requeued = this.jobRepo.requeueJob(row.id, new Date().toISOString())!;
+
+    const nextPayload = { ...payload, ocrRetryCount: ocrRetryCount + 1 };
+    const requeued = this.jobRepo.requeueJob(row.id, new Date().toISOString(), nextPayload)!;
     this.onJobChanged?.(requeued);
     return mapJobRowToView(requeued);
   }
 
-  deletePhotoJob(input: { userId: string; libraryId: string; jobId: string }): void {
+  async deletePhotoJob(input: { userId: string; libraryId: string; jobId: string }): Promise<void> {
     const row = this.assertOwnedJob(input.jobId, input.userId, input.libraryId);
+    const keysToDelete = new Set<string>();
+    for (const rawJson of [row.payload_json, row.result_json]) {
+      if (!rawJson) continue;
+      try {
+        const parsed = JSON.parse(rawJson) as { previewCoverKey?: unknown };
+        if (typeof parsed.previewCoverKey === 'string' && parsed.previewCoverKey.startsWith('prv_')) {
+          keysToDelete.add(parsed.previewCoverKey);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    for (const key of keysToDelete) {
+      await this.coverService.deletePrivatePhotoPreview(key);
+    }
     this.jobRepo.deleteJob(row.id);
   }
 }

@@ -286,13 +286,22 @@ export class JobRepository {
     return this.findJobById(id);
   }
 
-  requeueJob(id: string, now: string): BackgroundJobRow | null {
-    this.db.run(
-      `UPDATE background_jobs
-       SET status = 'pending', progress_done = 0, progress_total = 1, error_message = NULL, updated_at = ?
-       WHERE id = ?`,
-      [now, id]
-    );
+  requeueJob(id: string, now: string, updatedPayload?: Record<string, unknown>): BackgroundJobRow | null {
+    if (updatedPayload !== undefined) {
+      this.db.run(
+        `UPDATE background_jobs
+         SET status = 'pending', progress_done = 0, progress_total = 1, error_message = NULL, payload_json = ?, updated_at = ?
+         WHERE id = ?`,
+        [JSON.stringify(updatedPayload), now, id]
+      );
+    } else {
+      this.db.run(
+        `UPDATE background_jobs
+         SET status = 'pending', progress_done = 0, progress_total = 1, error_message = NULL, updated_at = ?
+         WHERE id = ?`,
+        [now, id]
+      );
+    }
     return this.findJobById(id);
   }
 
@@ -342,6 +351,15 @@ export class JobRepository {
     const row = this.db.get<{ cnt: number }>(
       `SELECT COUNT(*) AS cnt FROM background_jobs
        WHERE type = 'photo_ocr' AND user_id = ? AND status IN ('pending', 'running')`,
+      [userId]
+    );
+    return Number(row?.cnt ?? 0);
+  }
+
+  countActiveCollectionImportsForUser(userId: string): number {
+    const row = this.db.get<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM background_jobs
+       WHERE type = 'collection_import' AND user_id = ? AND status IN ('pending', 'running')`,
       [userId]
     );
     return Number(row?.cnt ?? 0);

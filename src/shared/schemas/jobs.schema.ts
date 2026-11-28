@@ -3,8 +3,8 @@ import { z } from 'zod';
 
 export const createPhotoJobSchema = z.object({
   mode: z.enum(['auto', 'shelf', 'cover']).default('auto'),
-  imageDataUrl: z.string().startsWith('data:image/'),
-  mimeType: z.string().trim().default('image/webp'),
+  imageDataUrl: z.string().startsWith('data:image/').max(20_000_000),
+  mimeType: z.string().trim().max(64).default('image/webp'),
   notifyOnComplete: z.boolean().optional().default(false)
 });
 

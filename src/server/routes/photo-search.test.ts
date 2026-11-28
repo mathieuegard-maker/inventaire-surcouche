@@ -258,7 +258,7 @@ describe('Jalon 5 — Photo IA 100 % Serveur & Recherche Catalogue Exhaustive', 
     };
     const job = jobsBody.jobs.find((j) => j.id === createBody.job.id)!;
     expect(job.status).toBe('done');
-    expect(job.result.previewCoverKey).toMatch(/^cov_/);
+    expect(job.result.previewCoverKey).toMatch(/^prv_/);
     expect(job.result.items).toHaveLength(2);
     expect(job.result.items[0].status).toBe('identified');
     expect(job.result.items[0].selectedOptionIsbn13).toBe('9782871293019');

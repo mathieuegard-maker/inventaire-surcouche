@@ -31,6 +31,7 @@ export interface PasswordResetRow {
   user_id: string;
   expires_at: string;
   used_at: string | null;
+  failed_attempts: number;
 }
 
 export interface UserAiUsageRow {
@@ -168,12 +169,39 @@ export class UserRepository {
     this.db.run('DELETE FROM sessions WHERE user_id = ?', [userId]);
   }
 
+  deleteOtherUserSessions(userId: string, keepTokenHash: string): void {
+    this.db.run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', [userId, keepTokenHash]);
+  }
+
+  listAdminUsers(): UserRow[] {
+    return this.db.all<UserRow>('SELECT * FROM users WHERE is_admin = 1 AND banned_at IS NULL');
+  }
+
   createPasswordResetToken(params: { tokenHash: string; userId: string; expiresAt: string }): void {
     this.db.run('DELETE FROM password_reset_tokens WHERE user_id = ?', [params.userId]);
     this.db.run(
-      'INSERT INTO password_reset_tokens (token_hash, user_id, expires_at, used_at) VALUES (?, ?, ?, NULL)',
+      'INSERT INTO password_reset_tokens (token_hash, user_id, expires_at, used_at, failed_attempts) VALUES (?, ?, ?, NULL, 0)',
       [params.tokenHash, params.userId, params.expiresAt]
     );
+  }
+
+  findActivePasswordResetForUser(userId: string): PasswordResetRow | null {
+    return this.db.get<PasswordResetRow>(
+      'SELECT * FROM password_reset_tokens WHERE user_id = ? AND used_at IS NULL LIMIT 1',
+      [userId]
+    );
+  }
+
+  incrementPasswordResetAttempts(tokenHash: string): number {
+    this.db.run(
+      'UPDATE password_reset_tokens SET failed_attempts = failed_attempts + 1 WHERE token_hash = ?',
+      [tokenHash]
+    );
+    const row = this.db.get<{ failed_attempts: number }>(
+      'SELECT failed_attempts FROM password_reset_tokens WHERE token_hash = ? LIMIT 1',
+      [tokenHash]
+    );
+    return Number(row?.failed_attempts ?? 0);
   }
 
   findPasswordResetToken(tokenHash: string, userId: string): PasswordResetRow | null {
@@ -317,6 +345,43 @@ export class UserRepository {
       );
     }
     return this.getAiUsage(userId)!;
+  }
+
+  /**
+   * Vérifie et consomme 1 crédit Photo IA de manière atomique dans une transaction SQLite (anti-TOCTOU).
+   */
+  consumeAiUsageIfAvailable(
+    userId: string,
+    monthKey: string,
+    limit: number,
+    bypassLimit: boolean,
+    now: string
+  ): { allowed: boolean; usage: UserAiUsageRow } {
+    return this.db.transaction(() => {
+      const existing = this.getAiUsage(userId);
+      const currentMonthUsed = existing && existing.month_key === monthKey ? existing.month_used : 0;
+      if (!bypassLimit && currentMonthUsed >= limit) {
+        return {
+          allowed: false,
+          usage: existing ?? { user_id: userId, month_key: monthKey, month_used: currentMonthUsed, total_used: 0, updated_at: now }
+        };
+      }
+      const updated = this.incrementAiUsage(userId, monthKey, now);
+      return { allowed: true, usage: updated };
+    });
+  }
+
+  refundAiUsage(userId: string, monthKey: string, now: string): void {
+    this.db.transaction(() => {
+      const existing = this.getAiUsage(userId);
+      if (!existing || existing.month_key !== monthKey || existing.month_used <= 0) return;
+      this.db.run(
+        `UPDATE user_ai_usage
+         SET month_used = MAX(0, month_used - 1), total_used = MAX(0, total_used - 1), updated_at = ?
+         WHERE user_id = ?`,
+        [now, userId]
+      );
+    });
   }
 
   resetAiUsage(userId: string, monthKey: string, now: string): void {

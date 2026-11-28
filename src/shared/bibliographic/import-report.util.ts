@@ -2,6 +2,7 @@
 // Classification pure (Succès certains / Doutes / Échecs) et export CSV d'un rapport d'import CSV/Excel/JSON.
 // Source de vérité unique partagée (DRY) entre le rapport utilisateur et le benchmark Admin.
 
+import { escapeCsvCell } from '../utils/sanitize.util';
 import {
   isCompatibleSeriesName,
   isGenericVolumeTitle,
@@ -159,14 +160,6 @@ export function classifyImportReportItem(
     resolvedIsbn13: item.resolvedIsbn13,
     matched: effective
   };
-}
-
-function escapeCsvCell(value: string | number | null | undefined): string {
-  const str = value === null || value === undefined ? '' : String(value);
-  if (/[;"\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
 }
 
 /**

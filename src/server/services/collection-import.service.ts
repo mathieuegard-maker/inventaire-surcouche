@@ -283,6 +283,14 @@ export class CollectionImportService {
     hasHeaderRow?: boolean;
     columnMapping?: ImportColumnMapping;
   }): Promise<{ job: BackgroundJobView; totalRows: number; skippedCount: number }> {
+    if (this.jobRepo.countActiveCollectionImportsForUser(input.userId) >= 1) {
+      throw new AppError(
+        409,
+        'IMPORT_ALREADY_RUNNING',
+        'Un import est déjà en cours pour votre compte. Attendez sa fin avant d’en lancer un autre.'
+      );
+    }
+
     const parsedRows = await this.parseUploadedFile(input.filename, input.contentBase64, {
       hasHeaderRow: input.hasHeaderRow,
       columnMapping: input.columnMapping
@@ -672,9 +680,9 @@ export class CollectionImportService {
 
   // ==================== RAPPORT D'IMPORT UTILISATEUR (SUCCÈS CERTAINS / DOUTES / ÉCHECS) ====================
 
-  private findAuthorizedImportJob(userId: string, libraryId: string, jobId: string): BackgroundJobRow {
+  private findAuthorizedImportJob(_userId: string, libraryId: string, jobId: string): BackgroundJobRow {
     const job = this.jobRepo.findJobById(jobId);
-    if (!job || job.type !== 'collection_import' || (job.user_id !== userId && job.library_id !== libraryId)) {
+    if (!job || job.type !== 'collection_import' || job.library_id !== libraryId) {
       throw new AppError(404, 'IMPORT_JOB_NOT_FOUND', 'Rapport d’import introuvable.');
     }
     return job;

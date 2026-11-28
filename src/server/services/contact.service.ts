@@ -3,6 +3,7 @@
 // avec protection anti-spam (honeypot + rate-limit fenêtre glissante) et échappement HTML strict.
 
 import { APP_VERSION_LABEL } from '../../shared/version';
+import { escapeHtml } from '../../shared/utils/sanitize.util';
 import type { ContactCategory, ContactMessageInput } from '../../shared/schemas';
 import type { ServerConfig } from '../config';
 import type { MailSender } from '../connectors/resend.connector';
@@ -18,15 +19,6 @@ const CATEGORY_LABELS: Record<ContactCategory, string> = {
   suggestion: 'Suggestion',
   other: 'Autre demande'
 };
-
-function escapeHtml(raw: string): string {
-  return raw
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 function sanitizeHeaderText(raw: string): string {
   return raw.replace(/[\r\n]+/g, ' ').trim();

@@ -9,10 +9,12 @@ import { LibraryRepository } from '../repositories/library.repo';
 import { UserRepository, type UserRow } from '../repositories/user.repo';
 import { AppError } from '../middleware/error.middleware';
 import { SUGGESTED_GENRE_CHIPS } from '../../shared/bibliographic/category-classifier';
+import { escapeHtml } from '../../shared/utils/sanitize.util';
 import type { FamilyDetachPolicy, LibraryMemberRole, LocaleId, ThemeId } from '../../shared/types/domain.types';
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 jours
 const RESET_CODE_TTL_MS = 1000 * 60 * 15; // 15 minutes
+const MAX_RESET_ATTEMPTS = 5;
 
 export interface AuthSessionContext {
   userId: string;
@@ -84,7 +86,8 @@ function generateId(prefix: string): string {
 }
 
 function generateShareCode(prefix: 'FAM' | 'PUB'): string {
-  return `${prefix}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  // 96 bits d'entropie (24 caractères hex) pour prévenir toute énumération des codes Foyer / Amis
+  return `${prefix}-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
 }
 
 function maskEmail(email: string): string {
@@ -104,6 +107,12 @@ export class AuthService {
   private readonly libraryRepo: LibraryRepository;
   private readonly config: ServerConfig;
   private readonly mailSender: MailSender;
+  private readonly onResetBruteForce?: (info: {
+    userId: string;
+    identifier: string;
+    attempts: number;
+    clientIp: string;
+  }) => void;
 
   constructor(deps: {
     db: DatabaseAdapter;
@@ -111,12 +120,19 @@ export class AuthService {
     libraryRepo: LibraryRepository;
     config: ServerConfig;
     mailSender: MailSender;
+    onResetBruteForce?: (info: {
+      userId: string;
+      identifier: string;
+      attempts: number;
+      clientIp: string;
+    }) => void;
   }) {
     this.db = deps.db;
     this.userRepo = deps.userRepo;
     this.libraryRepo = deps.libraryRepo;
     this.config = deps.config;
     this.mailSender = deps.mailSender;
+    this.onResetBruteForce = deps.onResetBruteForce;
   }
 
   private createSessionToken(userId: string): { rawToken: string; expiresAt: string } {
@@ -302,8 +318,22 @@ export class AuthService {
     const now = new Date().toISOString();
     if (input.inviteCode) {
       const invitedLibrary = this.libraryRepo.findByFamilyInviteCode(input.inviteCode);
-      if (invitedLibrary) {
-        this.libraryRepo.addMember(invitedLibrary.id, user.id, 'member', now);
+      const currentLib = this.libraryRepo.findLibraryByUserId(user.id);
+      if (invitedLibrary && currentLib?.id !== invitedLibrary.id) {
+        this.db.transaction(() => {
+          if (currentLib) {
+            const otherMembers = this.libraryRepo.listMembers(currentLib.id).filter((m) => m.user_id !== user.id);
+            if (otherMembers.length === 0) {
+              this.libraryRepo.deleteLibrary(currentLib.id);
+            } else {
+              if (currentLib.owner_user_id === user.id) {
+                this.libraryRepo.transferOwnership(currentLib.id, otherMembers[0].user_id, now);
+              }
+              this.libraryRepo.removeMember(currentLib.id, user.id);
+            }
+          }
+          this.libraryRepo.addMember(invitedLibrary.id, user.id, 'member', now);
+        });
       }
     }
     if (input.friendToken) {
@@ -341,7 +371,7 @@ export class AuthService {
     await this.mailSender.sendEmail({
       to: user.email,
       subject: 'Votre code de réinitialisation — Ma Bibliothèque Cloud',
-      html: `<p>Bonjour ${user.username},</p><p>Votre code de récupération (valable 15 minutes) : <strong>${code}</strong></p>`
+      html: `<p>Bonjour ${escapeHtml(user.username)},</p><p>Votre code de récupération (valable 15 minutes, 5 essais maximum) : <strong>${code}</strong></p>`
     });
 
     return {
@@ -350,24 +380,43 @@ export class AuthService {
     };
   }
 
-  resetPassword(input: { identifier: string; code: string; newPassword: string }): void {
+  resetPassword(input: { identifier: string; code: string; newPassword: string; clientIp?: string }): void {
     const user = this.userRepo.findByIdentifier(input.identifier.trim());
     if (!user) {
       throw new AppError(400, 'INVALID_RESET_CODE', 'Code de récupération invalide ou expiré.');
     }
 
-    const tokenHash = hashSha256(input.code.trim());
-    const resetRow = this.userRepo.findPasswordResetToken(tokenHash, user.id);
-    if (!resetRow || resetRow.used_at || Date.parse(resetRow.expires_at) <= Date.now()) {
+    const activeRow = this.userRepo.findActivePasswordResetForUser(user.id);
+    if (!activeRow || activeRow.used_at || Date.parse(activeRow.expires_at) <= Date.now()) {
       throw new AppError(400, 'INVALID_RESET_CODE', 'Code de récupération invalide ou expiré.');
     }
 
     const now = new Date().toISOString();
+    const tokenHash = hashSha256(input.code.trim());
+    const providedBuf = Buffer.from(tokenHash, 'hex');
+    const expectedBuf = Buffer.from(activeRow.token_hash, 'hex');
+    const codeMatches =
+      providedBuf.length === expectedBuf.length && crypto.timingSafeEqual(providedBuf, expectedBuf);
+
+    if (!codeMatches) {
+      const attempts = this.userRepo.incrementPasswordResetAttempts(activeRow.token_hash);
+      if (attempts >= MAX_RESET_ATTEMPTS) {
+        this.userRepo.markPasswordResetUsed(activeRow.token_hash, now);
+        this.onResetBruteForce?.({
+          userId: user.id,
+          identifier: input.identifier.trim(),
+          attempts,
+          clientIp: input.clientIp ?? 'local'
+        });
+      }
+      throw new AppError(400, 'INVALID_RESET_CODE', 'Code de récupération invalide ou expiré.');
+    }
+
     const newHash = hashPassword(input.newPassword);
 
     this.db.transaction(() => {
       this.userRepo.updateUser(user.id, { passwordHash: newHash, updatedAt: now });
-      this.userRepo.markPasswordResetUsed(tokenHash, now);
+      this.userRepo.markPasswordResetUsed(activeRow.token_hash, now);
       this.userRepo.deleteAllUserSessions(user.id);
     });
   }
@@ -382,7 +431,8 @@ export class AuthService {
       theme?: ThemeId;
       locale?: LocaleId;
       onboardingNotifSeen?: boolean;
-    }
+    },
+    currentSessionTokenHash?: string
   ): ProfilePayload {
     const user: UserRow | null = this.userRepo.findById(userId);
     if (!user) throw new AppError(404, 'USER_NOT_FOUND', 'Utilisateur introuvable.');
@@ -411,13 +461,23 @@ export class AuthService {
       }
     }
 
-    this.userRepo.updateUser(userId, {
-      username: patch.username,
-      email: patch.email,
-      passwordHash: patch.newPassword ? hashPassword(patch.newPassword) : undefined,
-      theme: patch.theme,
-      locale: patch.locale,
-      onboardingNotifSeen: patch.onboardingNotifSeen
+    this.db.transaction(() => {
+      this.userRepo.updateUser(userId, {
+        username: patch.username,
+        email: patch.email,
+        passwordHash: patch.newPassword ? hashPassword(patch.newPassword) : undefined,
+        theme: patch.theme,
+        locale: patch.locale,
+        onboardingNotifSeen: patch.onboardingNotifSeen
+      });
+      // SEC-08 : révoque immédiatement toutes les autres sessions actives lors d'un changement de mot de passe
+      if (patch.newPassword) {
+        if (currentSessionTokenHash) {
+          this.userRepo.deleteOtherUserSessions(userId, currentSessionTokenHash);
+        } else {
+          this.userRepo.deleteAllUserSessions(userId);
+        }
+      }
     });
 
     return this.buildProfilePayload(userId);

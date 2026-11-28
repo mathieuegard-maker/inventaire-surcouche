@@ -417,7 +417,7 @@ describe('Jalon 6 — Séries, Auteurs, Nouveautés & CRON Calendaire Idempotent
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie },
       body: JSON.stringify({
-        endpoint: 'https://push.example.test/sub1',
+        endpoint: 'https://fcm.googleapis.com/fcm/send/test-sub1',
         keys: { p256dh: 'key_p256dh', auth: 'key_auth' }
       })
     });

@@ -12,18 +12,46 @@ import {
   updateFamilyPolicySchema
 } from '../../shared/schemas';
 import { SESSION_COOKIE_NAME, type AppVariables } from '../middleware/auth.middleware';
+import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
 import type { AuthService } from '../services/auth.service';
+import type { SecurityMonitorService } from '../services/security-monitor.service';
 import type { SocialService } from '../services/social.service';
 
 export function createSocialRoutes(deps: {
   socialService: SocialService;
   authService: AuthService;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
+  rateLimitEnabled?: boolean;
+  securityMonitor?: SecurityMonitorService;
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
+  const rlEnabled = deps.rateLimitEnabled ?? false;
+  const onBlocked = (info: { clientIp: string; route: string; scope: string; count: number }) => {
+    deps.securityMonitor?.recordEvent({
+      eventType: 'SOCIAL_TOKEN_BRUTEFORCE',
+      severity: 'high',
+      clientIp: info.clientIp,
+      route: info.route,
+      details: { scope: info.scope, count: info.count }
+    });
+  };
+  const shareViewLimiter = createRateLimitMiddleware({
+    scope: 'social_share_view',
+    maxRequests: 60,
+    windowMs: 15 * 60 * 1000,
+    enabled: rlEnabled,
+    onBlocked
+  });
+  const tokenJoinLimiter = createRateLimitMiddleware({
+    scope: 'social_token_join',
+    maxRequests: 15,
+    windowMs: 15 * 60 * 1000,
+    enabled: rlEnabled,
+    onBlocked
+  });
 
   // Vitrine partagée via jeton secret PUB-... (détection optionnelle de session pour anti-spoiler & réservations)
-  router.get('/share/:token', (c) => {
+  router.get('/share/:token', shareViewLimiter, (c) => {
     const token = c.req.param('token');
     const rawSession = getCookie(c, SESSION_COOKIE_NAME);
     const viewerAuth = rawSession ? deps.authService.resolveSessionByRawToken(rawSession) : null;
@@ -59,7 +87,7 @@ export function createSocialRoutes(deps: {
   });
 
   // Foyer & Codes
-  router.post('/family/join', deps.requireAuth, zValidator('json', joinFamilySchema), (c) => {
+  router.post('/family/join', deps.requireAuth, tokenJoinLimiter, zValidator('json', joinFamilySchema), (c) => {
     const auth = c.get('auth')!;
     const { inviteCode } = c.req.valid('json');
     const joined = deps.socialService.joinFamily(auth.userId, inviteCode);
@@ -106,7 +134,7 @@ export function createSocialRoutes(deps: {
   router.post('/tokens/regenerate', deps.requireAuth, zValidator('json', regenerateTokenSchema), (c) => {
     const auth = c.get('auth')!;
     const { tokenType } = c.req.valid('json');
-    const res = deps.socialService.regenerateToken(auth.libraryId, tokenType);
+    const res = deps.socialService.regenerateToken(auth.libraryId, auth.userId, tokenType);
     const profile = deps.authService.buildProfilePayload(auth.userId);
     return c.json({ ok: true, ...res, profile });
   });
@@ -121,7 +149,7 @@ export function createSocialRoutes(deps: {
     });
   });
 
-  router.post('/friends', deps.requireAuth, zValidator('json', addFriendSchema), (c) => {
+  router.post('/friends', deps.requireAuth, tokenJoinLimiter, zValidator('json', addFriendSchema), (c) => {
     const auth = c.get('auth')!;
     const { shareToken } = c.req.valid('json');
     const added = deps.socialService.addFriend(auth.userId, auth.libraryId, shareToken);

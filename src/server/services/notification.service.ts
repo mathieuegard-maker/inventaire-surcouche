@@ -3,7 +3,9 @@
 
 import crypto from 'node:crypto';
 import { annotateIntegralCoverage } from '../../shared/bibliographic/integral.util';
+import { escapeHtml } from '../../shared/utils/sanitize.util';
 import type { BookView, NotificationChannel, NotificationFrequency } from '../../shared/types/domain.types';
+import { assertSafeWebPushEndpoint, type DnsLookupFn } from '../utils/ssrf-guard.util';
 import type { ServerConfig } from '../config';
 import type { MailSender } from '../connectors/resend.connector';
 import type { WebPushSender } from '../connectors/webpush.connector';
@@ -76,6 +78,8 @@ export class NotificationService {
   private readonly seriesGraphService: SeriesGraphService;
   private readonly mailSender: MailSender;
   private readonly webPushSender: WebPushSender;
+  private readonly dnsLookup?: DnsLookupFn;
+  private readonly onSsrfBlocked?: (info: { url: string; userId: string; clientIp: string; route: string }) => void;
 
   constructor(deps: {
     config: ServerConfig;
@@ -86,6 +90,8 @@ export class NotificationService {
     seriesGraphService: SeriesGraphService;
     mailSender: MailSender;
     webPushSender: WebPushSender;
+    dnsLookup?: DnsLookupFn;
+    onSsrfBlocked?: (info: { url: string; userId: string; clientIp: string; route: string }) => void;
   }) {
     this.config = deps.config;
     this.notifRepo = deps.notifRepo;
@@ -95,6 +101,8 @@ export class NotificationService {
     this.seriesGraphService = deps.seriesGraphService;
     this.mailSender = deps.mailSender;
     this.webPushSender = deps.webPushSender;
+    this.dnsLookup = deps.dnsLookup;
+    this.onSsrfBlocked = deps.onSsrfBlocked;
   }
 
   getPrefs(userId: string): NotificationPrefsView {
@@ -129,7 +137,25 @@ export class NotificationService {
     return this.getPrefs(userId);
   }
 
-  subscribePush(userId: string, sub: { endpoint: string; keys: { p256dh: string; auth: string } }): void {
+  async subscribePush(
+    userId: string,
+    sub: { endpoint: string; keys: { p256dh: string; auth: string } },
+    clientIp = 'local'
+  ): Promise<void> {
+    try {
+      await assertSafeWebPushEndpoint(sub.endpoint, {
+        skipDnsLookup: this.config.nodeEnv === 'test' && !this.dnsLookup,
+        dnsLookup: this.dnsLookup
+      });
+    } catch (err) {
+      this.onSsrfBlocked?.({
+        url: sub.endpoint,
+        userId,
+        clientIp,
+        route: '/api/notifications/push'
+      });
+      throw err;
+    }
     this.notifRepo.upsertPushSubscription({
       id: `push_${crypto.randomBytes(6).toString('hex')}`,
       userId,
@@ -345,9 +371,9 @@ export class NotificationService {
         const mailRes = await this.mailSender.sendEmail({
           to: pref.email,
           subject: `${summaryTitle} — Ma Bibliothèque Cloud`,
-          html: `<p>Bonjour ${pref.username},</p><p>De nouvelles sorties sont disponibles dans vos séries suivies :</p><ul>${alerts
+          html: `<p>Bonjour ${escapeHtml(pref.username)},</p><p>De nouvelles sorties sont disponibles dans vos séries suivies :</p><ul>${alerts
             .slice(0, 10)
-            .map((a) => `<li><strong>${a.seriesName}</strong> : ${a.book.title}</li>`)
+            .map((a) => `<li><strong>${escapeHtml(a.seriesName)}</strong> : ${escapeHtml(a.book.title)}</li>`)
             .join('')}</ul>`
         });
         if (mailRes.sent) {

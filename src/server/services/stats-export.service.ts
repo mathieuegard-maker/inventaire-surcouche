@@ -1,6 +1,7 @@
 // src/server/services/stats-export.service.ts
 // Service Statistiques (Foyer + Lecture individuelle user_id) & Export utilisateur CSV (UTF-8 BOM) / JSON.
 
+import { escapeCsvCell } from '../../shared/utils/sanitize.util';
 import type { LibraryService } from './library.service';
 
 export interface RankedStatItem {
@@ -46,14 +47,6 @@ function topN(map: Map<string, number>, n = 10): RankedStatItem[] {
     .map(([label, count]) => ({ label, count }))
     .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'fr'))
     .slice(0, n);
-}
-
-function escapeCsvCell(value: unknown): string {
-  const str = value === null || value === undefined ? '' : String(value);
-  if (/[;"\r\n,]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
-  }
-  return str;
 }
 
 export class StatsExportService {

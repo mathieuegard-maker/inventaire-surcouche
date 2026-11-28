@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { APP_VERSION } from '../shared/version';
 import type { DatabaseAdapter } from './db/database.adapter';
 import type { ServerConfig } from './config';
@@ -26,6 +27,7 @@ import { ReadingRepository } from './repositories/reading.repo';
 import { NotificationRepository } from './repositories/notification.repo';
 import { SocialRepository } from './repositories/social.repo';
 import { AdminRepository } from './repositories/admin.repo';
+import { SecurityRepository } from './repositories/security.repo';
 import { AuthService } from './services/auth.service';
 import { CoverService } from './services/cover.service';
 import { CollectionGuardService } from './services/acquisition/collection-guard.service';
@@ -47,10 +49,12 @@ import { StatsExportService } from './services/stats-export.service';
 import { CollectionImportService } from './services/collection-import.service';
 import { AdminService } from './services/admin.service';
 import { ContactService } from './services/contact.service';
+import { SecurityMonitorService } from './services/security-monitor.service';
 import { BackgroundWorker } from './workers/background-worker';
 import { CronScheduler } from './workers/cron-scheduler';
 import { createApiRouter } from './routes';
 import { handleServerError } from './middleware/error.middleware';
+import { extractClientIp, type DnsLookupFn } from './utils/ssrf-guard.util';
 
 export interface CreateAppOptions {
   db: DatabaseAdapter;
@@ -60,6 +64,8 @@ export interface CreateAppOptions {
   connectors?: BibliographicConnectors;
   geminiConnector?: GeminiConnector;
   coverFetchImpl?: typeof fetch;
+  dnsLookup?: DnsLookupFn;
+  rateLimitEnabled?: boolean;
 }
 
 export function createApp(options: CreateAppOptions) {
@@ -101,6 +107,42 @@ export function createApp(options: CreateAppOptions) {
   const notifRepo = new NotificationRepository(options.db);
   const socialRepo = new SocialRepository(options.db);
   const adminRepo = new AdminRepository(options.db);
+  const securityRepo = new SecurityRepository(options.db);
+
+  // Référence différée vers securityMonitor (instancié après notificationService)
+  let securityMonitorRef: SecurityMonitorService | null = null;
+
+  // SEC-06 : limites globales de taille de corps HTTP (anti-OOM)
+  const LARGE_BODY_ROUTES = new Set([
+    '/api/covers/upload',
+    '/api/jobs/photo',
+    '/api/me/import',
+    '/api/me/import/preview',
+    '/api/admin/import-benchmarks/pending-ground-truth'
+  ]);
+  const isLargeBodyRoute = (p: string): boolean =>
+    LARGE_BODY_ROUTES.has(p) || (p.startsWith('/api/admin/import-benchmarks/') && p.endsWith('/grade'));
+
+  app.use('/api/*', async (c, next) => {
+    const maxSize = isLargeBodyRoute(c.req.path) ? 20 * 1024 * 1024 : 1 * 1024 * 1024;
+    const limiter = bodyLimit({
+      maxSize,
+      onError: (ctx) => {
+        securityMonitorRef?.recordEvent({
+          eventType: 'PAYLOAD_FLOOD',
+          severity: 'medium',
+          clientIp: extractClientIp((name) => ctx.req.header(name)),
+          route: ctx.req.path,
+          details: { maxSize }
+        });
+        return ctx.json(
+          { error: { code: 'PAYLOAD_TOO_LARGE', message: 'Requête trop volumineuse.' } },
+          413
+        );
+      }
+    });
+    return limiter(c, next);
+  });
 
   // Ordonnanceur réseau prioritaire partagé (HIGH interactif > LOW tâches de fond)
   const rateLimiter = new PriorityRateLimiter({
@@ -125,7 +167,17 @@ export function createApp(options: CreateAppOptions) {
     userRepo,
     libraryRepo,
     config: options.config,
-    mailSender
+    mailSender,
+    onResetBruteForce: (info) => {
+      securityMonitorRef?.recordEvent({
+        eventType: 'RESET_CODE_BRUTEFORCE',
+        severity: 'critical',
+        clientIp: info.clientIp,
+        userId: info.userId,
+        route: '/api/auth/reset-password',
+        details: { identifier: info.identifier, attempts: info.attempts }
+      });
+    }
   });
 
   const coverService = new CoverService({
@@ -133,6 +185,7 @@ export function createApp(options: CreateAppOptions) {
     catalogRepo,
     libraryRepo,
     fetchImpl: options.coverFetchImpl,
+    dnsLookup: options.dnsLookup,
     rateLimiter
   });
 
@@ -191,8 +244,29 @@ export function createApp(options: CreateAppOptions) {
     ingestionService,
     seriesGraphService,
     mailSender,
-    webPushSender
+    webPushSender,
+    dnsLookup: options.dnsLookup,
+    onSsrfBlocked: (info) => {
+      securityMonitorRef?.recordEvent({
+        eventType: 'SSRF_BLOCKED',
+        severity: 'critical',
+        clientIp: info.clientIp,
+        userId: info.userId,
+        route: info.route,
+        details: { targetUrl: info.url.slice(0, 300) }
+      });
+    }
   });
+
+  const securityMonitor = new SecurityMonitorService({
+    config: options.config,
+    securityRepo,
+    logRepo,
+    userRepo,
+    mailSender,
+    pushSender: notificationService
+  });
+  securityMonitorRef = securityMonitor;
 
   const seriesManagementService = new SeriesManagementService({
     db: options.db,
@@ -226,6 +300,16 @@ export function createApp(options: CreateAppOptions) {
     },
     onCreateSeparateIntegral: async (input) => {
       return seriesManagementService.createOrLinkIntegralForSeries(input);
+    },
+    onQuotaBypassAttempt: (info) => {
+      securityMonitor.recordEvent({
+        eventType: 'QUOTA_BYPASS_ATTEMPT',
+        severity: 'medium',
+        clientIp: info.clientIp,
+        userId: info.userId,
+        route: `/api/jobs/photo/${info.jobId}/retry-ocr`,
+        details: { status: info.status, reason: info.reason }
+      });
     }
   });
 
@@ -258,6 +342,8 @@ export function createApp(options: CreateAppOptions) {
     notificationService,
     coverService,
     catalogRepo,
+    securityMonitor,
+    securityRepo,
     onJobEnqueued: () => worker.nudge()
   });
 
@@ -466,6 +552,8 @@ export function createApp(options: CreateAppOptions) {
     collectionImportService,
     adminService,
     contactService,
+    securityMonitor,
+    rateLimitEnabled: options.rateLimitEnabled ?? options.config.nodeEnv !== 'test',
     jobRepo,
     worker,
     startedAt
@@ -486,7 +574,7 @@ export function createApp(options: CreateAppOptions) {
 
   return {
     app,
-    repos: { userRepo, libraryRepo, catalogRepo, jobRepo, logRepo, loanRepo, readingRepo, notifRepo, socialRepo, adminRepo },
+    repos: { userRepo, libraryRepo, catalogRepo, jobRepo, logRepo, loanRepo, readingRepo, notifRepo, socialRepo, adminRepo, securityRepo },
     services: {
       authService,
       coverService,
@@ -507,7 +595,8 @@ export function createApp(options: CreateAppOptions) {
       statsExportService,
       collectionImportService,
       adminService,
-      contactService
+      contactService,
+      securityMonitor
     },
     worker,
     cronScheduler

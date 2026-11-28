@@ -23,6 +23,7 @@ import type { StatsExportService } from '../services/stats-export.service';
 import type { CollectionImportService } from '../services/collection-import.service';
 import type { AdminService } from '../services/admin.service';
 import type { ContactService } from '../services/contact.service';
+import type { SecurityMonitorService } from '../services/security-monitor.service';
 import {
   createRequireAdminMiddleware,
   createRequireAuthMiddleware,
@@ -65,6 +66,8 @@ export interface ApiRouterDeps {
   collectionImportService: CollectionImportService;
   adminService: AdminService;
   contactService: ContactService;
+  securityMonitor?: SecurityMonitorService;
+  rateLimitEnabled?: boolean;
   jobRepo: JobRepository;
   worker: BackgroundWorker;
   startedAt: number;
@@ -73,7 +76,15 @@ export interface ApiRouterDeps {
 export function createApiRouter(deps: ApiRouterDeps) {
   const api = new Hono<{ Variables: AppVariables }>();
   const requireAuth = createRequireAuthMiddleware(deps.authService);
-  const requireAdmin = createRequireAdminMiddleware(deps.authService);
+  const requireAdmin = createRequireAdminMiddleware(deps.authService, (info) => {
+    deps.securityMonitor?.recordEvent({
+      eventType: 'ADMIN_FORBIDDEN_PROBE',
+      severity: 'high',
+      clientIp: info.clientIp,
+      userId: info.userId,
+      route: info.route
+    });
+  });
 
   api.get('/health', (c) =>
     c.json({
@@ -85,9 +96,22 @@ export function createApiRouter(deps: ApiRouterDeps) {
     })
   );
 
-  api.route('/auth', createAuthRoutes(deps.authService, deps.config));
+  api.route(
+    '/auth',
+    createAuthRoutes(deps.authService, deps.config, {
+      rateLimitEnabled: deps.rateLimitEnabled,
+      securityMonitor: deps.securityMonitor
+    })
+  );
   api.route('/me', createProfileRoutes(deps.authService, deps.statsExportService, deps.collectionImportService));
-  api.route('/covers', createCoversRoutes({ coverService: deps.coverService, requireAuth }));
+  api.route(
+    '/covers',
+    createCoversRoutes({
+      coverService: deps.coverService,
+      requireAuth,
+      securityMonitor: deps.securityMonitor
+    })
+  );
   api.route(
     '/books',
     createBooksRoutes({
@@ -114,7 +138,16 @@ export function createApiRouter(deps: ApiRouterDeps) {
   api.route('/authors', createAuthorsRoutes({ seriesManagementService: deps.seriesManagementService, requireAuth }));
   api.route('/releases', createReleasesRoutes({ notificationService: deps.notificationService, requireAuth }));
   api.route('/notifications', createNotificationsRoutes({ notificationService: deps.notificationService, requireAuth }));
-  api.route('/social', createSocialRoutes({ socialService: deps.socialService, authService: deps.authService, requireAuth }));
+  api.route(
+    '/social',
+    createSocialRoutes({
+      socialService: deps.socialService,
+      authService: deps.authService,
+      requireAuth,
+      rateLimitEnabled: deps.rateLimitEnabled,
+      securityMonitor: deps.securityMonitor
+    })
+  );
   api.route('/stats', createStatsRoutes({ statsExportService: deps.statsExportService, requireAuth }));
   api.route('/admin', createAdminRoutes({ adminService: deps.adminService, requireAuth, requireAdmin }));
   api.route('/contact', createContactRoutes({ contactService: deps.contactService, authService: deps.authService }));

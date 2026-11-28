@@ -148,7 +148,9 @@ function parsePhotoResult(job: BackgroundJobView | null): PhotoJobResultPayload 
   return {
     mode: obj.mode === 'cover' ? 'cover' : obj.mode === 'shelf' ? 'shelf' : 'auto',
     previewCoverKey: obj.previewCoverKey ?? null,
-    previewUrl: obj.previewUrl ?? (obj.previewCoverKey ? `/api/covers/${obj.previewCoverKey}` : null),
+    previewUrl:
+      obj.previewUrl ??
+      (obj.previewCoverKey ? `/api/jobs/photo/${encodeURIComponent(job.id)}/preview` : null),
     notifyOnComplete: obj.notifyOnComplete,
     committedAt: obj.committedAt ?? null,
     items: Array.isArray(obj.items) ? obj.items : []

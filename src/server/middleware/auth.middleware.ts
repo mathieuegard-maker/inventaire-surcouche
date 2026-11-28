@@ -5,6 +5,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { AuthService, AuthSessionContext } from '../services/auth.service';
 import { AppError } from './error.middleware';
+import { extractClientIp } from '../utils/ssrf-guard.util';
 
 export const SESSION_COOKIE_NAME = 'biblio_session';
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
@@ -45,7 +46,10 @@ export function createRequireAuthMiddleware(authService: AuthService): Middlewar
   };
 }
 
-export function createRequireAdminMiddleware(authService: AuthService): MiddlewareHandler<{
+export function createRequireAdminMiddleware(
+  authService: AuthService,
+  onForbiddenAdmin?: (info: { userId: string; clientIp: string; route: string }) => void
+): MiddlewareHandler<{
   Variables: AppVariables;
 }> {
   const requireAuth = createRequireAuthMiddleware(authService);
@@ -53,6 +57,11 @@ export function createRequireAdminMiddleware(authService: AuthService): Middlewa
     await requireAuth(c, async () => {
       const auth = c.get('auth');
       if (!auth?.isAdmin) {
+        onForbiddenAdmin?.({
+          userId: auth?.userId ?? 'unknown',
+          clientIp: extractClientIp((name) => c.req.header(name)),
+          route: c.req.path
+        });
         throw new AppError(403, 'FORBIDDEN', 'Accès réservé aux administrateurs.');
       }
       await next();

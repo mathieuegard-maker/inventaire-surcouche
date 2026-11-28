@@ -28,12 +28,14 @@ echo "=== Déploiement Biblio V2 [env=${APP_ENV_LABEL} | branche=${ACTIVE_BRANCH
 if [ -f "./data/biblio.sqlite" ]; then
   BACKUP_DIR="./backups/pre-deploy-$(date +%Y%m%d-%H%M%S)"
   echo "=== Sauvegarde SQLite avant migration (${BACKUP_DIR}) ==="
-  mkdir -p "${BACKUP_DIR}"
+  mkdir -p "./backups" "${BACKUP_DIR}"
+  chmod 700 "./backups" "${BACKUP_DIR}"
   if command -v sqlite3 >/dev/null 2>&1; then
     sqlite3 "./data/biblio.sqlite" ".backup '${BACKUP_DIR}/biblio.sqlite'"
   else
     cp -a ./data/biblio.sqlite* "${BACKUP_DIR}/"
   fi
+  chmod 600 "${BACKUP_DIR}"/biblio.sqlite* 2>/dev/null || true
 fi
 
 echo "=== Mise à jour du code depuis GitHub (${ACTIVE_BRANCH}) ==="

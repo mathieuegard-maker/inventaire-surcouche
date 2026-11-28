@@ -158,9 +158,10 @@ describe('Connecteurs V2 — Corrections terrain (Inventaire, Gemini)', () => {
         .png()
         .toBuffer();
       const hdDataUrl = `data:image/png;base64,${hdPng.toString('base64')}`;
-      const preview = await coverService.storePreviewDataUrlAsWebp(hdDataUrl);
-      const storedBin = await coverService.readCoverBinary(preview.coverKey);
+      const preview = await coverService.storePrivatePhotoPreview(hdDataUrl);
+      const storedBin = await coverService.readPrivatePhotoPreview(preview.previewKey);
       expect(storedBin).not.toBeNull();
+      expect(await coverService.readCoverBinary(preview.previewKey)).toBeNull();
       const meta = await sharp(storedBin!.buffer).metadata();
       expect(meta.width).toBe(1200);
       expect(meta.height).toBe(900);

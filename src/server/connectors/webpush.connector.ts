@@ -2,6 +2,7 @@
 // Connecteur Web Push VAPID (ES256 JWT) isolé et 100 % mockable.
 
 import crypto from 'node:crypto';
+import { assertSafeWebPushEndpoint } from '../utils/ssrf-guard.util';
 
 export interface WebPushSubscriptionTarget {
   endpoint: string;
@@ -72,6 +73,15 @@ export function createWebPushConnector(options: {
     async sendNotification(target, message): Promise<{ sent: boolean; gone?: boolean }> {
       if (!configured) {
         return { sent: false };
+      }
+
+      // Défense en profondeur SSRF : vérifie l'endpoint même s'il provient d'une ancienne ligne en base
+      try {
+        await assertSafeWebPushEndpoint(target.endpoint, {
+          skipDnsLookup: Boolean(options.fetchImpl)
+        });
+      } catch {
+        return { sent: false, gone: true };
       }
 
       const authHeader = buildVapidAuthHeader(

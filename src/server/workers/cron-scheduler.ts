@@ -10,6 +10,8 @@ import type { LogRepository } from '../repositories/log.repo';
 import type { NotificationRepository } from '../repositories/notification.repo';
 import type { CoverService } from '../services/cover.service';
 import type { NotificationService } from '../services/notification.service';
+import type { SecurityMonitorService } from '../services/security-monitor.service';
+import type { SecurityRepository } from '../repositories/security.repo';
 
 export interface HourlyCronReport {
   skipped: boolean;
@@ -38,6 +40,8 @@ export class CronScheduler {
   private readonly notificationService: NotificationService;
   private readonly coverService: CoverService;
   private readonly catalogRepo?: CatalogRepository;
+  private readonly securityMonitor?: SecurityMonitorService;
+  private readonly securityRepo?: SecurityRepository;
   private readonly onJobEnqueued?: () => void;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -49,6 +53,8 @@ export class CronScheduler {
     notificationService: NotificationService;
     coverService: CoverService;
     catalogRepo?: CatalogRepository;
+    securityMonitor?: SecurityMonitorService;
+    securityRepo?: SecurityRepository;
     onJobEnqueued?: () => void;
   }) {
     this.config = deps.config;
@@ -58,6 +64,8 @@ export class CronScheduler {
     this.notificationService = deps.notificationService;
     this.coverService = deps.coverService;
     this.catalogRepo = deps.catalogRepo;
+    this.securityMonitor = deps.securityMonitor;
+    this.securityRepo = deps.securityRepo;
     this.onJobEnqueued = deps.onJobEnqueued;
   }
 
@@ -145,6 +153,20 @@ export class CronScheduler {
     this.jobRepo.purgePhotoJobsOlderThan(logsCutoff);
     this.jobRepo.pruneExternalCache(nowIso, 6000);
     const coverPurge = await this.coverService.purgeOrphanCovers(30, nowDate.getTime());
+    await this.coverService.purgeOldPhotoPreviews(30, nowDate.getTime());
+
+    // Digest quotidien sécurité par e-mail (envoyé uniquement s'il existe au moins 1 événement sécurité non digéré)
+    if (this.securityMonitor) {
+      try {
+        await this.securityMonitor.runDailySecurityDigest(nowDate);
+      } catch {
+        // non bloquant pour la passe nocturne
+      }
+    }
+    if (this.securityRepo) {
+      const secCutoff = new Date(nowDate.getTime() - 90 * 24 * 60 * 60 * 1000).toISOString();
+      this.securityRepo.purgeOlderThan(secCutoff);
+    }
 
     // Filet de sécurité nocturne : reprogramme jusqu'à 3 séries ayant encore des tomes sans couverture
     let coverCatchupJobsEnqueued = 0;
