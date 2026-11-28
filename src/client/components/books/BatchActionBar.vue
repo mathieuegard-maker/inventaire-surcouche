@@ -21,10 +21,12 @@ const props = withDefaults(
     selectedBooks?: BookView[];
     customCount?: number;
     showAttachSeries?: boolean;
+    showExcludeSeries?: boolean;
   }>(),
   {
     selectedBooks: () => [],
-    showAttachSeries: false
+    showAttachSeries: false,
+    showExcludeSeries: false
   }
 );
 
@@ -32,6 +34,7 @@ const emit = defineEmits<{
   (e: 'action', action: BatchActionType): void;
   (e: 'open-genres'): void;
   (e: 'open-attach-series'): void;
+  (e: 'exclude-series'): void;
   (e: 'clear'): void;
 }>();
 
@@ -94,6 +97,14 @@ const allBuiltinActions = computed<BuiltinActionItem[]>(() => {
       label: `${t('batch.addGenre')} (${s.count})`,
       variant: 'default',
       run: () => emit('open-genres')
+    });
+  }
+  if (props.showExcludeSeries && s.count > 0) {
+    items.push({
+      key: 'EXCLUDE_SERIES',
+      label: t('series.excludeSelectedBtn', { count: s.count }),
+      variant: 'danger',
+      run: () => emit('exclude-series')
     });
   }
   if (s.eligibleCounts.DELETE > 0) {

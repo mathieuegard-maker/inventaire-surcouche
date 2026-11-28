@@ -10,8 +10,7 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
-  Split,
-  Unlink
+  Split
 } from '@lucide/vue';
 import BookCard from '../components/books/BookCard.vue';
 import SeriesCard from '../components/books/SeriesCard.vue';
@@ -529,17 +528,6 @@ async function confirmGenres(genres: string[]): Promise<void> {
                 <span>{{ t('series.addIntegralBtn') }}</span>
                 <Plus :size="15" aria-hidden="true" />
               </button>
-
-              <button
-                v-if="selectedIds.size > 0"
-                type="button"
-                class="ds-menu-item ds-menu-item--danger"
-                role="menuitem"
-                @click="actionsMenuOpen = false; excludeConfirmOpen = true"
-              >
-                <span>{{ t('series.excludeSelectedBtn', { count: selectedIds.size }) }}</span>
-                <Unlink :size="15" aria-hidden="true" />
-              </button>
             </div>
           </div>
         </div>
@@ -693,9 +681,11 @@ async function confirmGenres(genres: string[]): Promise<void> {
       <BatchActionBar
         :selected-books="selectedBooks"
         show-attach-series
+        show-exclude-series
         @action="handleBatchAction"
         @open-genres="genreOpen = true"
         @open-attach-series="openAttachSelected"
+        @exclude-series="excludeConfirmOpen = true"
         @clear="selectedIds = new Set()"
       />
 
