@@ -3,16 +3,31 @@
      affiche tous les traitements en cours (Photo IA, Import, Enrichissement, Ajout en lot),
      l'état hors-ligne et les retours/erreurs (remplace les toasts flottants). -->
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { AlertCircle, CheckCircle2, Info, Loader2, WifiOff, X } from '@lucide/vue';
 import { useAuthStore } from '../../stores/auth.store';
 import { useJobsStore } from '../../stores/jobs.store';
 import { useUiStore } from '../../stores/ui.store';
 import { t } from '../../../shared/locales';
 
+const DISMISSED_IMPORT_BANNER_KEY = 'biblio_dismissed_import_banner_id';
+
 const authStore = useAuthStore();
 const jobsStore = useJobsStore();
 const uiStore = useUiStore();
+
+const dismissedImportJobId = ref<string>(
+  typeof localStorage !== 'undefined' ? (localStorage.getItem(DISMISSED_IMPORT_BANNER_KEY) ?? '') : ''
+);
+
+function dismissImportBanner(jobId: string): void {
+  dismissedImportJobId.value = jobId;
+  try {
+    localStorage.setItem(DISMISSED_IMPORT_BANNER_KEY, jobId);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const latestToast = computed(() => {
   const list = uiStore.toasts;
@@ -26,6 +41,7 @@ interface BannerItem {
   to?: string;
   spinning?: boolean;
   toastId?: number;
+  dismissImportJobId?: string;
 }
 
 const activeBanner = computed<BannerItem | null>(() => {
@@ -99,18 +115,54 @@ const activeBanner = computed<BannerItem | null>(() => {
       }
     }
 
-    // 3. Import collection en cours
+    // 3. Import collection en cours ou terminé (lien direct vers le rapport d'import)
     const importJob = jobsStore.activeCollectionImportJob;
     if (importJob) {
       return {
         kind: 'job',
         tone: 'success',
         spinning: true,
-        to: '/profile',
+        to: '/scan?tab=import',
         text: t('profile.importRunning', {
           done: importJob.progressDone,
           total: Math.max(1, importJob.progressTotal)
         })
+      };
+    }
+
+    const doneImportJob = jobsStore.latestCollectionImportJob;
+    if (
+      doneImportJob &&
+      doneImportJob.status === 'done' &&
+      doneImportJob.id !== dismissedImportJobId.value
+    ) {
+      const res =
+        doneImportJob.result && typeof doneImportJob.result === 'object'
+          ? (doneImportJob.result as {
+              importedCount?: number;
+              certainCount?: number;
+              doubtCount?: number;
+              unmatchedCount?: number;
+            })
+          : null;
+      const hasBuckets = typeof res?.certainCount === 'number' && typeof res?.doubtCount === 'number';
+      const failed = res?.unmatchedCount ?? 0;
+      const doubts = res?.doubtCount ?? 0;
+      return {
+        kind: 'job',
+        tone: doubts > 0 || failed > 0 ? 'warning' : 'success',
+        to: '/scan?tab=import#import-report',
+        dismissImportJobId: doneImportJob.id,
+        text: hasBuckets
+          ? t('profile.importBannerDone', {
+              certain: res!.certainCount!,
+              doubts,
+              failed
+            })
+          : t('profile.importBannerDoneSimple', {
+              imported: res?.importedCount ?? doneImportJob.progressDone,
+              failed
+            })
       };
     }
 
@@ -183,11 +235,15 @@ const activeBanner = computed<BannerItem | null>(() => {
     </component>
 
     <button
-      v-if="activeBanner.toastId !== undefined"
+      v-if="activeBanner.toastId !== undefined || activeBanner.dismissImportJobId"
       type="button"
       class="activity-banner__close"
       :aria-label="t('app.close')"
-      @click="uiStore.dismissToast(activeBanner.toastId)"
+      @click="
+        activeBanner.toastId !== undefined
+          ? uiStore.dismissToast(activeBanner.toastId)
+          : activeBanner.dismissImportJobId && dismissImportBanner(activeBanner.dismissImportJobId)
+      "
     >
       <X :size="15" aria-hidden="true" />
     </button>

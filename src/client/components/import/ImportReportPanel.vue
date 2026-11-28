@@ -1,0 +1,746 @@
+<!-- src/client/components/import/ImportReportPanel.vue -->
+<!-- Rapport d'import détaillé 3 catégories (Succès certains / Doutes à vérifier / Échecs) avec pagination,
+     export CSV et actions directes 100 % DRY réutilisant BookLookupModal & PaginationBar. -->
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  RefreshCw,
+  Search,
+  XCircle
+} from '@lucide/vue';
+import BookLookupModal, { type BookLookupHints } from '../modals/BookLookupModal.vue';
+import PaginationBar from '../base/PaginationBar.vue';
+import { apiRequest, ApiClientError } from '../../api/client';
+import { useLibraryStore } from '../../stores/library.store';
+import { useUiStore } from '../../stores/ui.store';
+import type { PhotoCandidateOption } from '../../stores/scan.store';
+import type {
+  BackgroundJobStatus,
+  BookView,
+  ImportDoubtReason,
+  ImportHistoryEntry,
+  ImportReportBucket,
+  ImportReportItemView,
+  ImportReportPayload
+} from '../../../shared/types/domain.types';
+import { t } from '../../../shared/locales';
+
+const props = defineProps<{
+  latestJobId?: string | null;
+  latestJobStatus?: BackgroundJobStatus | null;
+}>();
+
+const libraryStore = useLibraryStore();
+const uiStore = useUiStore();
+
+const history = ref<ImportHistoryEntry[]>([]);
+const selectedJobId = ref<string>('');
+const activeBucket = ref<ImportReportBucket>('doubt');
+const searchQuery = ref('');
+const page = ref(1);
+const pageSize = ref(20);
+const loading = ref(false);
+const report = ref<ImportReportPayload | null>(null);
+const busyRowNumber = ref<number | null>(null);
+
+// Modale DRY BookLookupModal pour "Remplacer" (sur Doute) ou "Rechercher & ajouter" (sur Échec)
+const lookupOpen = ref(false);
+const lookupActionMode = ref<'replace' | 'add'>('replace');
+const lookupTargetItem = ref<ImportReportItemView | null>(null);
+const lookupSubmitting = ref(false);
+
+const totalPages = computed(() =>
+  report.value ? Math.max(1, Math.ceil(report.value.totalFiltered / report.value.pageSize)) : 1
+);
+
+const lookupInitialHints = computed<BookLookupHints | undefined>(() => {
+  const item = lookupTargetItem.value;
+  if (!item) return undefined;
+  return {
+    title: item.input.title ?? undefined,
+    series: item.input.series ?? undefined,
+    volumeNumber: item.input.volumeNumber ?? undefined,
+    author: item.input.author ?? undefined,
+    publisher: item.input.publisher ?? undefined,
+    isbn: item.input.isbn ?? undefined
+  };
+});
+
+function doubtReasonLabel(code: ImportDoubtReason): string {
+  switch (code) {
+    case 'volume_mismatch':
+      return t('profile.importReportReason_volume_mismatch');
+    case 'series_mismatch':
+      return t('profile.importReportReason_series_mismatch');
+    case 'title_mismatch':
+      return t('profile.importReportReason_title_mismatch');
+    case 'author_mismatch':
+      return t('profile.importReportReason_author_mismatch');
+    case 'integral_mismatch':
+      return t('profile.importReportReason_integral_mismatch');
+  }
+}
+
+function formatInputLine(item: ImportReportItemView): string {
+  const parts: string[] = [];
+  if (item.input.series) {
+    parts.push(item.input.volumeNumber ? `${item.input.series} T.${item.input.volumeNumber}` : item.input.series);
+  }
+  if (item.input.title) parts.push(item.input.title);
+  if (item.input.author) parts.push(item.input.author);
+  if (item.input.isbn) parts.push(`ISBN ${item.input.isbn}`);
+  return parts.length > 0 ? parts.join(' · ') : '—';
+}
+
+function formatMatchedLine(item: ImportReportItemView): string {
+  if (!item.matched) return '—';
+  const parts: string[] = [];
+  if (item.matched.seriesName) {
+    parts.push(
+      item.matched.volumeNumber !== null
+        ? `${item.matched.seriesName} T.${item.matched.volumeNumber}`
+        : item.matched.seriesName
+    );
+  }
+  if (item.matched.title) parts.push(item.matched.title);
+  if (item.matched.authors.length > 0) parts.push(item.matched.authors.slice(0, 3).join(', '));
+  return parts.length > 0 ? parts.join(' · ') : '—';
+}
+
+function pickDefaultBucket(summary: ImportReportPayload['summary']): ImportReportBucket {
+  if (summary.doubtCount > 0) return 'doubt';
+  if (summary.failedCount > 0) return 'failed';
+  return 'certain';
+}
+
+async function fetchReport(autoPickTab = false): Promise<void> {
+  if (!selectedJobId.value) return;
+  loading.value = true;
+  try {
+    const params = new URLSearchParams({
+      bucket: activeBucket.value,
+      page: String(page.value),
+      pageSize: String(pageSize.value)
+    });
+    if (searchQuery.value.trim()) {
+      params.set('q', searchQuery.value.trim());
+    }
+    const res = await apiRequest<{ ok: true; report: ImportReportPayload }>(
+      `/api/me/imports/${encodeURIComponent(selectedJobId.value)}/report?${params.toString()}`
+    );
+    report.value = res.report;
+
+    if (autoPickTab) {
+      const preferred = pickDefaultBucket(res.report.summary);
+      if (preferred !== activeBucket.value) {
+        activeBucket.value = preferred;
+        page.value = 1;
+        const params2 = new URLSearchParams({
+          bucket: preferred,
+          page: '1',
+          pageSize: String(pageSize.value)
+        });
+        const res2 = await apiRequest<{ ok: true; report: ImportReportPayload }>(
+          `/api/me/imports/${encodeURIComponent(selectedJobId.value)}/report?${params2.toString()}`
+        );
+        report.value = res2.report;
+      }
+    }
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    loading.value = false;
+  }
+}
+
+async function loadHistory(preferJobId?: string | null): Promise<void> {
+  try {
+    const res = await apiRequest<{ ok: true; imports: ImportHistoryEntry[] }>('/api/me/imports?limit=10');
+    const finished = res.imports.filter((j) => j.status === 'done');
+    history.value = finished;
+    if (finished.length === 0) {
+      selectedJobId.value = '';
+      report.value = null;
+      return;
+    }
+    const targetId =
+      (preferJobId && finished.some((f) => f.jobId === preferJobId) ? preferJobId : null) ??
+      (selectedJobId.value && finished.some((f) => f.jobId === selectedJobId.value) ? selectedJobId.value : null) ??
+      finished[0].jobId;
+
+    const changedJob = targetId !== selectedJobId.value;
+    selectedJobId.value = targetId;
+    if (changedJob || !report.value) {
+      page.value = 1;
+      searchQuery.value = '';
+      await fetchReport(true);
+    }
+  } catch {
+    // silencieux si hors-ligne
+  }
+}
+
+function selectBucket(bucket: ImportReportBucket): void {
+  if (activeBucket.value === bucket) return;
+  activeBucket.value = bucket;
+  page.value = 1;
+  void fetchReport(false);
+}
+
+function handleJobChange(): void {
+  page.value = 1;
+  searchQuery.value = '';
+  void fetchReport(true);
+}
+
+function handleSearchSubmit(): void {
+  page.value = 1;
+  void fetchReport(false);
+}
+
+function handlePageChange(next: number): void {
+  page.value = next;
+  void fetchReport(false);
+}
+
+function handlePageSizeChange(next: number): void {
+  pageSize.value = next;
+  page.value = 1;
+  void fetchReport(false);
+}
+
+function downloadCsv(scope: 'issues' | 'all'): void {
+  if (!selectedJobId.value) return;
+  window.location.href = `/api/me/imports/${encodeURIComponent(selectedJobId.value)}/report.csv?scope=${scope}`;
+}
+
+async function handleVerifyRow(item: ImportReportItemView): Promise<void> {
+  if (!selectedJobId.value) return;
+  busyRowNumber.value = item.rowNumber;
+  try {
+    await apiRequest(`/api/me/imports/${encodeURIComponent(selectedJobId.value)}/report/action`, {
+      method: 'POST',
+      body: { rowNumber: item.rowNumber, action: 'verify' }
+    });
+    uiStore.pushToast(t('profile.importReportVerifiedToast', { row: item.rowNumber }), 'success', 2400);
+    await fetchReport(false);
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    busyRowNumber.value = null;
+  }
+}
+
+function openLookupForItem(item: ImportReportItemView, mode: 'replace' | 'add'): void {
+  lookupTargetItem.value = item;
+  lookupActionMode.value = mode;
+  lookupOpen.value = true;
+}
+
+async function handleSelectLookupOption(option: PhotoCandidateOption): Promise<void> {
+  const item = lookupTargetItem.value;
+  if (!item || !selectedJobId.value || !report.value) return;
+
+  lookupSubmitting.value = true;
+  try {
+    let resolvedBookId: string | null = null;
+    if (lookupActionMode.value === 'replace' && item.resolvedBookId) {
+      const replaced = await apiRequest<{ ok: true; newBook: BookView }>(
+        `/api/books/${encodeURIComponent(item.resolvedBookId)}/replace`,
+        {
+          method: 'POST',
+          body: { targetIsbn13: option.isbn13 },
+          timeoutMs: 45000
+        }
+      );
+      resolvedBookId = replaced.newBook.id;
+    } else {
+      const resolved = await apiRequest<{
+        ok: true;
+        results: Array<{ found: boolean; book: BookView | null }>;
+      }>('/api/books/resolve-isbn', {
+        method: 'POST',
+        body: {
+          isbns: [option.isbn13],
+          channel: 'import',
+          action: report.value.defaultStatus
+        },
+        timeoutMs: 45000
+      });
+      resolvedBookId = resolved.results[0]?.book?.id ?? null;
+    }
+
+    if (!resolvedBookId) {
+      uiStore.pushToast(t('book.notFound'), 'warning');
+      return;
+    }
+
+    await apiRequest(`/api/me/imports/${encodeURIComponent(selectedJobId.value)}/report/action`, {
+      method: 'POST',
+      body: {
+        rowNumber: item.rowNumber,
+        action: 'resolve',
+        resolvedBookId,
+        resolvedIsbn13: option.isbn13
+      }
+    });
+
+    lookupOpen.value = false;
+    lookupTargetItem.value = null;
+    void libraryStore.syncNow();
+    uiStore.pushToast(
+      lookupActionMode.value === 'replace'
+        ? t('profile.importReportReplacedToast', { row: item.rowNumber })
+        : t('profile.importReportAddedToast', { row: item.rowNumber }),
+      'success'
+    );
+    await fetchReport(false);
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    lookupSubmitting.value = false;
+  }
+}
+
+watch(
+  () => [props.latestJobId, props.latestJobStatus] as const,
+  ([jobId, status]) => {
+    if (status === 'done' && jobId) {
+      void loadHistory(jobId);
+    }
+  }
+);
+
+onMounted(() => {
+  void loadHistory(props.latestJobStatus === 'done' ? props.latestJobId : null);
+});
+</script>
+
+<template>
+  <section v-if="history.length > 0 && report" id="import-report" class="ds-stack import-report">
+    <div class="ds-row ds-row--between import-report__header">
+      <div>
+        <h3 class="import-report__title">{{ t('profile.importReportTitle') }}</h3>
+        <p class="ds-text-muted import-report__subtitle">
+          {{ report.filename }} · {{ report.summary.totalRows }} ligne(s)
+          <template v-if="report.summary.skippedCount > 0">
+            · {{ t('profile.importReportSkippedHint', { count: report.summary.skippedCount }) }}
+          </template>
+        </p>
+      </div>
+
+      <div v-if="history.length > 1" class="import-report__selector">
+        <label class="ds-sr-only" for="import-report-job-select">{{ t('profile.importReportSelectLabel') }}</label>
+        <select
+          id="import-report-job-select"
+          v-model="selectedJobId"
+          class="ds-input"
+          @change="handleJobChange"
+        >
+          <option v-for="entry in history" :key="entry.jobId" :value="entry.jobId">
+            {{ entry.filename }} ({{ new Date(entry.createdAt).toLocaleDateString('fr-FR') }})
+          </option>
+        </select>
+      </div>
+    </div>
+
+    <!-- 3 compteurs cliquables : Succès certains / Doutes / Échecs -->
+    <div class="import-report__tabs" role="tablist">
+      <button
+        type="button"
+        role="tab"
+        class="import-report__tab import-report__tab--certain"
+        :class="{ 'import-report__tab--active': activeBucket === 'certain' }"
+        :aria-selected="activeBucket === 'certain'"
+        @click="selectBucket('certain')"
+      >
+        <CheckCircle2 :size="18" aria-hidden="true" />
+        <span class="import-report__tab-count">{{ report.summary.certainCount }}</span>
+        <span class="import-report__tab-label">{{ t('profile.importReportTabCertain') }}</span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        class="import-report__tab import-report__tab--doubt"
+        :class="{ 'import-report__tab--active': activeBucket === 'doubt' }"
+        :aria-selected="activeBucket === 'doubt'"
+        @click="selectBucket('doubt')"
+      >
+        <AlertTriangle :size="18" aria-hidden="true" />
+        <span class="import-report__tab-count">{{ report.summary.doubtCount }}</span>
+        <span class="import-report__tab-label">{{ t('profile.importReportTabDoubt') }}</span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        class="import-report__tab import-report__tab--failed"
+        :class="{ 'import-report__tab--active': activeBucket === 'failed' }"
+        :aria-selected="activeBucket === 'failed'"
+        @click="selectBucket('failed')"
+      >
+        <XCircle :size="18" aria-hidden="true" />
+        <span class="import-report__tab-count">{{ report.summary.failedCount }}</span>
+        <span class="import-report__tab-label">{{ t('profile.importReportTabFailed') }}</span>
+      </button>
+    </div>
+
+    <!-- Recherche + Export CSV -->
+    <div class="import-report__toolbar">
+      <form class="ds-row import-report__search-form" @submit.prevent="handleSearchSubmit">
+        <input
+          v-model="searchQuery"
+          type="search"
+          class="ds-input import-report__search-input"
+          :placeholder="t('profile.importReportSearchPlaceholder')"
+        />
+        <button type="submit" class="ds-btn ds-btn--sm">
+          <Search :size="15" aria-hidden="true" />
+          <span>{{ t('app.search') }}</span>
+        </button>
+      </form>
+
+      <div class="ds-row import-report__exports">
+        <button
+          v-if="report.summary.doubtCount + report.summary.failedCount > 0"
+          type="button"
+          class="ds-btn ds-btn--sm"
+          @click="downloadCsv('issues')"
+        >
+          <Download :size="15" aria-hidden="true" />
+          <span>{{ t('profile.importReportExportIssuesBtn') }}</span>
+        </button>
+        <button type="button" class="ds-btn ds-btn--ghost ds-btn--sm" @click="downloadCsv('all')">
+          <Download :size="15" aria-hidden="true" />
+          <span>{{ t('profile.importReportExportAllBtn') }}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Liste paginée des lignes -->
+    <div v-if="loading" class="ds-panel ds-text-muted">{{ t('app.loading') }}</div>
+
+    <div v-else-if="report.items.length === 0" class="ds-panel ds-text-muted">
+      {{ searchQuery.trim() ? t('profile.importReportEmptySearch') : t('profile.importReportEmptyBucket') }}
+    </div>
+
+    <div v-else class="ds-stack--sm">
+      <article v-for="item in report.items" :key="item.rowNumber" class="ds-panel import-report__card">
+        <div class="ds-row ds-row--between import-report__card-head">
+          <div class="ds-row import-report__badges">
+            <span class="ds-badge">{{ t('profile.importReportRowLabel', { row: item.rowNumber }) }}</span>
+            <span v-if="item.verified" class="ds-badge ds-badge--accent">
+              {{ t('profile.importReportVerifiedBadge') }}
+            </span>
+            <span
+              v-for="reason in item.doubtReasons"
+              :key="reason"
+              class="import-report__reason-badge"
+            >
+              {{ doubtReasonLabel(reason) }}
+            </span>
+            <span v-if="item.missingCover" class="ds-badge">
+              {{ t('profile.importReportMissingCoverBadge') }}
+            </span>
+            <span v-if="item.bucket === 'failed'" class="import-report__fail-badge">
+              {{
+                item.unmatchedReason === 'catalog_not_found'
+                  ? t('profile.importReportFail_catalog_not_found')
+                  : t('profile.importReportFail_isbn_not_found')
+              }}
+            </span>
+          </div>
+
+          <div class="ds-row import-report__actions">
+            <router-link
+              v-if="item.resolvedBookId && item.bucket !== 'failed'"
+              :to="`/book/${encodeURIComponent(item.resolvedBookId)}`"
+              class="ds-btn ds-btn--ghost ds-btn--sm"
+            >
+              <ExternalLink :size="14" aria-hidden="true" />
+              <span>{{ t('profile.importReportActionOpen') }}</span>
+            </router-link>
+
+            <button
+              v-if="item.bucket === 'doubt' && item.resolvedBookId"
+              type="button"
+              class="ds-btn ds-btn--sm"
+              :disabled="busyRowNumber === item.rowNumber"
+              @click="openLookupForItem(item, 'replace')"
+            >
+              <RefreshCw :size="14" aria-hidden="true" />
+              <span>{{ t('profile.importReportActionReplace') }}</span>
+            </button>
+
+            <button
+              v-if="item.bucket === 'doubt'"
+              type="button"
+              class="ds-btn ds-btn--primary ds-btn--sm"
+              :disabled="busyRowNumber === item.rowNumber"
+              @click="handleVerifyRow(item)"
+            >
+              <Check :size="14" aria-hidden="true" />
+              <span>{{ t('profile.importReportActionVerify') }}</span>
+            </button>
+
+            <button
+              v-if="item.bucket === 'failed'"
+              type="button"
+              class="ds-btn ds-btn--primary ds-btn--sm"
+              :disabled="busyRowNumber === item.rowNumber"
+              @click="openLookupForItem(item, 'add')"
+            >
+              <Search :size="14" aria-hidden="true" />
+              <span>{{ t('profile.importReportActionSearchAdd') }}</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="import-report__compare" :class="{ 'import-report__compare--single': item.bucket === 'failed' }">
+          <div class="import-report__side">
+            <span class="import-report__side-label">{{ t('profile.importReportColInput') }}</span>
+            <p class="import-report__side-text">{{ formatInputLine(item) }}</p>
+          </div>
+
+          <div v-if="item.matched" class="import-report__side import-report__side--matched">
+            <img
+              v-if="item.matched.coverUrl"
+              :src="item.matched.coverUrl"
+              :alt="item.matched.title"
+              class="import-report__thumb"
+              loading="lazy"
+            />
+            <div class="import-report__side-body">
+              <span class="import-report__side-label">{{ t('profile.importReportColMatched') }}</span>
+              <p class="import-report__side-text">{{ formatMatchedLine(item) }}</p>
+            </div>
+          </div>
+        </div>
+      </article>
+    </div>
+
+    <PaginationBar
+      :page="report.page"
+      :total-pages="totalPages"
+      :page-size="report.pageSize"
+      :total-items="report.totalFiltered"
+      @update:page="handlePageChange"
+      @update:page-size="handlePageSizeChange"
+    />
+
+    <BookLookupModal
+      :open="lookupOpen"
+      mode="pick"
+      :title="
+        lookupActionMode === 'replace'
+          ? t('profile.importReportReplaceModalTitle')
+          : t('profile.importReportAddModalTitle')
+      "
+      :description="
+        lookupActionMode === 'replace'
+          ? t('profile.importReportReplaceModalDesc')
+          : t('profile.importReportAddModalDesc')
+      "
+      :initial-hints="lookupInitialHints"
+      :busy="lookupSubmitting"
+      @close="lookupOpen = false"
+      @select-option="handleSelectLookupOption"
+    />
+  </section>
+</template>
+
+<style scoped>
+.import-report {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--space-4);
+}
+
+.import-report__title {
+  margin: 0;
+}
+
+.import-report__subtitle {
+  margin: 2px 0 0;
+  font-size: 0.85rem;
+}
+
+.import-report__selector {
+  min-width: 210px;
+}
+
+.import-report__tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.import-report__tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: var(--space-3) var(--space-2);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+
+.import-report__tab-count {
+  font-size: 1.35rem;
+  font-weight: 800;
+  line-height: 1.1;
+}
+
+.import-report__tab-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.import-report__tab--certain.import-report__tab--active {
+  background: var(--status-owned-bg);
+  color: var(--status-owned-text);
+  border-color: var(--status-owned-text);
+}
+
+.import-report__tab--doubt.import-report__tab--active {
+  background: var(--status-wish-bg);
+  color: var(--status-wish-text);
+  border-color: var(--status-wish-text);
+}
+
+.import-report__tab--failed.import-report__tab--active {
+  background: var(--status-lent-bg);
+  color: var(--status-lent-text);
+  border-color: var(--status-lent-text);
+}
+
+.import-report__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.import-report__search-form {
+  flex: 1 1 240px;
+}
+
+.import-report__search-input {
+  flex: 1;
+  min-width: 160px;
+}
+
+.import-report__exports {
+  flex-wrap: wrap;
+}
+
+.import-report__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.import-report__card-head {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.import-report__badges,
+.import-report__actions {
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.import-report__reason-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 0.76rem;
+  font-weight: 700;
+  background: var(--status-wish-bg);
+  color: var(--status-wish-text);
+}
+
+.import-report__fail-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 0.76rem;
+  font-weight: 700;
+  background: var(--status-lent-bg);
+  color: var(--status-lent-text);
+}
+
+.import-report__compare {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-2);
+}
+
+@media (min-width: 680px) {
+  .import-report__compare:not(.import-report__compare--single) {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.import-report__side {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.import-report__side--matched {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.import-report__side-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.import-report__side-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.import-report__side-text {
+  margin: 0;
+  font-size: 0.88rem;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.import-report__thumb {
+  width: 36px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+</style>

@@ -4,6 +4,7 @@
 import { computed, ref } from 'vue';
 import { Upload } from '@lucide/vue';
 import ImportMappingView from './ImportMappingView.vue';
+import ImportReportPanel from './ImportReportPanel.vue';
 import { useJobsStore } from '../../stores/jobs.store';
 import { useUiStore } from '../../stores/ui.store';
 import { apiRequest, ApiClientError } from '../../api/client';
@@ -181,11 +182,6 @@ async function handleConfirmMappedImport(payload: {
     importUploading.value = false;
   }
 }
-
-function formatUnmatchedLabel(item: CollectionImportResultView['unmatched'][number]): string {
-  const parts = [item.title || item.series, item.author, item.isbn].filter(Boolean);
-  return parts.length > 0 ? parts.join(' — ') : '—';
-}
 </script>
 
 <template>
@@ -274,34 +270,21 @@ function formatUnmatchedLabel(item: CollectionImportResultView['unmatched'][numb
       }}
     </div>
 
-    <div v-else-if="latestImportJob?.status === 'done' && importResult" class="ds-stack">
-      <div class="ds-banner ds-banner--success" role="status">
-        {{
-          t('profile.importDoneSummary', {
-            imported: importResult.importedCount,
-            byIsbn: importResult.resolvedByIsbnCount,
-            bySearch: importResult.resolvedBySearchCount,
-            unmatched: importResult.unmatchedCount
-          })
-        }}
-      </div>
-
-      <details v-if="importResult.unmatched.length > 0" class="ds-accordion">
-        <summary>
-          {{ t('profile.importUnmatchedTitle', { count: importResult.unmatched.length }) }}
-        </summary>
-        <ul class="import-unmatched-list">
-          <li v-for="item in importResult.unmatched" :key="`${item.rowNumber}-${item.isbn ?? item.title}`">
-            {{
-              t('profile.importUnmatchedRow', {
-                row: item.rowNumber,
-                label: formatUnmatchedLabel(item)
-              })
-            }}
-          </li>
-        </ul>
-      </details>
+    <div v-else-if="latestImportJob?.status === 'done' && importResult" class="ds-banner ds-banner--success" role="status">
+      {{
+        t('profile.importDoneSummary', {
+          imported: importResult.importedCount,
+          byIsbn: importResult.resolvedByIsbnCount,
+          bySearch: importResult.resolvedBySearchCount,
+          unmatched: importResult.unmatchedCount
+        })
+      }}
     </div>
+
+    <ImportReportPanel
+      :latest-job-id="latestImportJob?.id ?? null"
+      :latest-job-status="latestImportJob?.status ?? null"
+    />
   </div>
 </template>
 
