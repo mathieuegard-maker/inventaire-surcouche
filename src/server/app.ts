@@ -274,12 +274,21 @@ export function createApp(options: CreateAppOptions) {
 
   const collectionImportService = new CollectionImportService({
     jobRepo,
+    catalogRepo,
+    libraryRepo,
     ingestionService,
     photoAiService,
     libraryService,
     readingService,
     onJobEnqueued: () => worker.nudge(),
-    onJobChanged: (row) => worker.notifyJobRow(row)
+    onJobChanged: (row) => worker.notifyJobRow(row),
+    onImportCompleted: async ({ userId, filename, certainCount, doubtCount, failedCount }) => {
+      await notificationService.sendDirectPushToUser(userId, {
+        title: `Import terminé : ${filename}`,
+        body: `${certainCount} succès certain(s), ${doubtCount} doute(s) à vérifier, ${failedCount} échec(s).`,
+        url: '/scan?tab=import#import-report'
+      });
+    }
   });
 
   const adminService = new AdminService({

@@ -17,15 +17,27 @@ import {
   type ImportedBookRow
 } from '../../shared/bibliographic/collection-import.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
+import {
+  buildImportReportCsv,
+  classifyImportReportItem
+} from '../../shared/bibliographic/import-report.util';
 import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import type {
   BackgroundJobView,
   CollectionImportComparisonItem,
+  CollectionImportComparisonSnapshot,
   CollectionImportResolutionChannel,
+  ImportHistoryEntry,
+  ImportReportBucket,
+  ImportReportItemView,
+  ImportReportPayload,
+  ImportReportSummary,
   LibraryBookOverrides
 } from '../../shared/types/domain.types';
 import { AppError } from '../middleware/error.middleware';
+import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
+import type { LibraryRepository } from '../repositories/library.repo';
 import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { LibraryService } from './library.service';
@@ -48,10 +60,13 @@ export interface CollectionImportResultPayload {
   filename: string;
   totalRows: number;
   importedCount: number;
+  certainCount?: number;
+  doubtCount?: number;
   resolvedByIsbnCount: number;
   resolvedBySearchCount: number;
   skippedCount: number;
   unmatchedCount: number;
+  verifiedRowNumbers?: number[];
   unmatched: CollectionImportUnmatchedItem[];
   items?: CollectionImportComparisonItem[];
 }
@@ -79,29 +94,54 @@ function excelCellToString(cell: unknown): string {
 
 export class CollectionImportService {
   private readonly jobRepo: JobRepository;
+  private readonly catalogRepo?: CatalogRepository;
+  private readonly libraryRepo?: LibraryRepository;
   private readonly ingestionService: IngestionService;
   private readonly photoAiService: PhotoAiService;
   private readonly libraryService: LibraryService;
   private readonly readingService: ReadingService;
   private readonly onJobEnqueued?: () => void;
   private readonly onJobChanged?: (job: BackgroundJobRow) => void;
+  private readonly onImportCompleted?: (info: {
+    userId: string;
+    libraryId: string;
+    jobId: string;
+    filename: string;
+    certainCount: number;
+    doubtCount: number;
+    failedCount: number;
+  }) => Promise<void> | void;
 
   constructor(deps: {
     jobRepo: JobRepository;
+    catalogRepo?: CatalogRepository;
+    libraryRepo?: LibraryRepository;
     ingestionService: IngestionService;
     photoAiService: PhotoAiService;
     libraryService: LibraryService;
     readingService: ReadingService;
     onJobEnqueued?: () => void;
     onJobChanged?: (job: BackgroundJobRow) => void;
+    onImportCompleted?: (info: {
+      userId: string;
+      libraryId: string;
+      jobId: string;
+      filename: string;
+      certainCount: number;
+      doubtCount: number;
+      failedCount: number;
+    }) => Promise<void> | void;
   }) {
     this.jobRepo = deps.jobRepo;
+    this.catalogRepo = deps.catalogRepo;
+    this.libraryRepo = deps.libraryRepo;
     this.ingestionService = deps.ingestionService;
     this.photoAiService = deps.photoAiService;
     this.libraryService = deps.libraryService;
     this.readingService = deps.readingService;
     this.onJobEnqueued = deps.onJobEnqueued;
     this.onJobChanged = deps.onJobChanged;
+    this.onImportCompleted = deps.onImportCompleted;
   }
 
   private async decodeUploadedSource(
@@ -599,6 +639,342 @@ export class CollectionImportService {
       reportRowProgress(i + 1);
     }
 
+    // Calcule le résumé final Succès certains / Doutes / Échecs pour affichage immédiat dans le bandeau & notification push
+    const verifiedSet = new Set(result.verifiedRowNumbers ?? []);
+    let certainCount = 0;
+    let doubtCount = 0;
+    for (const item of result.items ?? []) {
+      const classified = classifyImportReportItem(item, item.snapshot, { verified: verifiedSet.has(item.rowNumber) });
+      if (classified.bucket === 'certain') certainCount++;
+      else if (classified.bucket === 'doubt') doubtCount++;
+    }
+    result.certainCount = certainCount;
+    result.doubtCount = doubtCount;
+
+    if (!ctx.isCancelled?.() && this.onImportCompleted) {
+      try {
+        await this.onImportCompleted({
+          userId: payload.userId,
+          libraryId: payload.libraryId,
+          jobId: ctx.job.id,
+          filename: result.filename,
+          certainCount,
+          doubtCount,
+          failedCount: result.unmatchedCount
+        });
+      } catch {
+        // Notification push best-effort : ne jamais faire échouer l'import
+      }
+    }
+
     return { result, total };
+  }
+
+  // ==================== RAPPORT D'IMPORT UTILISATEUR (SUCCÈS CERTAINS / DOUTES / ÉCHECS) ====================
+
+  private findAuthorizedImportJob(userId: string, libraryId: string, jobId: string): BackgroundJobRow {
+    const job = this.jobRepo.findJobById(jobId);
+    if (!job || job.type !== 'collection_import' || (job.user_id !== userId && job.library_id !== libraryId)) {
+      throw new AppError(404, 'IMPORT_JOB_NOT_FOUND', 'Rapport d’import introuvable.');
+    }
+    return job;
+  }
+
+  private buildLiveSnapshotForItem(
+    libraryId: string,
+    item: CollectionImportComparisonItem
+  ): CollectionImportComparisonSnapshot | null {
+    if (item.status === 'unmatched') return null;
+    if (item.resolvedBookId && this.catalogRepo) {
+      const bookRow = this.catalogRepo.findBookById(item.resolvedBookId);
+      if (bookRow) {
+        const libRow = this.libraryRepo?.findLibraryBook(libraryId, bookRow.id) ?? null;
+        const merged = this.ingestionService.buildMergedBookView(bookRow, libRow);
+        const allCreators = Array.from(
+          new Set([...merged.authors, ...merged.scriptwriters, ...merged.illustrators, ...merged.colorists])
+        );
+        return {
+          title: merged.title,
+          seriesId: merged.seriesId,
+          seriesName: merged.seriesName,
+          volumeNumber: merged.volumeNumber,
+          isIntegral: merged.isIntegral,
+          includedVolumes: merged.includedVolumes,
+          authors: allCreators,
+          publisher: merged.publisher,
+          mainCategory: merged.mainCategory,
+          coverUrl: merged.coverUrl
+        };
+      }
+    }
+    return item.snapshot;
+  }
+
+  private evaluateJobReportItems(
+    job: BackgroundJobRow,
+    libraryId: string
+  ): {
+    filename: string;
+    defaultStatus: 'owned' | 'wish';
+    parsedResult: CollectionImportResultPayload | null;
+    items: ImportReportItemView[];
+    summary: ImportReportSummary;
+  } {
+    let parsedPayload: Partial<CollectionImportJobPayload> | null = null;
+    let parsedResult: CollectionImportResultPayload | null = null;
+    try {
+      if (job.payload_json) parsedPayload = JSON.parse(job.payload_json) as Partial<CollectionImportJobPayload>;
+    } catch {
+      parsedPayload = null;
+    }
+    try {
+      if (job.result_json) parsedResult = JSON.parse(job.result_json) as CollectionImportResultPayload;
+    } catch {
+      parsedResult = null;
+    }
+
+    const filename = parsedResult?.filename || parsedPayload?.filename || 'import';
+    const defaultStatus: 'owned' | 'wish' = parsedPayload?.defaultStatus === 'wish' ? 'wish' : 'owned';
+    const skippedCount = parsedResult?.skippedCount ?? parsedPayload?.skippedNoneCount ?? 0;
+    const verifiedSet = new Set<number>(
+      Array.isArray(parsedResult?.verifiedRowNumbers) ? parsedResult!.verifiedRowNumbers : []
+    );
+
+    let rawItems: CollectionImportComparisonItem[] = Array.isArray(parsedResult?.items) ? parsedResult!.items : [];
+    // Compatibilité avec d'éventuels anciens jobs sans `items` mais avec `unmatched`
+    if (rawItems.length === 0 && Array.isArray(parsedResult?.unmatched) && parsedResult!.unmatched.length > 0) {
+      rawItems = parsedResult!.unmatched.map((u) => ({
+        rowNumber: u.rowNumber,
+        input: {
+          isbn: u.isbn,
+          title: u.title,
+          series: u.series,
+          volumeNumber: null,
+          author: u.author,
+          publisher: null,
+          isIntegral: null,
+          includedVolumes: [],
+          testCategory: null,
+          notes: null,
+          inputProfile: 'other'
+        },
+        status: 'unmatched',
+        resolutionChannel: 'unmatched',
+        unmatchedReason: u.reason,
+        durationMs: 0,
+        resolvedBookId: null,
+        resolvedIsbn13: null,
+        snapshot: null
+      }));
+    }
+
+    const evaluated: ImportReportItemView[] = rawItems.map((it) => {
+      const effective = this.buildLiveSnapshotForItem(libraryId, it);
+      return classifyImportReportItem(it, effective, { verified: verifiedSet.has(it.rowNumber) });
+    });
+
+    let certainCount = 0;
+    let doubtCount = 0;
+    let failedCount = 0;
+    let verifiedCount = 0;
+    let missingCoverCount = 0;
+    for (const it of evaluated) {
+      if (it.bucket === 'certain') certainCount++;
+      else if (it.bucket === 'doubt') doubtCount++;
+      else failedCount++;
+      if (it.verified) verifiedCount++;
+      if (it.missingCover) missingCoverCount++;
+    }
+
+    const totalRows = parsedResult?.totalRows ?? job.progress_total ?? evaluated.length;
+
+    return {
+      filename,
+      defaultStatus,
+      parsedResult,
+      items: evaluated,
+      summary: {
+        totalRows,
+        certainCount,
+        doubtCount,
+        failedCount,
+        skippedCount,
+        verifiedCount,
+        missingCoverCount
+      }
+    };
+  }
+
+  listUserImportJobs(userId: string, libraryId: string, limit = 10): ImportHistoryEntry[] {
+    const safeLimit = Math.min(25, Math.max(1, limit));
+    const rows = this.jobRepo.listCollectionImportJobsForUser(userId, libraryId, safeLimit);
+    return rows.map((row) => {
+      const { filename, summary } = this.evaluateJobReportItems(row, libraryId);
+      return {
+        jobId: row.id,
+        filename,
+        status: row.status,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+        summary
+      };
+    });
+  }
+
+  getUserImportReport(input: {
+    userId: string;
+    libraryId: string;
+    jobId: string;
+    bucket?: ImportReportBucket | 'all';
+    search?: string;
+    page?: number;
+    pageSize?: number;
+  }): ImportReportPayload {
+    const job = this.findAuthorizedImportJob(input.userId, input.libraryId, input.jobId);
+    const { filename, defaultStatus, items, summary } = this.evaluateJobReportItems(job, input.libraryId);
+
+    const bucket: ImportReportBucket | 'all' =
+      input.bucket === 'certain' || input.bucket === 'doubt' || input.bucket === 'failed' || input.bucket === 'all'
+        ? input.bucket
+        : 'all';
+
+    let filtered = bucket === 'all' ? items : items.filter((it) => it.bucket === bucket);
+
+    const needle = normalizeTextKey(input.search ?? '');
+    if (needle) {
+      filtered = filtered.filter((it) => {
+        const hay = normalizeTextKey(
+          [
+            String(it.rowNumber),
+            it.input.isbn,
+            it.input.title,
+            it.input.series,
+            it.input.author,
+            it.input.publisher,
+            it.resolvedIsbn13,
+            it.matched?.title,
+            it.matched?.seriesName,
+            ...(it.matched?.authors ?? [])
+          ]
+            .filter(Boolean)
+            .join(' ')
+        );
+        return hay.includes(needle);
+      });
+    }
+
+    const pageSize = Math.min(100, Math.max(10, input.pageSize ?? 20));
+    const totalFiltered = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
+    const page = Math.min(totalPages, Math.max(1, input.page ?? 1));
+    const start = (page - 1) * pageSize;
+
+    return {
+      jobId: job.id,
+      filename,
+      status: job.status,
+      defaultStatus,
+      createdAt: job.created_at,
+      updatedAt: job.updated_at,
+      summary,
+      bucket,
+      totalFiltered,
+      page,
+      pageSize,
+      items: filtered.slice(start, start + pageSize)
+    };
+  }
+
+  exportUserImportReportCsv(input: {
+    userId: string;
+    libraryId: string;
+    jobId: string;
+    scope?: 'issues' | 'all';
+  }): { filename: string; contentType: string; body: string } {
+    const job = this.findAuthorizedImportJob(input.userId, input.libraryId, input.jobId);
+    const { filename, items } = this.evaluateJobReportItems(job, input.libraryId);
+    const scope = input.scope === 'all' ? 'all' : 'issues';
+    const baseName = filename.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 60) || 'import';
+    const suffix = scope === 'all' ? 'complet' : 'doutes-echecs';
+    return {
+      filename: `rapport-${baseName}-${suffix}.csv`,
+      contentType: 'text/csv; charset=utf-8',
+      body: buildImportReportCsv(items, scope)
+    };
+  }
+
+  updateImportReportRow(input: {
+    userId: string;
+    libraryId: string;
+    jobId: string;
+    rowNumber: number;
+    action: 'verify' | 'unverify' | 'resolve';
+    resolvedBookId?: string;
+    resolvedIsbn13?: string;
+  }): { summary: ImportReportSummary } {
+    const job = this.findAuthorizedImportJob(input.userId, input.libraryId, input.jobId);
+    let parsedResult: CollectionImportResultPayload | null = null;
+    try {
+      if (job.result_json) parsedResult = JSON.parse(job.result_json) as CollectionImportResultPayload;
+    } catch {
+      parsedResult = null;
+    }
+    if (!parsedResult || !Array.isArray(parsedResult.items)) {
+      throw new AppError(400, 'IMPORT_REPORT_EMPTY', 'Aucun détail exploitable pour cet import.');
+    }
+
+    const item = parsedResult.items.find((it) => it.rowNumber === input.rowNumber);
+    if (!item) {
+      throw new AppError(404, 'IMPORT_ROW_NOT_FOUND', 'Ligne introuvable dans ce rapport d’import.');
+    }
+
+    const verifiedSet = new Set<number>(
+      Array.isArray(parsedResult.verifiedRowNumbers) ? parsedResult.verifiedRowNumbers : []
+    );
+
+    if (input.action === 'verify') {
+      verifiedSet.add(input.rowNumber);
+    } else if (input.action === 'unverify') {
+      verifiedSet.delete(input.rowNumber);
+    } else if (input.action === 'resolve') {
+      if (!input.resolvedBookId) {
+        throw new AppError(400, 'RESOLVED_BOOK_REQUIRED', 'Identifiant du livre résolu manquant.');
+      }
+      const wasUnmatched = item.status === 'unmatched';
+      item.status = 'matched';
+      item.unmatchedReason = null;
+      item.resolvedBookId = input.resolvedBookId;
+      if (input.resolvedIsbn13) item.resolvedIsbn13 = input.resolvedIsbn13;
+      const refreshedSnap = this.buildLiveSnapshotForItem(input.libraryId, item);
+      if (refreshedSnap) item.snapshot = refreshedSnap;
+      if (wasUnmatched) {
+        parsedResult.importedCount = (parsedResult.importedCount ?? 0) + 1;
+        parsedResult.unmatched = (parsedResult.unmatched ?? []).filter((u) => u.rowNumber !== input.rowNumber);
+        parsedResult.unmatchedCount = parsedResult.unmatched.length;
+      }
+      verifiedSet.add(input.rowNumber);
+    }
+
+    parsedResult.verifiedRowNumbers = Array.from(verifiedSet).sort((a, b) => a - b);
+
+    // Recalcule les compteurs persistés pour le résumé SSE / historique
+    let certainCount = 0;
+    let doubtCount = 0;
+    for (const it of parsedResult.items) {
+      const eff = this.buildLiveSnapshotForItem(input.libraryId, it);
+      const cl = classifyImportReportItem(it, eff, { verified: verifiedSet.has(it.rowNumber) });
+      if (cl.bucket === 'certain') certainCount++;
+      else if (cl.bucket === 'doubt') doubtCount++;
+    }
+    parsedResult.certainCount = certainCount;
+    parsedResult.doubtCount = doubtCount;
+
+    const updatedRow = this.jobRepo.updateJobResult(job.id, parsedResult, new Date().toISOString());
+    if (updatedRow) {
+      this.onJobChanged?.(updatedRow);
+    }
+
+    const { summary } = this.evaluateJobReportItems(updatedRow ?? job, input.libraryId);
+    return { summary };
   }
 }

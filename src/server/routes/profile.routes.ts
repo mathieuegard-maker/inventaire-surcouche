@@ -5,6 +5,7 @@ import {
   collectionImportPreviewRequestSchema,
   collectionImportRequestSchema,
   deleteAccountSchema,
+  importReportActionSchema,
   reorderDefaultGenresSchema,
   updateDefaultGenresSchema,
   updateProfileSchema
@@ -108,6 +109,85 @@ export function createProfileRoutes(
       columnMapping: body.columnMapping
     });
     return c.json({ ok: true, ...enqueued }, 202);
+  });
+
+  router.get('/imports', (c) => {
+    const auth = c.get('auth')!;
+    if (!collectionImportService) {
+      return c.json({ error: { code: 'IMPORT_UNAVAILABLE', message: 'Service import non disponible.' } }, 503);
+    }
+    const limit = Number(c.req.query('limit') || 10) || 10;
+    const imports = collectionImportService.listUserImportJobs(auth.userId, auth.libraryId, limit);
+    return c.json({ ok: true, imports });
+  });
+
+  router.get('/imports/:jobId/report', (c) => {
+    const auth = c.get('auth')!;
+    if (!collectionImportService) {
+      return c.json({ error: { code: 'IMPORT_UNAVAILABLE', message: 'Service import non disponible.' } }, 503);
+    }
+    const jobId = c.req.param('jobId');
+    const rawBucket = c.req.query('bucket');
+    const bucket =
+      rawBucket === 'certain' || rawBucket === 'doubt' || rawBucket === 'failed' || rawBucket === 'all'
+        ? rawBucket
+        : 'all';
+    const search = c.req.query('q') || undefined;
+    const page = Number(c.req.query('page') || 1) || 1;
+    const pageSize = Number(c.req.query('pageSize') || 20) || 20;
+
+    const report = collectionImportService.getUserImportReport({
+      userId: auth.userId,
+      libraryId: auth.libraryId,
+      jobId,
+      bucket,
+      search,
+      page,
+      pageSize
+    });
+    return c.json({ ok: true, report });
+  });
+
+  router.get('/imports/:jobId/report.csv', (c) => {
+    const auth = c.get('auth')!;
+    if (!collectionImportService) {
+      return c.json({ error: { code: 'IMPORT_UNAVAILABLE', message: 'Service import non disponible.' } }, 503);
+    }
+    const jobId = c.req.param('jobId');
+    const scope = c.req.query('scope') === 'all' ? 'all' : 'issues';
+    const csv = collectionImportService.exportUserImportReportCsv({
+      userId: auth.userId,
+      libraryId: auth.libraryId,
+      jobId,
+      scope
+    });
+    return new Response(csv.body, {
+      status: 200,
+      headers: {
+        'Content-Type': csv.contentType,
+        'Content-Disposition': `attachment; filename="${csv.filename}"`,
+        'Cache-Control': 'no-store'
+      }
+    });
+  });
+
+  router.post('/imports/:jobId/report/action', zValidator('json', importReportActionSchema), (c) => {
+    const auth = c.get('auth')!;
+    if (!collectionImportService) {
+      return c.json({ error: { code: 'IMPORT_UNAVAILABLE', message: 'Service import non disponible.' } }, 503);
+    }
+    const jobId = c.req.param('jobId');
+    const body = c.req.valid('json');
+    const outcome = collectionImportService.updateImportReportRow({
+      userId: auth.userId,
+      libraryId: auth.libraryId,
+      jobId,
+      rowNumber: body.rowNumber,
+      action: body.action,
+      resolvedBookId: body.resolvedBookId,
+      resolvedIsbn13: body.resolvedIsbn13
+    });
+    return c.json({ ok: true, ...outcome });
   });
 
   return router;

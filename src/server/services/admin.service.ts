@@ -12,6 +12,7 @@ import {
   splitMarcSruRecords,
   type ParsedMarcRecord
 } from '../../shared/bibliographic/intermarc-parser';
+import { computeImportComparisonWarnings } from '../../shared/bibliographic/import-report.util';
 import {
   alignGroundTruthToItems,
   buildBenchmarkGradedReport,
@@ -22,14 +23,7 @@ import {
   parseGroundTruthCsv,
   type RawSeriesAuditInput
 } from '../../shared/bibliographic/benchmark-grading.util';
-import {
-  isCompatibleSeriesName,
-  isGenericVolumeTitle,
-  matchesAuthorName,
-  normalizeSeriesNumber,
-  normalizeTextKey,
-  tokenOverlapRatio
-} from '../../shared/bibliographic/text-normalize.util';
+import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import type {
   AdminBenchmarkGradedReport,
   AdminBenchmarkJobView,
@@ -677,75 +671,13 @@ export class AdminService {
 
   /**
    * Calcule automatiquement les anomalies probables entre l'entrée CSV de test et l'état résolu (live ou snapshot).
+   * Délègue au moteur partagé `import-report.util.ts` (DRY) avec `includeMissingCover: true`.
    */
   private computeBenchmarkWarnings(
     item: CollectionImportComparisonItem,
     effective: CollectionImportComparisonSnapshot | null
   ): BenchmarkWarningCode[] {
-    if (item.status === 'unmatched' || !effective) return [];
-
-    const warnings: BenchmarkWarningCode[] = [];
-    const { input } = item;
-
-    if (!effective.coverUrl) {
-      warnings.push('missing_cover');
-    }
-
-    if (input.volumeNumber) {
-      const normalizedExpected = normalizeSeriesNumber(input.volumeNumber);
-      const parsedExpected = /^\d+$/.test(normalizedExpected) ? parseInt(normalizedExpected, 10) : null;
-      if (parsedExpected !== null) {
-        const coveredByIntegral =
-          effective.isIntegral && effective.includedVolumes.includes(String(parsedExpected));
-        if (!coveredByIntegral && (effective.volumeNumber === null || effective.volumeNumber !== parsedExpected)) {
-          warnings.push('volume_mismatch');
-        }
-      }
-    }
-
-    if (input.series) {
-      if (!effective.seriesName || !isCompatibleSeriesName(effective.seriesName, input.series)) {
-        warnings.push('series_mismatch');
-      }
-    }
-
-    if (input.title) {
-      const refSeries = input.series || effective.seriesName || '';
-      const inputIsGenericOrSeriesOnly =
-        isGenericVolumeTitle(input.title, refSeries) ||
-        (Boolean(effective.seriesName) && isCompatibleSeriesName(input.title, effective.seriesName!));
-
-      if (!inputIsGenericOrSeriesOnly) {
-        const fullOut = [effective.seriesName, effective.title].filter(Boolean).join(' ');
-        const normIn = normalizeTextKey(input.title);
-        const normOut = normalizeTextKey(effective.title);
-        const directSubstr =
-          normIn.length >= 4 &&
-          normOut.length >= 4 &&
-          (normOut.includes(normIn) || normIn.includes(normOut));
-        const overlap = Math.max(
-          tokenOverlapRatio(input.title, effective.title),
-          tokenOverlapRatio(effective.title, input.title),
-          tokenOverlapRatio(input.title, fullOut)
-        );
-        if (!directSubstr && overlap < 0.45) {
-          warnings.push('title_mismatch');
-        }
-      }
-    }
-
-    if (input.author) {
-      const hasMatch = effective.authors.some((a) => matchesAuthorName(a, input.author!));
-      if (!hasMatch) {
-        warnings.push('author_mismatch');
-      }
-    }
-
-    if (input.isIntegral !== null && input.isIntegral !== effective.isIntegral) {
-      warnings.push('integral_mismatch');
-    }
-
-    return warnings;
+    return computeImportComparisonWarnings(item, effective, { includeMissingCover: true });
   }
 
   /**

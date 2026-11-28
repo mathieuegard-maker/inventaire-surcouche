@@ -97,3 +97,10 @@ export const collectionImportRequestSchema = z.object({
   hasHeaderRow: z.boolean().optional(),
   columnMapping: importColumnMappingSchema.optional()
 });
+
+export const importReportActionSchema = z.object({
+  rowNumber: z.number().int().positive(),
+  action: z.enum(['verify', 'unverify', 'resolve']),
+  resolvedBookId: z.string().trim().min(1).max(80).optional(),
+  resolvedIsbn13: z.string().trim().min(10).max(20).optional()
+});

@@ -305,6 +305,27 @@ export class JobRepository {
     return this.findJobById(id);
   }
 
+  updateJobResult(id: string, result: unknown, now: string): BackgroundJobRow | null {
+    this.db.run(
+      `UPDATE background_jobs
+       SET result_json = ?, updated_at = ?
+       WHERE id = ?`,
+      [JSON.stringify(result), now, id]
+    );
+    return this.findJobById(id);
+  }
+
+  listCollectionImportJobsForUser(userId: string, libraryId: string, limit = 15): BackgroundJobRow[] {
+    return this.db.all<BackgroundJobRow>(
+      `SELECT * FROM background_jobs
+       WHERE type = 'collection_import'
+         AND (user_id = ? OR library_id = ?)
+       ORDER BY created_at DESC
+       LIMIT ?`,
+      [userId, libraryId, limit]
+    );
+  }
+
   listPhotoHistoryForUser(userId: string, libraryId: string, cutoffIso: string, limit = 100): BackgroundJobRow[] {
     return this.db.all<BackgroundJobRow>(
       `SELECT * FROM background_jobs

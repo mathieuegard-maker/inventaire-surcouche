@@ -318,6 +318,63 @@ export interface CollectionImportComparisonItem {
   snapshot: CollectionImportComparisonSnapshot | null;
 }
 
+export type ImportReportBucket = 'certain' | 'doubt' | 'failed';
+
+export type ImportDoubtReason =
+  | 'volume_mismatch'
+  | 'series_mismatch'
+  | 'title_mismatch'
+  | 'author_mismatch'
+  | 'integral_mismatch';
+
+export interface ImportReportItemView {
+  rowNumber: number;
+  bucket: ImportReportBucket;
+  doubtReasons: ImportDoubtReason[];
+  missingCover: boolean;
+  verified: boolean;
+  resolutionChannel: CollectionImportResolutionChannel;
+  unmatchedReason: 'isbn_not_found' | 'catalog_not_found' | null;
+  input: CollectionImportComparisonItem['input'];
+  resolvedBookId: string | null;
+  resolvedIsbn13: string | null;
+  matched: CollectionImportComparisonSnapshot | null;
+}
+
+export interface ImportReportSummary {
+  totalRows: number;
+  certainCount: number;
+  doubtCount: number;
+  failedCount: number;
+  skippedCount: number;
+  verifiedCount: number;
+  missingCoverCount: number;
+}
+
+export interface ImportReportPayload {
+  jobId: string;
+  filename: string;
+  status: BackgroundJobStatus;
+  defaultStatus: 'owned' | 'wish';
+  createdAt: string;
+  updatedAt: string;
+  summary: ImportReportSummary;
+  bucket: ImportReportBucket | 'all';
+  totalFiltered: number;
+  page: number;
+  pageSize: number;
+  items: ImportReportItemView[];
+}
+
+export interface ImportHistoryEntry {
+  jobId: string;
+  filename: string;
+  status: BackgroundJobStatus;
+  createdAt: string;
+  updatedAt: string;
+  summary: ImportReportSummary;
+}
+
 export interface AdminBenchmarkLiveBookState extends CollectionImportComparisonSnapshot {
   seriesTotalVolumes: number;
   seriesExpanded: boolean;

@@ -26,11 +26,13 @@ const props = withDefaults(
     title?: string;
     description?: string;
     busy?: boolean;
+    initialHints?: BookLookupHints;
   }>(),
   {
     title: undefined,
     description: undefined,
-    busy: false
+    busy: false,
+    initialHints: undefined
   }
 );
 
@@ -58,13 +60,13 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
-      // 6 champs volontairement vides pour repartir sur des critères propres
-      manualTitle.value = '';
-      manualSeries.value = '';
-      manualVolume.value = '';
-      manualAuthor.value = '';
-      manualPublisher.value = '';
-      manualIsbn.value = '';
+      // Pré-remplit avec initialHints si fourni (ex. depuis un rapport d'import), sinon 6 champs vides
+      manualTitle.value = props.initialHints?.title ?? '';
+      manualSeries.value = props.initialHints?.series ?? '';
+      manualVolume.value = props.initialHints?.volumeNumber ?? '';
+      manualAuthor.value = props.initialHints?.author ?? '';
+      manualPublisher.value = props.initialHints?.publisher ?? '';
+      manualIsbn.value = props.initialHints?.isbn ?? '';
       options.value = [];
       hasSearched.value = false;
       pickerCameraOpen.value = false;

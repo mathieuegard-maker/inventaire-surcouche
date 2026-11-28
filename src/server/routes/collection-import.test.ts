@@ -1011,4 +1011,78 @@ describe('POST /api/me/import — Import CSV / JSON / Excel (.xlsx) à pivot ISB
     const pullBody = (await pullRes.json()) as { books: Array<{ primaryIsbn13: string }> };
     expect(pullBody.books.map((b) => b.primaryIsbn13)).toEqual(['9782205051230']);
   });
+
+  it('expose le rapport d’import utilisateur (Succès certains / Doutes / Échecs), la validation de ligne, l’export CSV et l’isolation foyer', async () => {
+    const cookie = await registerUser('ReportOwner', 'report-owner@biblio.test');
+    const otherCookie = await registerUser('OtherUser', 'other-report@biblio.test');
+
+    const csv =
+      'ISBN;Titre;Série;Tome;Auteur\r\n' +
+      '9782871293019;La Marque du diable;Le Scorpion;1;Enrico Marini\r\n' +
+      '9782871293019;La Marque du diable;Le Scorpion;9;Enrico Marini\r\n' +
+      ';Ouvrage Introuvable Total;;1;Inconnu\r\n';
+
+    const impRes = await appCtx.app.request('/api/me/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        filename: 'mon-rapport.csv',
+        contentBase64: Buffer.from(csv, 'utf8').toString('base64'),
+        defaultStatus: 'owned'
+      })
+    });
+    expect(impRes.status).toBe(202);
+    const { job } = (await impRes.json()) as { job: { id: string } };
+    while (await appCtx.worker.processNextJob()) {
+      // exécution complète
+    }
+
+    // 1. Isolation stricte : un autre utilisateur ne peut pas lire le rapport
+    const forbidden = await appCtx.app.request(`/api/me/imports/${job.id}/report`, {
+      headers: { cookie: otherCookie }
+    });
+    expect(forbidden.status).toBe(404);
+
+    // 2. Liste des imports + rapport filtré
+    const listRes = await appCtx.app.request('/api/me/imports', { headers: { cookie } });
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as {
+      imports: Array<{ jobId: string; summary: { certainCount: number; doubtCount: number; failedCount: number } }>;
+    };
+    expect(listBody.imports[0].jobId).toBe(job.id);
+    expect(listBody.imports[0].summary).toMatchObject({ certainCount: 1, doubtCount: 1, failedCount: 1 });
+
+    const doubtRes = await appCtx.app.request(`/api/me/imports/${job.id}/report?bucket=doubt`, {
+      headers: { cookie }
+    });
+    expect(doubtRes.status).toBe(200);
+    const doubtBody = (await doubtRes.json()) as {
+      report: { items: Array<{ rowNumber: number; bucket: string; doubtReasons: string[] }> };
+    };
+    expect(doubtBody.report.items).toHaveLength(1);
+    expect(doubtBody.report.items[0].doubtReasons).toContain('volume_mismatch');
+
+    // 3. Action "Marquer vérifié" sur la ligne en doute -> bascule en Succès certain
+    const verifyRes = await appCtx.app.request(`/api/me/imports/${job.id}/report/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ rowNumber: doubtBody.report.items[0].rowNumber, action: 'verify' })
+    });
+    expect(verifyRes.status).toBe(200);
+    const verifyBody = (await verifyRes.json()) as {
+      summary: { certainCount: number; doubtCount: number; failedCount: number; verifiedCount: number };
+    };
+    expect(verifyBody.summary).toMatchObject({ certainCount: 2, doubtCount: 0, failedCount: 1, verifiedCount: 1 });
+
+    // 4. Export CSV doutes & échecs : ne contient plus que l'échec (UTF-8 BOM)
+    const csvRes = await appCtx.app.request(`/api/me/imports/${job.id}/report.csv?scope=issues`, {
+      headers: { cookie }
+    });
+    expect(csvRes.status).toBe(200);
+    const csvBytes = new Uint8Array(await csvRes.arrayBuffer());
+    expect(Array.from(csvBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+    const csvText = new TextDecoder('utf-8').decode(csvBytes);
+    expect(csvText).toContain('Ouvrage Introuvable Total');
+    expect(csvText).not.toContain('La Marque du diable');
+  });
 });
