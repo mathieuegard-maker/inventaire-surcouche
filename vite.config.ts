@@ -21,6 +21,7 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
+        navigateFallbackDenylist: [/^\/api\//],
         importScripts: ['/sw-push.js'],
         clientsClaim: true,
         cleanupOutdatedCaches: true,

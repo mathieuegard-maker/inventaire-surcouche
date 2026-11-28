@@ -15,7 +15,7 @@ import {
 } from '@lucide/vue';
 import BookLookupModal, { type BookLookupHints } from '../modals/BookLookupModal.vue';
 import PaginationBar from '../base/PaginationBar.vue';
-import { apiRequest, ApiClientError } from '../../api/client';
+import { apiDownloadFile, apiRequest, ApiClientError } from '../../api/client';
 import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
 import type { PhotoCandidateOption } from '../../stores/scan.store';
@@ -214,9 +214,16 @@ function handlePageSizeChange(next: number): void {
   void fetchReport(false);
 }
 
-function downloadCsv(scope: 'issues' | 'all'): void {
+async function downloadCsv(scope: 'issues' | 'all'): Promise<void> {
   if (!selectedJobId.value) return;
-  window.location.href = `/api/me/imports/${encodeURIComponent(selectedJobId.value)}/report.csv?scope=${scope}`;
+  try {
+    await apiDownloadFile(
+      `/api/me/imports/${encodeURIComponent(selectedJobId.value)}/report.csv?scope=${scope}`,
+      `rapport-import-${scope}.csv`
+    );
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  }
 }
 
 async function handleVerifyRow(item: ImportReportItemView): Promise<void> {

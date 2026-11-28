@@ -53,3 +53,67 @@ export async function apiRequest<T>(
     clearTimeout(timeout);
   }
 }
+
+function extractFilenameFromDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const utf8Match = header.match(/filename\*=UTF-8''([^;\n]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      // fallback ci-dessous
+    }
+  }
+  const plainMatch = header.match(/filename="?([^";\n]+)"?/i);
+  return plainMatch?.[1]?.trim() || fallback;
+}
+
+/**
+ * Télécharge un fichier renvoyé par l'API (CSV, JSON, etc.) via fetch + Blob,
+ * sans jamais déclencher de navigation top-level (évite l'interception PWA / préserve l'état SPA).
+ */
+export async function apiDownloadFile(
+  path: string,
+  fallbackFilename: string,
+  options: { timeoutMs?: number } = {}
+): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 60000);
+
+  try {
+    const res = await fetch(path, {
+      method: 'GET',
+      credentials: 'include',
+      signal: controller.signal
+    });
+
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: { code?: string; message?: string };
+      };
+      throw new ApiClientError(
+        res.status,
+        data?.error?.code || 'HTTP_ERROR',
+        data?.error?.message || `Erreur HTTP ${res.status}`
+      );
+    }
+
+    const blob = await res.blob();
+    const filename = extractFilenameFromDisposition(res.headers.get('content-disposition'), fallbackFilename);
+    const objectUrl = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+  } catch (err) {
+    if (err instanceof ApiClientError) throw err;
+    throw new ApiClientError(0, 'NETWORK_ERROR', 'Serveur inaccessible ou connexion interrompue.');
+  } finally {
+    clearTimeout(timeout);
+  }
+}

@@ -26,7 +26,7 @@ import ContactModal from '../components/contact/ContactModal.vue';
 import CollectionImportPanel from '../components/import/CollectionImportPanel.vue';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
-import { apiRequest, ApiClientError } from '../api/client';
+import { apiDownloadFile, apiRequest, ApiClientError } from '../api/client';
 import { t } from '../../shared/locales';
 import type {
   NotificationChannel,
@@ -361,8 +361,19 @@ async function loadStats(): Promise<void> {
   }
 }
 
-function triggerExport(format: 'csv' | 'json'): void {
-  window.location.href = `/api/me/export?format=${format}`;
+const exportingFormat = ref<'csv' | 'json' | null>(null);
+
+async function triggerExport(format: 'csv' | 'json'): Promise<void> {
+  if (exportingFormat.value) return;
+  exportingFormat.value = format;
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    await apiDownloadFile(`/api/me/export?format=${format}`, `biblio-export-${today}.${format}`);
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    exportingFormat.value = null;
+  }
 }
 
 function navigateToCollectionFilter(q: string): void {
