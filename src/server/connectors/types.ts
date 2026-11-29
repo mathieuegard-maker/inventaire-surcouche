@@ -115,7 +115,12 @@ export interface BnfSeriesDiscoveryResult {
 export interface BnfConnector {
   lookupByIsbn(isbn13: string): Promise<SourceCandidateRecord | null>;
   searchByEnsembleId(bnfEnsembleId: string, maxRecords?: number): Promise<GraphSeriesWork[]>;
-  searchBySeriesName?(seriesName: string, author?: string, maxRecords?: number): Promise<BnfSeriesDiscoveryResult>;
+  searchBySeriesName?(
+    seriesName: string,
+    author?: string,
+    maxRecords?: number,
+    editionFilter?: string
+  ): Promise<BnfSeriesDiscoveryResult>;
   searchSeriesVolume?(seriesName: string, volumeNumber: number, author?: string): Promise<GraphSeriesWork[]>;
   searchSeriesIntegrals?(seriesName: string, maxRecords?: number): Promise<GraphSeriesWork[]>;
   sampleByCollectionName(collectionName: string, maxRecords?: number): Promise<CollectionSampleItem[]>;
@@ -140,7 +145,7 @@ export interface WikidataConnector {
   lookupWorkByTitleAndAuthor?(title: string, author: string, fallbackIsbn13?: string): Promise<SourceCandidateRecord | null>;
   fetchSeriesWorksByQid(seriesQid: string): Promise<GraphSeriesWork[]>;
   searchSeriesQid?(seriesName: string): Promise<string | null>;
-  searchSeriesQids?(seriesName: string, mediaFamily?: 'graphic' | 'prose' | 'neutral'): Promise<string[]>;
+  searchSeriesQids?(seriesName: string, mediaFamily?: 'graphic' | 'prose' | 'neutral', author?: string): Promise<string[]>;
 }
 
 export interface GoogleBooksConnector {

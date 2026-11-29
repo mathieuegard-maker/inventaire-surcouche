@@ -641,9 +641,46 @@ function unselectAllSeriesVolumes(item: VoiceResolvedSeriesItem): void {
   void patchVoiceItem(item.id, { selectedVolumes: [] });
 }
 
-function changeSeriesOption(item: VoiceResolvedSeriesItem, ev: Event): void {
-  const target = ev.target as HTMLSelectElement;
-  void patchVoiceItem(item.id, { selectedSeriesOptionId: target.value });
+function selectSeriesOption(item: VoiceResolvedSeriesItem, optionId: string): void {
+  if (!optionId || optionId === item.selectedSeriesOptionId) return;
+  void patchVoiceItem(item.id, { selectedSeriesOptionId: optionId });
+}
+
+function formatSeriesSourceLabel(source: VoiceSeriesOption['source']): string {
+  if (source === 'local') return t('scan.voice.seriesEditionSourceLocal');
+  if (source === 'wikidata') return t('scan.voice.seriesEditionSourceWikidata');
+  return t('scan.voice.seriesEditionSourceBnf');
+}
+
+function formatSeriesOptionMeta(opt: VoiceSeriesOption): string {
+  const parts: string[] = [];
+  if (opt.publisher) parts.push(opt.publisher);
+  const col = opt.collectionName || (opt.editionSignature && opt.editionSignature !== opt.publisher ? opt.editionSignature : null);
+  if (col && col.toLowerCase() !== (opt.publisher || '').toLowerCase()) {
+    parts.push(col);
+  }
+  parts.push(t('scan.voice.seriesEditionVolumesBadge', { count: opt.volumes.length }));
+  if (opt.medianPageCount && opt.medianPageCount > 0) {
+    parts.push(t('scan.voice.seriesEditionPagesApprox', { pages: Math.round(opt.medianPageCount) }));
+  }
+  parts.push(formatSeriesSourceLabel(opt.source));
+  return parts.join(' · ');
+}
+
+function shouldShowPillTitle(option: VoiceSeriesOption | null): boolean {
+  if (!option || option.volumes.length === 0 || option.volumes.length > 12) return false;
+  const normSeries = option.canonicalName.trim().toLowerCase();
+  let distinctiveCount = 0;
+  for (const v of option.volumes) {
+    const cleanT = v.title.trim().toLowerCase();
+    if (!cleanT) continue;
+    if (cleanT === normSeries) continue;
+    if (new RegExp(`^${normSeries.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*(?:[-–—:,]|tome|vol\\.?|t\\.?)?\\s*\\d*$`, 'i').test(cleanT)) {
+      continue;
+    }
+    distinctiveCount++;
+  }
+  return distinctiveCount >= 2;
 }
 
 function changeBookCandidate(item: VoiceResolvedBookItem, ev: Event): void {
@@ -1040,24 +1077,55 @@ onBeforeUnmount(() => {
             </p>
 
             <template v-else>
-              <!-- Sélecteur de découpage / série si plusieurs correspondances -->
-              <div v-if="item.seriesOptions.length > 1" class="voice-select-group">
-                <label :for="`series-opt-${item.id}`" class="voice-small-label">
-                  {{ t('scan.voice.seriesEditionLabel') }}
-                </label>
-                <select
-                  :id="`series-opt-${item.id}`"
-                  class="ds-input"
-                  :value="item.selectedSeriesOptionId ?? ''"
-                  @change="(ev) => changeSeriesOption(item, ev)"
-                >
-                  <option v-for="opt in item.seriesOptions" :key="opt.id" :value="opt.id">
-                    {{ opt.canonicalName }}
-                    {{ opt.editionSignature ? `(${opt.editionSignature})` : '' }}
-                    — {{ t('scan.voice.seriesOptionVolumesCount', { count: opt.volumes.length, source: opt.source }) }}
-                  </option>
-                </select>
-              </div>
+              <!-- Avertissement transparent si une édition/collection demandée n'a pas pu être confirmée -->
+              <p v-if="item.warningMessage" class="voice-edition-warning" role="status" aria-live="polite">
+                <AlertTriangle :size="15" aria-hidden="true" />
+                <span>{{ item.warningMessage }}</span>
+              </p>
+
+              <!-- Sélecteur comparatif multi-éditions / multi-découpages (radios natifs accessibles) -->
+              <fieldset v-if="item.seriesOptions.length > 1" class="voice-edition-fieldset">
+                <legend class="voice-edition-legend">
+                  {{ t('scan.voice.seriesMultiEditionLegend') }}
+                </legend>
+                <div class="voice-edition-grid">
+                  <div
+                    v-for="opt in item.seriesOptions"
+                    :key="opt.id"
+                    class="voice-edition-card"
+                    :class="{ 'is-selected': item.selectedSeriesOptionId === opt.id }"
+                  >
+                    <input
+                      :id="`series-opt-${item.id}-${opt.id}`"
+                      type="radio"
+                      class="voice-edition-radio"
+                      :name="`series-opt-${item.id}`"
+                      :value="opt.id"
+                      :checked="item.selectedSeriesOptionId === opt.id"
+                      @change="selectSeriesOption(item, opt.id)"
+                    />
+                    <label :for="`series-opt-${item.id}-${opt.id}`" class="voice-edition-label">
+                      <span class="voice-edition-head">
+                        <strong class="voice-edition-name">{{ opt.canonicalName }}</strong>
+                        <span v-if="opt.mediaLabel" class="ds-badge">{{ opt.mediaLabel }}</span>
+                        <span v-if="opt.isIntegralGroup" class="ds-badge ds-badge--accent">
+                          {{ t('scan.voice.seriesEditionIntegralBadge') }}
+                        </span>
+                        <span
+                          v-if="opt.matchesRequestedEdition && (item.rawIntent.publisher || item.rawIntent.collection)"
+                          class="ds-badge ds-badge--owned"
+                        >
+                          {{ t('scan.voice.seriesEditionMatchBadge') }}
+                        </span>
+                      </span>
+                      <span class="voice-edition-meta">{{ formatSeriesOptionMeta(opt) }}</span>
+                      <span v-if="opt.sampleTitles && opt.sampleTitles.length > 0" class="voice-edition-samples">
+                        {{ opt.sampleTitles.join(' · ') }}
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </fieldset>
 
               <!-- Barre rapide Tout cocher / Tout décocher + compteur -->
               <div class="ds-row ds-row--between voice-pills-toolbar">
@@ -1087,7 +1155,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <!-- Grille de pastilles numérotées (manquants simplement décochés) -->
+              <!-- Grille de pastilles numérotées (titres visibles sur les petites séries de <= 12 tomes aux titres distinctifs) -->
               <div class="voice-volume-grid" role="group" :aria-label="getActiveSeriesOption(item)?.canonicalName">
                 <button
                   v-for="vol in getActiveSeriesOption(item)?.volumes ?? []"
@@ -1096,7 +1164,8 @@ onBeforeUnmount(() => {
                   class="voice-vol-pill"
                   :class="{
                     'voice-vol-pill--selected': item.selectedVolumes.includes(vol.volumeLabel),
-                    'voice-vol-pill--owned': vol.alreadyStatus === 'owned'
+                    'voice-vol-pill--owned': vol.alreadyStatus === 'owned',
+                    'voice-vol-pill--titled': shouldShowPillTitle(getActiveSeriesOption(item))
                   }"
                   :aria-pressed="item.selectedVolumes.includes(vol.volumeLabel)"
                   :title="t('scan.voice.volumeTooltip', { vol: vol.volumeLabel, title: vol.title })"
@@ -1107,7 +1176,10 @@ onBeforeUnmount(() => {
                     :size="13"
                     aria-hidden="true"
                   />
-                  <span>{{ vol.volumeLabel }}</span>
+                  <span v-if="shouldShowPillTitle(getActiveSeriesOption(item))" class="voice-vol-pill-text">
+                    {{ vol.volumeLabel }} · {{ vol.title }}
+                  </span>
+                  <span v-else>{{ vol.volumeLabel }}</span>
                 </button>
               </div>
 
@@ -1579,6 +1651,129 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.voice-edition-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--status-wish-bg);
+  color: var(--status-wish-text);
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+.voice-edition-fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.voice-edition-legend {
+  padding: 0;
+  margin-bottom: var(--space-1);
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.voice-edition-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-2);
+}
+
+.voice-edition-card {
+  --ed-bg: var(--bg-subtle);
+  --ed-border: var(--border-strong);
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--ed-border);
+  background: var(--ed-bg);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.voice-edition-card:has(.voice-edition-radio:checked) {
+  --ed-bg: var(--accent-soft);
+  --ed-border: var(--accent);
+}
+
+@supports not selector(:has(*)) {
+  .voice-edition-card.is-selected {
+    --ed-bg: var(--accent-soft);
+    --ed-border: var(--accent);
+  }
+}
+
+.voice-edition-card:has(.voice-edition-radio:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.voice-edition-radio {
+  margin-top: 3px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+  min-inline-size: 18px;
+  min-block-size: 18px;
+  cursor: pointer;
+}
+
+.voice-edition-label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.voice-edition-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.voice-edition-name {
+  font-size: 0.9rem;
+  color: var(--text-primary);
+}
+
+.voice-edition-meta {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.voice-edition-samples {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.voice-vol-pill--titled {
+  max-inline-size: 100%;
+  padding: 4px 12px;
+  text-align: left;
+}
+
+.voice-vol-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-inline-size: 26ch;
 }
 
 .voice-small-label {

@@ -7,6 +7,7 @@ import type { ServerConfig } from '../config';
 import type { AuthService } from '../services/auth.service';
 import type { CoverService } from '../services/cover.service';
 import type { IngestionService } from '../services/acquisition/ingestion.service';
+import type { TextBookResolverService } from '../services/acquisition/text-book-resolver.service';
 import type { JobRepository } from '../repositories/job.repo';
 import type { BackgroundWorker } from '../workers/background-worker';
 import type { SyncService } from '../services/sync.service';
@@ -53,6 +54,7 @@ export interface ApiRouterDeps {
   authService: AuthService;
   coverService: CoverService;
   ingestionService: IngestionService;
+  textBookResolver: TextBookResolverService;
   syncService: SyncService;
   libraryService: LibraryService;
   loanService: LoanService;
@@ -127,7 +129,7 @@ export function createApiRouter(deps: ApiRouterDeps) {
     createBooksRoutes({
       ingestionService: deps.ingestionService,
       libraryService: deps.libraryService,
-      photoAiService: deps.photoAiService,
+      textBookResolver: deps.textBookResolver,
       requireAuth,
       securityMonitor: deps.securityMonitor,
       rateLimitEnabled: deps.rateLimitEnabled

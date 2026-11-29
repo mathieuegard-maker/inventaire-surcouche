@@ -77,6 +77,15 @@ function isPressOrKioskOnlyRecord(rec: ParsedMarcRecord): boolean {
 function toGraphWork(rec: ParsedMarcRecord): GraphSeriesWork {
   const volStr = rec.ensembleVolumeNumber || rec.collectionNumber || '';
   const volNum = /^\d+$/.test(volStr) ? parseInt(volStr, 10) : null;
+  const isIntegral = Boolean(rec.isIntegralHint) || /\b(?:int[ée]grale|coffret|omnibus|compendium)\b/i.test(`${rec.title ?? ''} ${rec.subtitle ?? ''}`);
+  const includedVolumes = isIntegral
+    ? Array.from(
+        new Set([
+          ...parseIncludedVolumeNumbers(`${rec.title ?? ''} ${rec.subtitle ?? ''}`),
+          ...extractIncludedVolumesFromEditorialText(`${rec.integralNotes ?? ''} ${rec.description ?? ''}`)
+        ])
+      )
+    : undefined;
   return {
     title: rec.title,
     volumeNumber: volNum,
@@ -111,7 +120,8 @@ function toGraphWork(rec: ParsedMarcRecord): GraphSeriesWork {
     deweyCode: rec.deweyCode ?? null,
     rawSubjects: rec.rawSubjects,
     coverUrl: rec.bnfCoverUrl ?? null,
-    isIntegral: rec.isIntegralHint,
+    isIntegral,
+    includedVolumes,
     contentKind: rec.contentKind,
     source: 'bnf'
   };
@@ -172,16 +182,22 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
     async searchBySeriesName(
       seriesName: string,
       author?: string,
-      maxRecords = 50
+      maxRecords = 50,
+      editionFilter?: string
     ): Promise<BnfSeriesDiscoveryResult> {
       const safeSeries = seriesName.replace(/"/g, ' ').trim();
       if (!safeSeries) return { works: [], discoveredEnsembleIds: [] };
 
       const normSeries = normalizeTextKey(safeSeries);
       const lastName = extractAuthorLastNameForQuery(author);
-      const cql = lastName
-        ? `bib.title all "${safeSeries}" and bib.author all "${lastName}" and bib.doctype any "a"`
-        : `bib.title all "${safeSeries}" and bib.doctype any "a"`;
+      const safeEdition = editionFilter?.replace(/"/g, ' ').trim() || '';
+      const normEdition = safeEdition ? normalizeTextKey(safeEdition) : '';
+
+      const parts = [`bib.title all "${safeSeries}"`];
+      if (lastName) parts.push(`bib.author all "${lastName}"`);
+      if (safeEdition) parts.push(`bib.anywhere all "${safeEdition}"`);
+      parts.push('bib.doctype any "a"');
+      const cql = parts.join(' and ');
 
       const records = await querySru(cql, maxRecords, `bnf:sername:${cql.toLowerCase()}:${maxRecords}`);
       const discoveredEnsembleIds = new Set<string>();
@@ -196,13 +212,23 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
         const titleMatchesExactly =
           !rec.ensembleSeriesName &&
           Boolean(recTitleNorm && (recTitleNorm === normSeries || recTitleNorm.startsWith(`${normSeries} `)));
+        const editionMatchesCollection = Boolean(
+          normEdition &&
+            normalizeTextKey(`${rec.collectionName ?? ''} ${rec.publisher ?? ''}`).includes(normEdition) &&
+            recTitleNorm &&
+            (recTitleNorm === normSeries || recTitleNorm.startsWith(`${normSeries} `) || recTitleNorm.includes(normSeries))
+        );
 
-        if (!ensembleCompatible && !titleMatchesExactly) continue;
+        if (!ensembleCompatible && !titleMatchesExactly && !editionMatchesCollection) continue;
 
         if (rec.bnfEnsembleId && ensembleCompatible) {
           discoveredEnsembleIds.add(rec.bnfEnsembleId);
         }
-        if (ensembleCompatible || (titleMatchesExactly && rec.ensembleVolumeNumber)) {
+        if (
+          ensembleCompatible ||
+          (titleMatchesExactly && (rec.ensembleVolumeNumber || rec.collectionNumber)) ||
+          (editionMatchesCollection && (rec.ensembleVolumeNumber || rec.collectionNumber))
+        ) {
           works.push(toGraphWork(rec));
         }
       }

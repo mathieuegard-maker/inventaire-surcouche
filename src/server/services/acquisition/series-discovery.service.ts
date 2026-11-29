@@ -1,0 +1,1107 @@
+// src/server/services/acquisition/series-discovery.service.ts
+// Étage 1B UNIFIÉ (« Tableau Comparatif inversé » pour les séries) :
+// 1. Collecte locale SQLite d'abord (avec vraies `collection_name` et paginations des tomes & éditions),
+// 2. Court-circuit local uniquement si correspondance exacte (média + collection/éditeur demandé si précisé),
+// 3. Sinon collecte parallèle multi-sources en lecture seule (Wikidata + BnF multi-dossiers + BnF ciblée collection),
+// 4. Clustering algorithmique par `(Média × Découpage éditorial × Unitaires vs Intégrales)` en réutilisant
+//    `assessSeriesCutCompatibility` & `computeMedianPageCount` de l'Étage 3 (zéro liste d'éditeurs en dur),
+// 5. Retourne des options riches + verdict explicite (`unambiguous` | `ambiguous_editions` | `unresolved`) pour arbitrage UX.
+
+import { classifyBookMetadata } from '../../../shared/bibliographic/category-classifier';
+import {
+  cleanTitle,
+  extractFranchiseBaseName,
+  isCompatibleSeriesName,
+  isGenericVolumeTitle,
+  normalizeSeriesNumber,
+  normalizeTextKey,
+  tokenOverlapRatio
+} from '../../../shared/bibliographic/text-normalize.util';
+import type {
+  BookMainCategory,
+  OwnershipStatus,
+  VoiceSeriesOption,
+  VoiceSeriesVolumeOption
+} from '../../../shared/types/domain.types';
+import type { BibliographicConnectors, GraphSeriesWork, SourceCandidateRecord } from '../../connectors/types';
+import type { BookRow, CatalogRepository, SeriesRow } from '../../repositories/catalog.repo';
+import type { LibraryRepository } from '../../repositories/library.repo';
+import { assessSeriesCutCompatibility, computeMedianPageCount } from './series-graph.service';
+
+export interface SeriesDiscoveryQuery {
+  seriesName: string;
+  author?: string;
+  publisher?: string;
+  collection?: string;
+  mediaFamily?: 'graphic' | 'prose' | 'neutral';
+  wantsIntegral?: boolean;
+  libraryId?: string;
+  /** Si true, force l'exploration multi-sources même si une série locale existe déjà. */
+  exploreAlternatives?: boolean;
+  /** Plafond d'options retournées (défaut : 6). */
+  limit?: number;
+}
+
+export interface SeriesDiscoveryResult {
+  options: VoiceSeriesOption[];
+  verdict: 'unambiguous' | 'ambiguous_editions' | 'unresolved';
+  skippedExternalNetwork: boolean;
+  warningMessage: string | null;
+}
+
+const NON_BOOK_VOLUME_RE =
+  /\b(?:audiobook|audio\s*book|livre\s+audio|soundtrack|bande\s+originale|video\s+game|jeu\s+vid[ée]o|tv\s+series|television\s+series|film\s+series|podcast|box\s*set)\b/i;
+
+const EXPLICIT_RECUT_TAG_RE =
+  /\b(?:full\s*color|perfect(?:\s+[ée]dition)?|deluxe|kanzenban|nomad|urban\s+nomad|edition\s+double|double|prestige|collector|ultimate|absolute|compendium|bunko)\b/i;
+
+const CYCLE_PREFIX_RE = /^(?:le\s+|la\s+|les\s+)?(?:cycle|s[ée]rie|saga|trilogie|chroniques?)\s+(?:de\s+la\s+|de\s+l['’]|des\s+|du\s+|d['’]|de\s+)/i;
+
+function parseJsonStringArray(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function classifyCategoryFamily(cat?: BookMainCategory | null): 'graphic' | 'prose' | 'neutral' {
+  if (!cat || cat === 'Autre') return 'neutral';
+  if (cat === 'BD' || cat === 'Manga' || cat === 'Comics') return 'graphic';
+  if (cat === 'Roman' || cat === 'Jeunesse' || cat === 'Essai' || cat === 'Poésie / Théâtre') return 'prose';
+  return 'neutral';
+}
+
+function normalizeVolumeKey(raw: string | number | null | undefined): string {
+  if (raw === null || raw === undefined) return '';
+  const norm = normalizeSeriesNumber(String(raw));
+  if (norm) return norm;
+  return String(raw).trim().toLowerCase();
+}
+
+function sortVolumes(volumes: VoiceSeriesVolumeOption[]): VoiceSeriesVolumeOption[] {
+  return [...volumes].sort((a, b) => {
+    if (Boolean(a.isHorsSerie) !== Boolean(b.isHorsSerie)) return a.isHorsSerie ? 1 : -1;
+    const na = a.volumeNumber ?? 999_999;
+    const nb = b.volumeNumber ?? 999_999;
+    if (na !== nb) return na - nb;
+    return a.volumeLabel.localeCompare(b.volumeLabel, 'fr', { numeric: true });
+  });
+}
+
+function stripCyclePrefix(raw: string): string {
+  return raw.trim().replace(CYCLE_PREFIX_RE, '').trim();
+}
+
+function inferWorksMediaFamily(
+  works: GraphSeriesWork[],
+  fallback: 'graphic' | 'prose' | 'neutral'
+): 'graphic' | 'prose' | 'neutral' {
+  let graphic = 0;
+  let prose = 0;
+  for (const w of works) {
+    if (w.contentKind === 'illustrated') {
+      graphic += 2;
+      continue;
+    }
+    if (w.contentKind === 'text_only') {
+      prose += 2;
+      continue;
+    }
+    const cls = classifyBookMetadata({
+      title: w.title,
+      publisher: w.publisher ?? undefined,
+      collection: w.collectionName ?? undefined,
+      deweyCode: w.deweyCode ?? undefined,
+      rawSubjects: w.rawSubjects,
+      originalLanguage: w.originalLanguage ?? undefined
+    });
+    const fam = classifyCategoryFamily(cls.mainCategory);
+    if (fam === 'graphic') graphic++;
+    else if (fam === 'prose') prose++;
+  }
+  if (graphic > prose) return 'graphic';
+  if (prose > graphic) return 'prose';
+  return fallback;
+}
+
+function inferWorksMediaLabel(works: GraphSeriesWork[], family: 'graphic' | 'prose' | 'neutral'): string | null {
+  const counts = new Map<string, number>();
+  for (const w of works) {
+    const cls = classifyBookMetadata({
+      title: w.title,
+      publisher: w.publisher ?? undefined,
+      collection: w.collectionName ?? undefined,
+      deweyCode: w.deweyCode ?? undefined,
+      rawSubjects: w.rawSubjects,
+      contentKind: w.contentKind,
+      originalLanguage: w.originalLanguage ?? undefined
+    });
+    if (cls.mainCategory && cls.mainCategory !== 'Autre') {
+      counts.set(cls.mainCategory, (counts.get(cls.mainCategory) ?? 0) + 1);
+    }
+  }
+  const top = Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (top) return top;
+  if (family === 'prose') return 'Roman';
+  if (family === 'graphic') return 'BD / Comics / Manga';
+  return null;
+}
+
+function extractDistinctCollection(collectionName: string | null | undefined, seriesName: string): string | null {
+  const trimmed = collectionName?.trim() || '';
+  if (!trimmed) return null;
+  if (isCompatibleSeriesName(trimmed, seriesName)) return null;
+  return trimmed;
+}
+
+function extractRecutTagsFromStrings(values: Array<string | null | undefined>): Set<string> {
+  const tags = new Set<string>();
+  for (const v of values) {
+    if (!v) continue;
+    const matches = v.match(new RegExp(EXPLICIT_RECUT_TAG_RE.source, 'gi'));
+    if (matches) {
+      for (const m of matches) tags.add(normalizeTextKey(m));
+    }
+  }
+  return tags;
+}
+
+/**
+ * Règle logique stricte de compatibilité d'édition / collection :
+ * - Si une COLLECTION précise est demandée (ex. "Urban Nomad"), le candidat DOIT porter cette collection
+ *   (un match sur le seul éditeur "Urban Comics" ne suffit PAS !).
+ * - Si seul un ÉDITEUR est demandé (ex. "Pocket"), un match sur éditeur ou collection suffit.
+ */
+export function matchesSeriesEditionConstraint(
+  meta: {
+    publisher?: string | null;
+    collectionName?: string | null;
+    collectionNames?: string[];
+    editionSignature?: string | null;
+    canonicalName?: string | null;
+  },
+  requestedPublisher?: string,
+  requestedCollection?: string
+): boolean {
+  const normPub = normalizeTextKey(requestedPublisher || '');
+  const normCol = normalizeTextKey(requestedCollection || '');
+  const effectivePub = normPub.length >= 2 && normPub !== 'poche' ? normPub : '';
+  const effectiveCol = normCol.length >= 2 && normCol !== 'poche' ? normCol : '';
+
+  if (!effectivePub && !effectiveCol) return true;
+
+  const colCandidates = [
+    meta.collectionName || '',
+    ...(meta.collectionNames ?? []),
+    meta.editionSignature || '',
+    meta.canonicalName || ''
+  ]
+    .map((s) => normalizeTextKey(s))
+    .filter(Boolean);
+  const pubNorm = normalizeTextKey(meta.publisher || '');
+
+  const matchInList = (needle: string, list: string[]): boolean =>
+    list.some((item) => item.includes(needle) || (item.length >= 4 && needle.includes(item)));
+
+  if (effectiveCol) {
+    // Exigence stricte sur la collection demandée (fini le faux court-circuit sur l'éditeur seul)
+    return matchInList(effectiveCol, colCandidates);
+  }
+
+  // Seul l'éditeur est précisé : peut figurer dans publisher, collectionName ou editionSignature
+  return (Boolean(pubNorm) && (pubNorm.includes(effectivePub) || effectivePub.includes(pubNorm))) ||
+    matchInList(effectivePub, colCandidates);
+}
+
+function extractVolumeNumberFromCandidate(rec: SourceCandidateRecord): { volNum: number | null; volLabel: string | null } {
+  const raw = rec.volumeNumber || rec.collectionNumber || '';
+  const norm = normalizeSeriesNumber(raw);
+  if (norm && /^\d+$/.test(norm)) {
+    return { volNum: parseInt(norm, 10), volLabel: norm };
+  }
+  const titleMatch = `${rec.title ?? ''} ${rec.subtitle ?? ''}`.match(
+    /\b(?:tome|vol\.?|volume|livre|t\.?)\s*(\d{1,3})\b/i
+  );
+  if (titleMatch) {
+    const n = parseInt(titleMatch[1], 10);
+    if (Number.isFinite(n) && n > 0 && n <= 300) {
+      return { volNum: n, volLabel: String(n) };
+    }
+  }
+  return { volNum: null, volLabel: norm || null };
+}
+
+function candidateToGraphWork(rec: SourceCandidateRecord): GraphSeriesWork {
+  const { volNum, volLabel } = extractVolumeNumberFromCandidate(rec);
+  const isIntegral =
+    Boolean(rec.isIntegralHint) || /\b(?:int[ée]grale|coffret|omnibus|compendium)\b/i.test(`${rec.title ?? ''} ${rec.subtitle ?? ''}`);
+  return {
+    title: rec.title ?? '',
+    volumeNumber: volNum,
+    volumeLabel: volLabel,
+    hasStructuredEnsembleVolume: rec.hasStructuredEnsembleVolume,
+    sortOrder: volNum,
+    bnfEnsembleId: rec.bnfEnsembleId ?? null,
+    authors: rec.authors,
+    scriptwriters: rec.scriptwriters,
+    illustrators: rec.illustrators,
+    colorists: rec.colorists,
+    isbn13s: rec.isbn13 ? [rec.isbn13] : [],
+    publisher: rec.publisher ?? null,
+    collectionName: rec.collectionName ?? null,
+    publishYear: rec.publishYear ?? null,
+    pageCount: rec.pageCount ?? null,
+    language: rec.language ?? null,
+    originalLanguage: rec.originalLanguage ?? null,
+    deweyCode: rec.deweyCode ?? null,
+    rawSubjects: rec.rawSubjects,
+    coverUrl: rec.coverUrl ?? null,
+    isIntegral,
+    contentKind: rec.contentKind,
+    source: rec.source
+  };
+}
+
+function buildSampleTitles(volumes: VoiceSeriesVolumeOption[], seriesName: string): string[] {
+  const out: string[] = [];
+  for (const v of volumes) {
+    if (v.isHorsSerie) continue;
+    const ct = cleanTitle(v.title);
+    if (!ct || isGenericVolumeTitle(ct, seriesName)) continue;
+    const label = v.volumeLabel ? `${v.volumeLabel} · ${ct}` : ct;
+    if (!out.includes(label)) out.push(label);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+interface ExternalCluster {
+  id: string;
+  canonicalName: string;
+  mediaFamily: 'graphic' | 'prose' | 'neutral';
+  isIntegralGroup: boolean;
+  wikidataQid: string | null;
+  source: 'wikidata' | 'bnf';
+  works: GraphSeriesWork[];
+  publishers: Set<string>;
+  collections: Set<string>;
+  recutTags: Set<string>;
+}
+
+export class SeriesDiscoveryService {
+  private readonly connectors: BibliographicConnectors;
+  private readonly catalogRepo: CatalogRepository;
+  private readonly libraryRepo?: LibraryRepository;
+
+  constructor(deps: {
+    connectors: BibliographicConnectors;
+    catalogRepo: CatalogRepository;
+    libraryRepo?: LibraryRepository;
+  }) {
+    this.connectors = deps.connectors;
+    this.catalogRepo = deps.catalogRepo;
+    this.libraryRepo = deps.libraryRepo;
+  }
+
+  private lookupHouseholdStatus(libraryId?: string, bookId?: string | null, isbn13?: string | null): OwnershipStatus {
+    if (!libraryId || !this.libraryRepo) return 'none';
+    if (bookId) {
+      const lib = this.libraryRepo.findLibraryBook(libraryId, bookId);
+      if (lib && !lib.deleted_at) return lib.status;
+    }
+    if (isbn13) {
+      const book = this.catalogRepo.findBookByIsbn13(isbn13);
+      if (book) {
+        const lib = this.libraryRepo.findLibraryBook(libraryId, book.id);
+        if (lib && !lib.deleted_at) return lib.status;
+      }
+    }
+    return 'none';
+  }
+
+  private buildLocalSeriesOptions(
+    sRow: SeriesRow,
+    seriesQueryName: string,
+    libraryId?: string,
+    requestedPub?: string,
+    requestedCol?: string
+  ): { unitaryOption: VoiceSeriesOption | null; integralOption: VoiceSeriesOption | null } {
+    const books = this.catalogRepo.listBooksBySeriesId(sRow.id, libraryId);
+    const unitary = books.filter((b) => b.is_integral === 0);
+    const integrals = books.filter((b) => b.is_integral === 1);
+
+    const buildFromBooks = (subset: BookRow[], isIntegralGroup: boolean): VoiceSeriesOption | null => {
+      if (subset.length === 0) return null;
+
+      const volumes: VoiceSeriesVolumeOption[] = [];
+      const seenLabels = new Set<string>();
+      const collectionSet = new Set<string>();
+      const publisherCounts = new Map<string, number>();
+      const categoryCounts = new Map<BookMainCategory, number>();
+      const pageItems: Array<{ pageCount: number | null; isIntegral: boolean; isHorsSerie: boolean }> = [];
+
+      for (const b of subset) {
+        const eds = this.catalogRepo.listEditionsByBookId(b.id);
+        const primaryIsbn = eds[0]?.isbn13 ?? null;
+        const volNum = b.volume_number;
+        const volLabel = (b.volume_label || (volNum !== null ? String(volNum) : b.title)).trim();
+        const dedupeKey = `${isIntegralGroup ? 'int' : b.is_hors_serie ? 'hs' : 'u'}:${normalizeVolumeKey(volNum ?? volLabel)}:${isIntegralGroup ? normalizeTextKey(b.title) : ''}`;
+        if (seenLabels.has(dedupeKey)) continue;
+        seenLabels.add(dedupeKey);
+
+        const colBook = extractDistinctCollection(b.collection_name, sRow.canonical_name);
+        if (colBook) collectionSet.add(colBook);
+        for (const ed of eds) {
+          const colEd = extractDistinctCollection(ed.collection_name, sRow.canonical_name);
+          if (colEd) collectionSet.add(colEd);
+          if (ed.publisher) publisherCounts.set(ed.publisher, (publisherCounts.get(ed.publisher) ?? 0) + 1);
+        }
+        if (b.publisher) publisherCounts.set(b.publisher, (publisherCounts.get(b.publisher) ?? 0) + 2);
+        if (b.main_category && b.main_category !== 'Autre') {
+          categoryCounts.set(b.main_category, (categoryCounts.get(b.main_category) ?? 0) + 1);
+        }
+        pageItems.push({
+          pageCount: b.page_count,
+          isIntegral: b.is_integral === 1,
+          isHorsSerie: b.is_hors_serie === 1
+        });
+
+        volumes.push({
+          volumeNumber: volNum,
+          volumeLabel: volLabel,
+          title: b.title,
+          bookId: b.id,
+          isbn13: primaryIsbn,
+          coverUrl: b.cover_key ? `/api/covers/${b.cover_key}` : null,
+          alreadyStatus: this.lookupHouseholdStatus(libraryId, b.id, primaryIsbn),
+          isHorsSerie: b.is_hors_serie === 1,
+          isIntegral: b.is_integral === 1,
+          includedVolumes: b.is_integral === 1 ? parseJsonStringArray(b.included_volumes_json) : undefined,
+          source: 'local'
+        });
+      }
+
+      const sorted = sortVolumes(volumes);
+      const coverVol = sorted.find((v) => !v.isHorsSerie && v.coverUrl) ?? sorted.find((v) => v.coverUrl);
+      const dominantPub =
+        Array.from(publisherCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+      const collectionNames = Array.from(collectionSet);
+      const primaryCol = collectionNames[0] ?? (sRow.edition_signature || null);
+      const dominantCat = Array.from(categoryCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+      const mediaFamily = dominantCat ? classifyCategoryFamily(dominantCat) : 'neutral';
+      const medianPageCount = computeMedianPageCount(pageItems);
+
+      const matchesRequestedEdition = matchesSeriesEditionConstraint(
+        {
+          publisher: dominantPub,
+          collectionName: primaryCol,
+          collectionNames,
+          editionSignature: sRow.edition_signature || null,
+          canonicalName: sRow.canonical_name
+        },
+        requestedPub,
+        requestedCol
+      );
+
+      return {
+        id: isIntegralGroup ? `local-int:${sRow.id}` : `local:${sRow.id}`,
+        seriesId: sRow.id,
+        canonicalName: sRow.canonical_name,
+        editionSignature: isIntegralGroup
+          ? `Intégrales${dominantPub ? ` · ${dominantPub}` : ''}`
+          : sRow.edition_signature || primaryCol || null,
+        mediaFamily,
+        mediaLabel: dominantCat ?? (mediaFamily === 'prose' ? 'Roman' : mediaFamily === 'graphic' ? 'BD / Comics' : null),
+        authors: parseJsonStringArray(sRow.primary_authors_json),
+        publisher: dominantPub,
+        collectionName: primaryCol,
+        collectionNames,
+        medianPageCount,
+        isIntegralGroup,
+        sampleTitles: buildSampleTitles(sorted, sRow.canonical_name || seriesQueryName),
+        matchesRequestedEdition,
+        wikidataQid: sRow.wikidata_qid,
+        coverUrl: coverVol?.coverUrl ?? null,
+        volumes: sorted,
+        source: 'local'
+      };
+    };
+
+    return {
+      unitaryOption: buildFromBooks(unitary, false),
+      integralOption: integrals.length > 0 ? buildFromBooks(integrals, true) : null
+    };
+  }
+
+  private clusterToVoiceOption(
+    cluster: ExternalCluster,
+    seriesQueryName: string,
+    libraryId?: string,
+    requestedPub?: string,
+    requestedCol?: string,
+    hasExplicitEditionPref = false
+  ): VoiceSeriesOption | null {
+    const byVolKey = new Map<string, VoiceSeriesVolumeOption>();
+    const authorsSet = new Set<string>();
+    const normSeries = normalizeTextKey(cluster.canonicalName);
+
+    for (const w of cluster.works) {
+      for (const a of w.authors ?? []) {
+        if (a.trim()) authorsSet.add(a.trim());
+      }
+      const volNum = typeof w.volumeNumber === 'number' && Number.isFinite(w.volumeNumber) ? w.volumeNumber : null;
+      const cleanT = cleanTitle(w.title);
+      if (!cleanT || NON_BOOK_VOLUME_RE.test(cleanT)) continue;
+      const volLabel = (w.volumeLabel || (volNum !== null ? String(volNum) : cleanT)).trim();
+      const key = cluster.isIntegralGroup
+        ? `int:${normalizeVolumeKey(volNum ?? volLabel)}:${normalizeTextKey(cleanT)}`
+        : `${w.isHorsSerie ? 'hs' : 'u'}:${normalizeVolumeKey(volNum ?? volLabel)}`;
+      if (!key) continue;
+
+      const primaryIsbn = w.isbn13s?.[0] ?? null;
+      let localMatch: BookRow | null = primaryIsbn ? this.catalogRepo.findBookByIsbn13(primaryIsbn) : null;
+
+      // Rapprochement local par titre si aucun éditeur/collection distinct n'est exigé
+      if (!localMatch && !hasExplicitEditionPref && !cluster.isIntegralGroup) {
+        const localCandidates = this.catalogRepo.searchLocalCatalog({
+          titleNorm: normalizeTextKey(cleanT),
+          seriesNorm: normSeries,
+          volumeNumber: volNum,
+          viewerLibraryId: libraryId,
+          limit: 5
+        });
+        localMatch =
+          localCandidates.books.find((b) => {
+            if (b.is_integral === 1) return false;
+            if (volNum !== null && b.volume_number !== null && b.volume_number !== volNum) return false;
+            const fam = classifyCategoryFamily(b.main_category);
+            if (cluster.mediaFamily !== 'neutral' && fam !== 'neutral' && fam !== cluster.mediaFamily) return false;
+            return (
+              normalizeTextKey(cleanTitle(b.title)) === normalizeTextKey(cleanT) ||
+              tokenOverlapRatio(b.title, cleanT) >= 0.75
+            );
+          }) ?? null;
+      }
+
+      const existing = byVolKey.get(key);
+      if (existing) {
+        if (!existing.isbn13 && primaryIsbn) existing.isbn13 = primaryIsbn;
+        if (!existing.bookId && localMatch) existing.bookId = localMatch.id;
+        if (!existing.coverUrl && (localMatch?.cover_key || w.coverUrl)) {
+          existing.coverUrl = localMatch?.cover_key ? `/api/covers/${localMatch.cover_key}` : (w.coverUrl ?? null);
+        }
+        // Préférer un titre distinctif à un titre générique ("Fables" -> "Légendes en exil")
+        if (isGenericVolumeTitle(existing.title, cluster.canonicalName) && !isGenericVolumeTitle(cleanT, cluster.canonicalName)) {
+          existing.title = cleanT;
+        }
+        continue;
+      }
+
+      byVolKey.set(key, {
+        volumeNumber: volNum,
+        volumeLabel: volLabel,
+        title: cleanT,
+        bookId: localMatch?.id ?? null,
+        isbn13: primaryIsbn,
+        coverUrl: localMatch?.cover_key ? `/api/covers/${localMatch.cover_key}` : (w.coverUrl ?? null),
+        alreadyStatus: this.lookupHouseholdStatus(libraryId, localMatch?.id ?? null, primaryIsbn),
+        isHorsSerie: Boolean(w.isHorsSerie),
+        isIntegral: cluster.isIntegralGroup || Boolean(w.isIntegral),
+        includedVolumes: w.includedVolumes && w.includedVolumes.length > 0 ? w.includedVolumes : undefined,
+        source: localMatch ? 'local' : cluster.source
+      });
+    }
+
+    const sorted = sortVolumes(Array.from(byVolKey.values()));
+    if (sorted.length === 0) return null;
+
+    const coverVol = sorted.find((v) => !v.isHorsSerie && v.coverUrl) ?? sorted.find((v) => v.coverUrl);
+    const publishers = Array.from(cluster.publishers);
+    const collectionNames = Array.from(cluster.collections);
+    const primaryPub = publishers[0] ?? null;
+    const primaryCol = collectionNames[0] ?? null;
+    const medianPageCount = computeMedianPageCount(cluster.works);
+    const mediaLabel = inferWorksMediaLabel(cluster.works, cluster.mediaFamily);
+    const editionSignature = cluster.isIntegralGroup
+      ? `Intégrales${primaryCol ? ` · ${primaryCol}` : primaryPub ? ` · ${primaryPub}` : ''}`
+      : primaryCol || (publishers.length === 1 ? primaryPub : null);
+
+    const matchesRequestedEdition = matchesSeriesEditionConstraint(
+      {
+        publisher: primaryPub,
+        collectionName: primaryCol,
+        collectionNames,
+        editionSignature,
+        canonicalName: cluster.canonicalName
+      },
+      requestedPub,
+      requestedCol
+    );
+
+    return {
+      id: cluster.id,
+      seriesId: null,
+      canonicalName: cluster.canonicalName,
+      editionSignature,
+      mediaFamily: cluster.mediaFamily,
+      mediaLabel,
+      authors: Array.from(authorsSet).slice(0, 4),
+      publisher: primaryPub,
+      collectionName: primaryCol,
+      collectionNames,
+      medianPageCount,
+      isIntegralGroup: cluster.isIntegralGroup,
+      sampleTitles: buildSampleTitles(sorted, cluster.canonicalName || seriesQueryName),
+      matchesRequestedEdition,
+      wikidataQid: cluster.wikidataQid,
+      coverUrl: coverVol?.coverUrl ?? null,
+      volumes: sorted,
+      source: cluster.source
+    };
+  }
+
+  /**
+   * Découvre tous les découpages / éditions / médias pertinents d'une série (lecture seule, zéro écriture DB)
+   * afin que l'utilisateur puisse arbitrer clairement dans les cas multi-éditions.
+   */
+  async discoverSeries(query: SeriesDiscoveryQuery): Promise<SeriesDiscoveryResult> {
+    const cleanSeriesName =
+      extractFranchiseBaseName(stripCyclePrefix(query.seriesName)).baseName || query.seriesName.trim();
+    const normSeries = normalizeTextKey(cleanSeriesName);
+    if (!normSeries) {
+      return { options: [], verdict: 'unresolved', skippedExternalNetwork: true, warningMessage: null };
+    }
+
+    const requestedFamily = query.mediaFamily ?? 'neutral';
+    const requestedPub = query.publisher?.trim() || undefined;
+    const requestedCol = query.collection?.trim() || undefined;
+    const normReqPub = normalizeTextKey(requestedPub || '');
+    const normReqCol = normalizeTextKey(requestedCol || '');
+    const hasExplicitPub = normReqPub.length >= 2 && normReqPub !== 'poche';
+    const hasExplicitCol = normReqCol.length >= 2 && normReqCol !== 'poche';
+    const hasExplicitEditionPref = hasExplicitPub || hasExplicitCol;
+    const wantsIntegral = Boolean(query.wantsIntegral);
+    const maxLimit = Math.max(1, Math.min(8, query.limit ?? 6));
+
+    // =========================================================================
+    // 1. COLLECTE LOCALE SQLITE (0 ms) — tous les découpages déjà connus en base
+    // =========================================================================
+    const localSearch = this.catalogRepo.searchLocalCatalog({
+      seriesNorm: normSeries,
+      viewerLibraryId: query.libraryId,
+      limit: 25
+    });
+    const byAlias = this.catalogRepo.findSeriesByAliasOrName(normSeries);
+    const seenLocalIds = new Set<string>();
+    const allLocalSeriesRows: SeriesRow[] = [];
+    for (const s of [...localSearch.series, ...byAlias]) {
+      if (seenLocalIds.has(s.id)) continue;
+      seenLocalIds.add(s.id);
+      const sBase = extractFranchiseBaseName(stripCyclePrefix(s.canonical_name)).normalizedKey;
+      const sRaw = extractFranchiseBaseName(s.canonical_name).normalizedKey;
+      if (
+        sBase === normSeries ||
+        sRaw === normSeries ||
+        tokenOverlapRatio(cleanSeriesName, s.canonical_name) >= 0.7
+      ) {
+        allLocalSeriesRows.push(s);
+      }
+    }
+
+    const localUnitaryOptions: VoiceSeriesOption[] = [];
+    const localIntegralOptions: VoiceSeriesOption[] = [];
+    const localExpandedIds = new Set<string>();
+
+    for (const sRow of allLocalSeriesRows) {
+      const built = this.buildLocalSeriesOptions(sRow, cleanSeriesName, query.libraryId, requestedPub, requestedCol);
+      if (built.unitaryOption) {
+        if (sRow.is_complete_expanded === 1) localExpandedIds.add(built.unitaryOption.id);
+        localUnitaryOptions.push(built.unitaryOption);
+      }
+      if (built.integralOption) {
+        localIntegralOptions.push(built.integralOption);
+      }
+    }
+
+    const matchingLocalUnitary = localUnitaryOptions.filter(
+      (opt) =>
+        (requestedFamily === 'neutral' || opt.mediaFamily === 'neutral' || opt.mediaFamily === requestedFamily) &&
+        (!hasExplicitEditionPref || Boolean(opt.matchesRequestedEdition)) &&
+        (localExpandedIds.has(opt.id) || opt.volumes.length >= 4)
+    );
+
+    const matchingLocalIntegral = wantsIntegral
+      ? localIntegralOptions.filter(
+          (opt) =>
+            (requestedFamily === 'neutral' || opt.mediaFamily === 'neutral' || opt.mediaFamily === requestedFamily) &&
+            (!hasExplicitEditionPref || Boolean(opt.matchesRequestedEdition))
+        )
+      : [];
+
+    // Court-circuit local si la base couvre déjà proprement la demande (0 appel réseau !)
+    const canShortCircuitLocal =
+      !query.exploreAlternatives &&
+      ((wantsIntegral && matchingLocalIntegral.length > 0) || (!wantsIntegral && matchingLocalUnitary.length > 0));
+
+    if (canShortCircuitLocal) {
+      const localPool = [...localUnitaryOptions, ...(wantsIntegral ? localIntegralOptions : [])];
+      localPool.sort((a, b) => {
+        if (hasExplicitEditionPref) {
+          const ea = a.matchesRequestedEdition ? 1 : 0;
+          const eb = b.matchesRequestedEdition ? 1 : 0;
+          if (ea !== eb) return eb - ea;
+        }
+        if (Boolean(a.isIntegralGroup) !== Boolean(b.isIntegralGroup)) {
+          return wantsIntegral ? (a.isIntegralGroup ? -1 : 1) : a.isIntegralGroup ? 1 : -1;
+        }
+        const famScore = (o: VoiceSeriesOption) =>
+          requestedFamily === 'neutral' ? 0 : o.mediaFamily === requestedFamily ? 2 : o.mediaFamily === 'neutral' ? 1 : 0;
+        const fd = famScore(b) - famScore(a);
+        if (fd !== 0) return fd;
+        return b.volumes.length - a.volumes.length;
+      });
+      const top = localPool.slice(0, maxLimit);
+      return {
+        options: top,
+        verdict: top.length > 1 ? 'ambiguous_editions' : 'unambiguous',
+        skippedExternalNetwork: true,
+        warningMessage: null
+      };
+    }
+
+    // =========================================================================
+    // 2. COLLECTE PARALLÈLE MULTI-SOURCES (Tableau Comparatif inversé — lecture seule)
+    // =========================================================================
+    const targetedEditionFilter = hasExplicitCol ? requestedCol : hasExplicitPub ? requestedPub : undefined;
+
+    const [wdSettled, bnfGenSettled, bnfTargetedSettled] = await Promise.allSettled([
+      // Source A : Graphe Wikidata (jusqu'à 2 Q-IDs, ou 3 si média neutre pour capter Roman + BD)
+      (async (): Promise<Array<{ qid: string; works: GraphSeriesWork[] }>> => {
+        const qids = this.connectors.wikidata.searchSeriesQids
+          ? await this.connectors.wikidata.searchSeriesQids(cleanSeriesName, requestedFamily, query.author)
+          : this.connectors.wikidata.searchSeriesQid
+            ? [await this.connectors.wikidata.searchSeriesQid(cleanSeriesName)].filter((x): x is string => Boolean(x))
+            : [];
+        const limitQids = requestedFamily === 'neutral' ? 3 : 2;
+        const fetched = await Promise.allSettled(
+          qids.slice(0, limitQids).map(async (qid) => ({
+            qid,
+            works: await this.connectors.wikidata.fetchSeriesWorksByQid(qid)
+          }))
+        );
+        return fetched
+          .filter((r): r is PromiseFulfilledResult<{ qid: string; works: GraphSeriesWork[] }> => r.status === 'fulfilled')
+          .map((r) => r.value)
+          .filter((entry) => entry.works.length > 0);
+      })(),
+
+      // Source B : Découverte BnF générale (multi-dossiers 460$3 + notices unitaires & intégrales)
+      (async (): Promise<GraphSeriesWork[]> => {
+        if (!this.connectors.bnf.searchBySeriesName) return [];
+        const res = await this.connectors.bnf.searchBySeriesName(cleanSeriesName, query.author, 80);
+        const all: GraphSeriesWork[] = [...(res.works ?? [])];
+        const ensIds = (res.discoveredEnsembleIds ?? []).slice(0, 3);
+        if (ensIds.length > 0) {
+          const ensSettled = await Promise.allSettled(
+            ensIds.map((id) => this.connectors.bnf.searchByEnsembleId(id, 80))
+          );
+          for (const s of ensSettled) {
+            if (s.status === 'fulfilled') all.push(...s.value);
+          }
+        }
+        return all;
+      })(),
+
+      // Source C : Découverte BnF ciblée collection / éditeur (uniquement si explicitement demandé)
+      (async (): Promise<GraphSeriesWork[]> => {
+        if (!targetedEditionFilter) return [];
+        const collected: GraphSeriesWork[] = [];
+        if (this.connectors.bnf.searchBySeriesName) {
+          const res = await this.connectors.bnf
+            .searchBySeriesName(cleanSeriesName, query.author, 60, targetedEditionFilter)
+            .catch(() => ({ works: [], discoveredEnsembleIds: [] }));
+          collected.push(...(res.works ?? []));
+          const ensIds = (res.discoveredEnsembleIds ?? []).slice(0, 2);
+          if (ensIds.length > 0) {
+            const ensSettled = await Promise.allSettled(
+              ensIds.map((id) => this.connectors.bnf.searchByEnsembleId(id, 80))
+            );
+            for (const s of ensSettled) {
+              if (s.status === 'fulfilled') collected.push(...s.value);
+            }
+          }
+        }
+        // Si la requête titre+anywhere n'a pas ramené >= 2 tomes numérotés de la collection visée,
+        // tenter 1 requête plein texte `bib.anywhere` ciblée sur `Série + Collection`
+        const matchingTargeted = collected.filter(
+          (w) =>
+            !w.isIntegral &&
+            typeof w.volumeNumber === 'number' &&
+            w.volumeNumber > 0 &&
+            matchesSeriesEditionConstraint(
+              { publisher: w.publisher, collectionName: w.collectionName, canonicalName: w.title },
+              requestedPub,
+              requestedCol
+            )
+        );
+        if (matchingTargeted.length < 2 && this.connectors.bnf.searchAnywhere) {
+          const anyRecs = await this.connectors.bnf
+            .searchAnywhere(`${cleanSeriesName} ${targetedEditionFilter}`, 30)
+            .catch(() => []);
+          for (const rec of anyRecs) {
+            if (rec.isNonBook || !rec.title) continue;
+            const titleCompat =
+              (rec.seriesName && isCompatibleSeriesName(rec.seriesName, cleanSeriesName)) ||
+              normalizeTextKey(rec.title) === normSeries ||
+              normalizeTextKey(rec.title).startsWith(`${normSeries} `) ||
+              tokenOverlapRatio(cleanSeriesName, `${rec.seriesName ?? ''} ${rec.title}`) >= 0.65;
+            if (!titleCompat) continue;
+            if (
+              !matchesSeriesEditionConstraint(
+                {
+                  publisher: rec.publisher,
+                  collectionName: rec.collectionName,
+                  canonicalName: `${rec.seriesName ?? ''} ${rec.title} ${rec.subtitle ?? ''}`
+                },
+                requestedPub,
+                requestedCol
+              )
+            ) {
+              continue;
+            }
+            const work = candidateToGraphWork(rec);
+            if (!work.collectionName && hasExplicitCol) {
+              work.collectionName = requestedCol;
+            }
+            collected.push(work);
+          }
+        }
+        return collected;
+      })()
+    ]);
+
+    const wdEntries = wdSettled.status === 'fulfilled' ? wdSettled.value : [];
+    const bnfAllRaw: GraphSeriesWork[] = [
+      ...(bnfGenSettled.status === 'fulfilled' ? bnfGenSettled.value : []),
+      ...(bnfTargetedSettled.status === 'fulfilled' ? bnfTargetedSettled.value : [])
+    ];
+
+    const isCompatibleRequestedMedia = (w: GraphSeriesWork): boolean => {
+      if (requestedFamily === 'graphic' && w.contentKind === 'text_only') return false;
+      if (requestedFamily === 'prose' && w.contentKind === 'illustrated') return false;
+      return true;
+    };
+
+    const bnfClean = bnfAllRaw.filter(
+      (w) => Boolean(w.title?.trim()) && !NON_BOOK_VOLUME_RE.test(w.title) && isCompatibleRequestedMedia(w)
+    );
+    const bnfUnitary = bnfClean.filter((w) => !w.isIntegral);
+    const bnfIntegrals = bnfClean.filter((w) => Boolean(w.isIntegral));
+
+    // =========================================================================
+    // 3. CLUSTERING ALGORITHMIQUE MULTI-DÉCOUPAGES (Zéro liste en dur !)
+    // =========================================================================
+
+    // 3A. Partition initiale des notices BnF unitaires par signature candidate
+    const bnfBuckets = new Map<string, ExternalCluster>();
+    for (const w of bnfUnitary) {
+      const fam = inferWorksMediaFamily([w], requestedFamily);
+      const distinctCol = extractDistinctCollection(w.collectionName, cleanSeriesName);
+      const colKey = distinctCol ? normalizeTextKey(distinctCol) : '';
+      const pubKey = normalizeTextKey(w.publisher || '');
+      const bucketKey = [
+        fam,
+        colKey ? `col:${colKey}` : w.bnfEnsembleId ? `ens:${w.bnfEnsembleId}` : `pub:${pubKey || 'unknown'}`
+      ].join('|');
+
+      let bucket = bnfBuckets.get(bucketKey);
+      if (!bucket) {
+        bucket = {
+          id: `bnf:${normSeries}:${bnfBuckets.size + 1}`,
+          canonicalName: cleanSeriesName,
+          mediaFamily: fam,
+          isIntegralGroup: false,
+          wikidataQid: null,
+          source: 'bnf',
+          works: [],
+          publishers: new Set<string>(),
+          collections: new Set<string>(),
+          recutTags: new Set<string>()
+        };
+        bnfBuckets.set(bucketKey, bucket);
+      }
+      bucket.works.push(w);
+      if (w.publisher?.trim()) bucket.publishers.add(w.publisher.trim());
+      if (distinctCol) bucket.collections.add(distinctCol);
+      for (const tag of extractRecutTagsFromStrings([w.title, w.collectionName])) {
+        bucket.recutTags.add(tag);
+      }
+    }
+
+    // 3B. Fusion des micro-buckets BnF appartenant au MÊME découpage (ex. Astérix Dargaud + Hachette -> 1 seule option),
+    //     tout en conservant séparés les redécoupages distincts (ex. Fables Urban Nomad vs Vertigo, Dune Pocket vs Laffont, Dragon Ball Perfect vs Standard).
+    const sortedBnfBuckets = Array.from(bnfBuckets.values()).sort((a, b) => b.works.length - a.works.length);
+    const mergedBnfClusters: ExternalCluster[] = [];
+
+    const clustersCanMerge = (a: ExternalCluster, b: ExternalCluster): boolean => {
+      if (a.mediaFamily !== 'neutral' && b.mediaFamily !== 'neutral' && a.mediaFamily !== b.mediaFamily) {
+        return false;
+      }
+      // Si l'un des clusters porte un tag explicite de redécoupage différent de l'autre (ex. Urban Nomad, Perfect, Deluxe, Double, Full Color) -> ne jamais fusionner !
+      const aHasUniqueTag = Array.from(a.recutTags).some((t) => !b.recutTags.has(t));
+      const bHasUniqueTag = Array.from(b.recutTags).some((t) => !a.recutTags.has(t));
+      if (aHasUniqueTag || bHasUniqueTag) {
+        return false;
+      }
+      // Si l'utilisateur a demandé explicitement une collection et qu'un seul des 2 clusters la matche -> garder séparés !
+      if (hasExplicitCol) {
+        const aMatch = matchesSeriesEditionConstraint(
+          { collectionNames: Array.from(a.collections), publisher: Array.from(a.publishers)[0] },
+          requestedPub,
+          requestedCol
+        );
+        const bMatch = matchesSeriesEditionConstraint(
+          { collectionNames: Array.from(b.collections), publisher: Array.from(b.publishers)[0] },
+          requestedPub,
+          requestedCol
+        );
+        if (aMatch !== bMatch) return false;
+      }
+      const effFamily = a.mediaFamily !== 'neutral' ? a.mediaFamily : b.mediaFamily;
+      const cutCheck = assessSeriesCutCompatibility(a.works, b.works, {
+        seriesName: cleanSeriesName,
+        mediaFamily: effFamily
+      });
+      return cutCheck.compatible;
+    };
+
+    for (const bucket of sortedBnfBuckets) {
+      const target = mergedBnfClusters.find((existing) => clustersCanMerge(existing, bucket));
+      if (target) {
+        target.works.push(...bucket.works);
+        for (const p of bucket.publishers) target.publishers.add(p);
+        for (const c of bucket.collections) target.collections.add(c);
+        for (const t of bucket.recutTags) target.recutTags.add(t);
+        if (target.mediaFamily === 'neutral' && bucket.mediaFamily !== 'neutral') {
+          target.mediaFamily = bucket.mediaFamily;
+        }
+      } else {
+        mergedBnfClusters.push(bucket);
+      }
+    }
+
+    // 3C. Clusters Wikidata + enrichissement croisé avec les clusters BnF compatibles
+    const externalClusters: ExternalCluster[] = [];
+    const consumedBnfClusterIds = new Set<string>();
+
+    for (const wd of wdEntries) {
+      const cleanWdWorks = wd.works.filter(
+        (w) => !w.isIntegral && !NON_BOOK_VOLUME_RE.test(w.title || '') && isCompatibleRequestedMedia(w)
+      );
+      if (cleanWdWorks.length === 0) continue;
+      // Éviter de dupliquer un Q-ID déjà présent en local
+      if (localUnitaryOptions.some((lo) => lo.wikidataQid && lo.wikidataQid.toUpperCase() === wd.qid.toUpperCase())) {
+        continue;
+      }
+      const wdFam = inferWorksMediaFamily(cleanWdWorks, requestedFamily);
+      const wdCluster: ExternalCluster = {
+        id: `wd:${wd.qid}`,
+        canonicalName: cleanSeriesName,
+        mediaFamily: wdFam,
+        isIntegralGroup: false,
+        wikidataQid: wd.qid,
+        source: 'wikidata',
+        works: [...cleanWdWorks],
+        publishers: new Set<string>(),
+        collections: new Set<string>(),
+        recutTags: new Set<string>()
+      };
+
+      // Si un cluster BnF unitaire appartient au MÊME découpage (compatible, sans tag de redécoupage distinct et même structure),
+      // fusionner ses ISBNs/éditeurs/couvertures dans le cluster Wikidata (évite de dupliquer la même édition 2 fois).
+      for (const bnfCl of mergedBnfClusters) {
+        if (consumedBnfClusterIds.has(bnfCl.id)) continue;
+        if (bnfCl.recutTags.size > 0) continue;
+        if (wdFam !== 'neutral' && bnfCl.mediaFamily !== 'neutral' && wdFam !== bnfCl.mediaFamily) continue;
+        const cutCheck = assessSeriesCutCompatibility(wdCluster.works, bnfCl.works, {
+          seriesName: cleanSeriesName,
+          mediaFamily: wdFam !== 'neutral' ? wdFam : bnfCl.mediaFamily
+        });
+        if (!cutCheck.compatible) continue;
+        // Vérifier que le découpage BnF n'ajoute pas un nombre de tomes incompatible dû à une scission poche (ex. Pocket 7 vs 6)
+        const wdMaxVol = Math.max(0, ...wdCluster.works.map((w) => w.volumeNumber ?? 0));
+        const bnfMaxVol = Math.max(0, ...bnfCl.works.map((w) => w.volumeNumber ?? 0));
+        const hasDistinctEditionSplit =
+          hasExplicitEditionPref &&
+          matchesSeriesEditionConstraint(
+            { collectionNames: Array.from(bnfCl.collections), publisher: Array.from(bnfCl.publishers)[0] },
+            requestedPub,
+            requestedCol
+          ) &&
+          wdMaxVol > 0 &&
+          bnfMaxVol > wdMaxVol;
+        if (hasDistinctEditionSplit) continue;
+
+        wdCluster.works.push(...bnfCl.works);
+        for (const p of bnfCl.publishers) wdCluster.publishers.add(p);
+        for (const c of bnfCl.collections) wdCluster.collections.add(c);
+        consumedBnfClusterIds.add(bnfCl.id);
+      }
+
+      externalClusters.push(wdCluster);
+    }
+
+    // Ajouter les clusters BnF unitaires non consommés (= découpages distincts ou séries absentes de Wikidata)
+    for (const bnfCl of mergedBnfClusters) {
+      if (consumedBnfClusterIds.has(bnfCl.id)) continue;
+      // Écarter les micro-bruits BnF isolés (1 seul tome) s'il existe déjà des options riches, sauf si c'est l'édition explicitement demandée
+      const uniqueVolCount = new Set(
+        bnfCl.works.map((w) => normalizeVolumeKey(w.volumeNumber ?? w.volumeLabel ?? w.title))
+      ).size;
+      const matchesRequested =
+        hasExplicitEditionPref &&
+        matchesSeriesEditionConstraint(
+          { collectionNames: Array.from(bnfCl.collections), publisher: Array.from(bnfCl.publishers)[0] },
+          requestedPub,
+          requestedCol
+        );
+      if (uniqueVolCount < 2 && !matchesRequested && (externalClusters.length > 0 || localUnitaryOptions.length > 0)) {
+        continue;
+      }
+      externalClusters.push(bnfCl);
+    }
+
+    // 3D. Clusters Intégrales / Coffrets (séparés strictement des unitaires !)
+    const integralBuckets = new Map<string, ExternalCluster>();
+    for (const w of bnfIntegrals) {
+      if (w.isbn13s.length === 0) continue;
+      const fam = inferWorksMediaFamily([w], requestedFamily);
+      const distinctCol = extractDistinctCollection(w.collectionName, cleanSeriesName);
+      const key = `${fam}|${normalizeTextKey(distinctCol || w.publisher || 'integral')}`;
+      let cl = integralBuckets.get(key);
+      if (!cl) {
+        cl = {
+          id: `bnf-int:${normSeries}:${integralBuckets.size + 1}`,
+          canonicalName: cleanSeriesName,
+          mediaFamily: fam,
+          isIntegralGroup: true,
+          wikidataQid: null,
+          source: 'bnf',
+          works: [],
+          publishers: new Set<string>(),
+          collections: new Set<string>(),
+          recutTags: new Set<string>()
+        };
+        integralBuckets.set(key, cl);
+      }
+      cl.works.push(w);
+      if (w.publisher?.trim()) cl.publishers.add(w.publisher.trim());
+      if (distinctCol) cl.collections.add(distinctCol);
+    }
+    for (const intCl of integralBuckets.values()) {
+      externalClusters.push(intCl);
+    }
+
+    // =========================================================================
+    // 4. ASSEMBLAGE FINAL, CLASSEMENT & VERDICT EXPLICITE
+    // =========================================================================
+    const finalOptions: VoiceSeriesOption[] = [];
+    const seenOptionIds = new Set<string>();
+    const pushFinal = (opt: VoiceSeriesOption | null) => {
+      if (!opt || opt.volumes.length === 0 || seenOptionIds.has(opt.id)) return;
+      seenOptionIds.add(opt.id);
+      finalOptions.push(opt);
+    };
+
+    for (const lo of localUnitaryOptions) pushFinal(lo);
+    for (const loInt of localIntegralOptions) pushFinal(loInt);
+    for (const cl of externalClusters) {
+      pushFinal(
+        this.clusterToVoiceOption(
+          cl,
+          cleanSeriesName,
+          query.libraryId,
+          requestedPub,
+          requestedCol,
+          hasExplicitEditionPref
+        )
+      );
+    }
+
+    // Dédupliquer si une option externe unitaire est strictement redondante avec une option locale déjà présente (même nb tomes, même collection)
+    const dedupedOptions = finalOptions.filter((opt, idx) => {
+      if (opt.source === 'local') return true;
+      const redundantLocal = finalOptions.some(
+        (other, otherIdx) =>
+          otherIdx !== idx &&
+          other.source === 'local' &&
+          Boolean(other.isIntegralGroup) === Boolean(opt.isIntegralGroup) &&
+          other.mediaFamily === opt.mediaFamily &&
+          other.volumes.length >= opt.volumes.length &&
+          (!hasExplicitEditionPref || Boolean(other.matchesRequestedEdition) === Boolean(opt.matchesRequestedEdition)) &&
+          (!opt.collectionName ||
+            (other.collectionNames ?? []).some(
+              (c) => normalizeTextKey(c) === normalizeTextKey(opt.collectionName || '')
+            ))
+      );
+      return !redundantLocal;
+    });
+
+    dedupedOptions.sort((a, b) => {
+      // 1. Respect strict de l'édition / collection demandée
+      if (hasExplicitEditionPref) {
+        const ea = a.matchesRequestedEdition ? 1 : 0;
+        const eb = b.matchesRequestedEdition ? 1 : 0;
+        if (ea !== eb) return eb - ea;
+      }
+      // 2. Unitaires avant intégrales (sauf demande explicite d'intégrale)
+      if (Boolean(a.isIntegralGroup) !== Boolean(b.isIntegralGroup)) {
+        return wantsIntegral ? (a.isIntegralGroup ? -1 : 1) : a.isIntegralGroup ? 1 : -1;
+      }
+      // 3. Média demandé
+      const famScore = (o: VoiceSeriesOption): number => {
+        if (requestedFamily === 'neutral') return 0;
+        if (o.mediaFamily === requestedFamily) return 2;
+        if (o.mediaFamily === 'neutral') return 1;
+        return 0;
+      };
+      const diffFam = famScore(b) - famScore(a);
+      if (diffFam !== 0) return diffFam;
+      // 4. Local complet avant externe équivalent
+      if (a.source === 'local' && b.source !== 'local' && a.volumes.length >= b.volumes.length) return -1;
+      if (b.source === 'local' && a.source !== 'local' && b.volumes.length >= a.volumes.length) return 1;
+      // 5. Richesse (nombre de tomes)
+      return b.volumes.length - a.volumes.length;
+    });
+
+    const top = dedupedOptions.slice(0, maxLimit);
+    if (top.length === 0) {
+      return {
+        options: [],
+        verdict: 'unresolved',
+        skippedExternalNetwork: false,
+        warningMessage: null
+      };
+    }
+
+    let warningMessage: string | null = null;
+    const requestedEditionMatched = !hasExplicitEditionPref || top.some((o) => o.matchesRequestedEdition);
+    if (hasExplicitEditionPref && !requestedEditionMatched) {
+      const targetLabel = requestedCol || requestedPub || '';
+      warningMessage = `L’édition/collection « ${targetLabel} » n’a pas pu être confirmée dans les catalogues. Vérifiez parmi les éditions proposées ou scannez 1 tome pour verrouiller cette édition.`;
+    }
+
+    const verdict: SeriesDiscoveryResult['verdict'] =
+      top.length > 1 || Boolean(warningMessage) ? 'ambiguous_editions' : 'unambiguous';
+
+    return {
+      options: top,
+      verdict,
+      skippedExternalNetwork: false,
+      warningMessage
+    };
+  }
+}

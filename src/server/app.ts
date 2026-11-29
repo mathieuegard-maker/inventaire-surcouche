@@ -32,6 +32,8 @@ import { AuthService } from './services/auth.service';
 import { CoverService } from './services/cover.service';
 import { CollectionGuardService } from './services/acquisition/collection-guard.service';
 import { BookIdentifierService } from './services/acquisition/book-identifier.service';
+import { SeriesDiscoveryService } from './services/acquisition/series-discovery.service';
+import { TextBookResolverService } from './services/acquisition/text-book-resolver.service';
 import { ComparisonTableService } from './services/acquisition/comparison-table.service';
 import { SeriesGraphService } from './services/acquisition/series-graph.service';
 import { IngestionService } from './services/acquisition/ingestion.service';
@@ -237,6 +239,17 @@ export function createApp(options: CreateAppOptions) {
 
   const collectionGuard = new CollectionGuardService({ bnf: connectors.bnf });
   const bookIdentifier = new BookIdentifierService({ connectors });
+  const textBookResolver = new TextBookResolverService({
+    connectors,
+    catalogRepo,
+    coverService,
+    bookIdentifier
+  });
+  const seriesDiscovery = new SeriesDiscoveryService({
+    connectors,
+    catalogRepo,
+    libraryRepo
+  });
   const comparisonService = new ComparisonTableService({ connectors, collectionGuard });
   const seriesGraphService = new SeriesGraphService({ catalogRepo, connectors, coverService });
 
@@ -340,6 +353,7 @@ export function createApp(options: CreateAppOptions) {
     ingestionService,
     libraryService,
     bookIdentifier,
+    textBookResolver,
     onJobChanged: (row) => worker.notifyJobRow(row),
     onNotifyUser: async ({ userId, title, body, url }) => {
       await notificationService.sendDirectPushToUser(userId, { title, body, url });
@@ -375,7 +389,8 @@ export function createApp(options: CreateAppOptions) {
     libraryRepo,
     connectors,
     ingestionService,
-    bookIdentifier
+    bookIdentifier,
+    textBookResolver
   });
 
   const voiceAiService = new VoiceAiService({
@@ -389,7 +404,8 @@ export function createApp(options: CreateAppOptions) {
     logRepo,
     ingestionService,
     libraryService,
-    photoAiService,
+    textBookResolver,
+    seriesDiscovery,
     bookIdentifier,
     onJobChanged: (row) => worker.notifyJobRow(row)
   });
@@ -436,7 +452,7 @@ export function createApp(options: CreateAppOptions) {
     catalogRepo,
     libraryRepo,
     ingestionService,
-    photoAiService,
+    textBookResolver,
     libraryService,
     readingService,
     onJobEnqueued: () => worker.nudge(),
@@ -618,6 +634,7 @@ export function createApp(options: CreateAppOptions) {
     authService,
     coverService,
     ingestionService,
+    textBookResolver,
     syncService,
     libraryService,
     loanService,

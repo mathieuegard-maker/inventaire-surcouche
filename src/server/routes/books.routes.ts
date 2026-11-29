@@ -12,15 +12,15 @@ import {
 import type { AppVariables } from '../middleware/auth.middleware';
 import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
 import type { IngestionService } from '../services/acquisition/ingestion.service';
+import type { TextBookResolverService } from '../services/acquisition/text-book-resolver.service';
 import type { LibraryService } from '../services/library.service';
-import type { PhotoAiService } from '../services/photo-ai.service';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
 import { extractClientIp } from '../utils/ssrf-guard.util';
 
 export function createBooksRoutes(deps: {
   ingestionService: IngestionService;
   libraryService: LibraryService;
-  photoAiService?: PhotoAiService;
+  textBookResolver?: TextBookResolverService;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
   securityMonitor?: SecurityMonitorService;
   rateLimitEnabled?: boolean;
@@ -86,7 +86,7 @@ export function createBooksRoutes(deps: {
 
   router.post('/lookup', lookupLimiter, zValidator('json', retryPhotoItemBnfSchema), async (c) => {
     const hints = c.req.valid('json');
-    const options = deps.photoAiService ? await deps.photoAiService.searchBookCandidates(hints) : [];
+    const options = deps.textBookResolver ? await deps.textBookResolver.searchCandidates(hints) : [];
     return c.json({ ok: true, options });
   });
 

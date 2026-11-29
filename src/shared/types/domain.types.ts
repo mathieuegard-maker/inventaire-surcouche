@@ -657,6 +657,8 @@ export interface VoiceSeriesVolumeOption {
   coverUrl?: string | null;
   alreadyStatus: OwnershipStatus;
   isHorsSerie?: boolean;
+  isIntegral?: boolean;
+  includedVolumes?: string[];
   source: 'local' | 'wikidata' | 'bnf' | 'inventaire' | 'hint';
 }
 
@@ -666,8 +668,15 @@ export interface VoiceSeriesOption {
   canonicalName: string;
   editionSignature?: string | null;
   mediaFamily: 'graphic' | 'prose' | 'neutral';
+  mediaLabel?: string | null;
   authors: string[];
   publisher?: string | null;
+  collectionName?: string | null;
+  collectionNames?: string[];
+  medianPageCount?: number | null;
+  isIntegralGroup?: boolean;
+  sampleTitles?: string[];
+  matchesRequestedEdition?: boolean;
   wikidataQid?: string | null;
   coverUrl?: string | null;
   volumes: VoiceSeriesVolumeOption[];

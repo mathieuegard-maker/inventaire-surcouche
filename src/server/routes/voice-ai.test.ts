@@ -926,7 +926,11 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
       const dune = doneJob.result.items[0] as VoiceResolvedSeriesItem;
       expect(dune.seriesOptions).toHaveLength(2);
       // Le découpage Pocket (7 tomes) prime automatiquement sur le découpage Wikidata (6 œuvres)
-      expect(dune.selectedSeriesOptionId).toBe('bnf-ed:dune:pocket');
+      const selectedOpt = dune.seriesOptions.find((o) => o.id === dune.selectedSeriesOptionId);
+      expect(selectedOpt?.source).toBe('bnf');
+      expect(selectedOpt?.publisher).toBe('Pocket');
+      expect(selectedOpt?.matchesRequestedEdition).toBe(true);
+      expect(selectedOpt?.volumes).toHaveLength(7);
       expect(dune.selectedVolumes).toEqual(['1', '2', '3', '4', '5', '6', '7']);
 
       ctx2.worker.stop();

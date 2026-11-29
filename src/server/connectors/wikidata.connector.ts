@@ -459,7 +459,8 @@ export function createWikidataConnector(http: HttpClient): WikidataConnector {
 
     async searchSeriesQids(
       seriesName: string,
-      mediaFamily: 'graphic' | 'prose' | 'neutral' = 'neutral'
+      mediaFamily: 'graphic' | 'prose' | 'neutral' = 'neutral',
+      author?: string
     ): Promise<string[]> {
       const q = seriesName.trim();
       if (!q) return [];
@@ -477,32 +478,24 @@ export function createWikidataConnector(http: HttpClient): WikidataConnector {
         return (data?.search ?? []).filter((c) => c.id && /^Q\d+$/i.test(c.id));
       };
 
-      let candidates = await fetchCandidates(q);
-      // Wikidata indexe "Boule et Bill" (pas "Boule & Bill") : bascule automatique & -> et si vide
-      if (candidates.length === 0 && q.includes('&')) {
-        const altQuery = q.replace(/\s*&\s*/g, ' et ').replace(/\s+/g, ' ').trim();
-        if (altQuery && altQuery.toLowerCase() !== q.toLowerCase()) {
-          candidates = await fetchCandidates(altQuery);
-        }
-      }
-      if (candidates.length === 0) return [];
-
       const nonBookNoiseRe =
-        /\b(franchise\s+m[ée]dia(?:tique)?|media\s+franchise|jeu\s+vid[ée]o|video\s*game|arcade\s+game|film|movie|t[ée]l[ée]vis|television|s[ée]rie\s+d['’]animation|animated|personnage|character|bande\s+originale|soundtrack|parc\s+d['’]attractions|theme\s+park)\b/i;
+        /\b(franchise\s+m[ée]dia(?:tique)?|media\s+franchise|jeu\s+vid[ée]o|video\s*game|arcade\s+game|film|movie|t[ée]l[ée]vis|television|s[ée]rie\s+d['’]animation|animated|personnage|character|bande\s+originale|soundtrack|parc\s+d['’]attractions|theme\s+park|audiobook|livre\s+audio|podcast)\b/i;
       const graphicSeriesRe =
         /\b(s[ée]ries?\s+(?:[a-zà-ÿ'’-]+\s+)*de\s+bandes?\s+dessin[ée]es?|s[ée]ries?\s+d['’]albums?\s+de\s+bandes?\s+dessin[ée]es?|bandes?\s+dessin[ée]es?|comic\s*books?\s+series|series\s+of\s+.*comic\s*books?|comic\s*books?|comics?|mangas?|romans?\s+graphiques?)\b/i;
       const proseSeriesRe =
-        /\b(s[ée]ries?\s+litt[ée]raires?|s[ée]ries?\s+de\s+romans?|cycles?\s+litt[ée]raires?|book\s+series|novel\s+series)\b/i;
-      const genericBookHintRe = /\b(s[ée]ries?|romans?|litt[ée]rature|albums?)\b/i;
+        /\b(s[ée]ries?\s+litt[ée]raires?|s[ée]ries?\s+de\s+romans?|cycles?\s+litt[ée]raires?|cycles?\s+de\s+science[- ]fiction|book\s+series|novel\s+series)\b/i;
+      const genericBookHintRe = /\b(s[ée]ries?|cycles?|romans?|litt[ée]rature|albums?)\b/i;
       const singleWorkOnlyRe =
         /\b(?:album\s+de\s+bande\s+dessin[ée]e|histoire\s+de\s+la\s+s[ée]rie|tome\s+de\s+la\s+s[ée]rie)\b/i;
       const seriesWordRe = /\b(?:s[ée]ries?|cycles?|series)\b/i;
       const printedAlbumSeriesRe = /\b(?:en\s+albums?|s[ée]ries?\s+d['’]albums?|in\s+books|printed\s+books?)\b/i;
       const spinoffOrHsRe = /\b(?:hors[\s-]s[ée]rie|d[ée]riv[ée]e?|spin[\s-]off|int[ée]grale)\b/i;
       const targetWantsSpinoff = spinoffOrHsRe.test(q);
+      const authorLastName = extractAuthorLastNameForQuery(author);
+      const normAuthorLast = authorLastName ? normalizeTextKey(authorLastName) : '';
 
       const scoreCandidate = (label: string, desc: string): number => {
-        if (nonBookNoiseRe.test(desc)) return -50;
+        if (nonBookNoiseRe.test(desc) || nonBookNoiseRe.test(label)) return -50;
         const combined = `${label} ${desc}`;
         if (!targetWantsSpinoff && spinoffOrHsRe.test(combined)) return -10;
         // Rejette un album ou une histoire isolée ("album de bande dessinée", "Histoire de la série ...") quand il ne s'agit pas d'une série
@@ -522,20 +515,75 @@ export function createWikidataConnector(http: HttpClient): WikidataConnector {
         if (score >= 10 && printedAlbumSeriesRe.test(combined)) {
           score += 15;
         }
+        // Bonus si l'auteur mentionné par l'utilisateur apparaît dans le libellé ou la description Wikidata
+        if (score >= 10 && normAuthorLast && normalizeTextKey(combined).includes(normAuthorLast)) {
+          score += 20;
+        }
         return score;
       };
 
-      const ranked = candidates
-        .map((c, idx) => ({
-          qid: c.id!.toUpperCase(),
-          score: scoreCandidate(c.label ?? '', c.description ?? ''),
-          idx
-        }))
-        .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
+      const rankCandidates = (list: NonNullable<WdSearchResponse['search']>) =>
+        list
+          .map((c, idx) => ({
+            qid: c.id!.toUpperCase(),
+            score: scoreCandidate(c.label ?? '', c.description ?? ''),
+            idx
+          }))
+          .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
+
+      // Passe 1 (strictement inchangée pour 0 régression sur les séries déjà trouvées)
+      let candidates = await fetchCandidates(q);
+      if (candidates.length === 0 && q.includes('&')) {
+        const altQuery = q.replace(/\s*&\s*/g, ' et ').replace(/\s+/g, ' ').trim();
+        if (altQuery && altQuery.toLowerCase() !== q.toLowerCase()) {
+          candidates = await fetchCandidates(altQuery);
+        }
+      }
+
+      let ranked = rankCandidates(candidates);
+      const bestPass1Score = ranked[0]?.score ?? -100;
+
+      // Passe 2 (repli strictement conditionnel : déclenchée UNIQUEMENT si Passe 1 n'a trouvé AUCUN candidat livre/série `score < 10`,
+      // ex. mots communs "Fondation" renvoyant uniquement des personnes morales)
+      if (bestPass1Score < 10) {
+        const fallbackQueries: string[] = [];
+        if (authorLastName) {
+          fallbackQueries.push(`${q} ${authorLastName}`);
+        }
+        if (mediaFamily !== 'graphic' && !/^cycle\s+d/i.test(q)) {
+          fallbackQueries.push(`Cycle de ${q}`);
+        }
+        if (!/\bs[ée]rie\b/i.test(q)) {
+          fallbackQueries.push(`${q} série`);
+        }
+
+        const mergedByQid = new Map<string, NonNullable<WdSearchResponse['search']>[number]>();
+        for (const c of candidates) {
+          if (c.id) mergedByQid.set(c.id.toUpperCase(), c);
+        }
+
+        for (const fq of fallbackQueries) {
+          const extra = await fetchCandidates(fq);
+          for (const c of extra) {
+            if (c.id && !mergedByQid.has(c.id.toUpperCase())) {
+              mergedByQid.set(c.id.toUpperCase(), c);
+            }
+          }
+          const testRanked = rankCandidates(Array.from(mergedByQid.values()));
+          if ((testRanked[0]?.score ?? -100) >= 25) {
+            ranked = testRanked;
+            break;
+          }
+          ranked = testRanked;
+        }
+      }
+
+      if (ranked.length === 0) return [];
 
       // Exclure le bruit évident (jeux vidéo, films, personnages, franchises média) s'il existe au moins un candidat pertinent
-      const positive = ranked.filter((r) => r.score >= 0);
-      const selected = positive.length > 0 ? positive : ranked;
+      const positive = ranked.filter((r) => r.score >= 10);
+      const nonNegative = ranked.filter((r) => r.score >= 0);
+      const selected = positive.length > 0 ? positive : nonNegative.length > 0 ? nonNegative : ranked;
 
       const seen = new Set<string>();
       const out: string[] = [];

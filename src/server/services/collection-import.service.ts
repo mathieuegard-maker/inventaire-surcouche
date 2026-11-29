@@ -40,8 +40,8 @@ import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
 import type { IngestionService } from './acquisition/ingestion.service';
+import type { TextBookResolverService } from './acquisition/text-book-resolver.service';
 import type { LibraryService } from './library.service';
-import type { PhotoAiService } from './photo-ai.service';
 import type { ReadingService } from './reading.service';
 
 const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
@@ -154,7 +154,7 @@ export class CollectionImportService {
   private readonly catalogRepo?: CatalogRepository;
   private readonly libraryRepo?: LibraryRepository;
   private readonly ingestionService: IngestionService;
-  private readonly photoAiService: PhotoAiService;
+  private readonly textBookResolver: TextBookResolverService;
   private readonly libraryService: LibraryService;
   private readonly readingService: ReadingService;
   private readonly onJobEnqueued?: () => void;
@@ -174,7 +174,7 @@ export class CollectionImportService {
     catalogRepo?: CatalogRepository;
     libraryRepo?: LibraryRepository;
     ingestionService: IngestionService;
-    photoAiService: PhotoAiService;
+    textBookResolver: TextBookResolverService;
     libraryService: LibraryService;
     readingService: ReadingService;
     onJobEnqueued?: () => void;
@@ -193,7 +193,7 @@ export class CollectionImportService {
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
     this.ingestionService = deps.ingestionService;
-    this.photoAiService = deps.photoAiService;
+    this.textBookResolver = deps.textBookResolver;
     this.libraryService = deps.libraryService;
     this.readingService = deps.readingService;
     this.onJobEnqueued = deps.onJobEnqueued;
@@ -493,34 +493,17 @@ export class CollectionImportService {
         let isbn13 = row.isbn ? isbnUtil.normalizeToIsbn13(row.isbn) : null;
         let resolvedViaSearch = false;
 
-        // Si le fichier précise un média (BD/Manga/Comics/Roman), le transmettre en indice de recherche sans ISBN
-        const mediaHintSuffix =
-          row.mainCategory &&
-          (row.mainCategory === 'BD' ||
-            row.mainCategory === 'Manga' ||
-            row.mainCategory === 'Comics' ||
-            row.mainCategory === 'Roman')
-            ? ` (${row.mainCategory})`
-            : '';
-        const searchTitleHint = row.title
-          ? mediaHintSuffix && !/\((?:bd|manga|comics|roman)\)/i.test(row.title)
-            ? `${row.title}${mediaHintSuffix}`
-            : row.title
-          : undefined;
-        const searchSeriesHint = row.series
-          ? !searchTitleHint && mediaHintSuffix && !/\((?:bd|manga|comics|roman)\)/i.test(row.series)
-            ? `${row.series}${mediaHintSuffix}`
-            : row.series
-          : undefined;
-
         if (!isbn13 && (row.title || row.series)) {
-          const candidates = await this.photoAiService.searchBookCandidates({
-            title: searchTitleHint,
-            series: searchSeriesHint,
+          const candidates = await this.textBookResolver.searchCandidates({
+            title: row.title ?? undefined,
+            series: row.series ?? undefined,
             volumeNumber: row.volumeNumber ?? undefined,
             author: row.author ?? undefined,
             publisher: row.publisher ?? undefined,
-            isIntegral: row.isIntegral ?? undefined
+            isIntegral: row.isIntegral ?? undefined,
+            mediaHint: row.mainCategory ?? undefined,
+            mode: 'fast',
+            skipCoverHydration: true
           });
           isbn13 = candidates[0]?.isbn13 ?? null;
           if (isbn13) resolvedViaSearch = true;
@@ -548,13 +531,16 @@ export class CollectionImportService {
 
         // Si l'ISBN du fichier n'a rien donné mais qu'un titre/série est présent, tenter de trouver un autre ISBN-13 valide.
         if ((!item?.found || !item.book) && !resolvedViaSearch && (row.title || row.series)) {
-          const candidates = await this.photoAiService.searchBookCandidates({
-            title: searchTitleHint,
-            series: searchSeriesHint,
+          const candidates = await this.textBookResolver.searchCandidates({
+            title: row.title ?? undefined,
+            series: row.series ?? undefined,
             volumeNumber: row.volumeNumber ?? undefined,
             author: row.author ?? undefined,
             publisher: row.publisher ?? undefined,
-            isIntegral: row.isIntegral ?? undefined
+            isIntegral: row.isIntegral ?? undefined,
+            mediaHint: row.mainCategory ?? undefined,
+            mode: 'fast',
+            skipCoverHydration: true
           });
           const altIsbn = candidates.find((c) => c.isbn13 && c.isbn13 !== isbn13)?.isbn13 ?? null;
           if (altIsbn) {
