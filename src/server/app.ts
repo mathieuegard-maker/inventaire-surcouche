@@ -386,6 +386,7 @@ export function createApp(options: CreateAppOptions) {
     catalogRepo,
     libraryRepo,
     jobRepo,
+    logRepo,
     ingestionService,
     libraryService,
     photoAiService,

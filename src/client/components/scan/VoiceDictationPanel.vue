@@ -10,6 +10,8 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
+  Info,
   Mic,
   Pause,
   Play,
@@ -45,6 +47,7 @@ const jobsStore = useJobsStore();
 const uiStore = useUiStore();
 
 const phase = ref<RecorderPhase>('idle');
+const helpOpen = ref(false);
 const textInputOpen = ref(false);
 const transcriptText = ref('');
 const sessionToken = ref<string | null>(null);
@@ -716,22 +719,49 @@ onBeforeUnmount(() => {
   <div class="ds-stack">
     <!-- ==================== ÉTAPE 1 & 2 : CAPTURE VOCALE + RELECTURE TEXTE ==================== -->
     <div v-if="!latestVoiceJob || latestVoiceJob.status === 'error'" class="ds-card ds-stack">
-      <!-- Quota & astuce 1 seule grande dictée -->
-      <div class="ds-row voice-quota-row">
-        <span class="ds-badge ds-badge--accent">
-          {{
-            t('scan.quotaBanner', {
-              remaining: authStore.profile?.aiQuota.remaining ?? 0,
-              limit: authStore.profile?.aiQuota.limit ?? 30
-            })
-          }}
-        </span>
-        <HelpTooltip :title="t('scan.quotaHelpTitle')" :text="t('scan.quotaHelpText')" />
+      <!-- Barre haute sobre : quota à gauche, onglet « Explications » dépliable à droite -->
+      <div class="ds-row ds-row--between voice-quota-row">
+        <div class="ds-row voice-quota-left">
+          <span class="ds-badge ds-badge--accent">
+            {{
+              t('scan.quotaBanner', {
+                remaining: authStore.profile?.aiQuota.remaining ?? 0,
+                limit: authStore.profile?.aiQuota.limit ?? 30
+              })
+            }}
+          </span>
+          <HelpTooltip :title="t('scan.quotaHelpTitle')" :text="t('scan.quotaHelpText')" />
+        </div>
+
+        <button
+          type="button"
+          class="ds-btn ds-btn--ghost ds-btn--sm voice-help-toggle"
+          :aria-expanded="helpOpen"
+          aria-controls="voice-help-drawer"
+          @click="helpOpen = !helpOpen"
+        >
+          <Info :size="15" aria-hidden="true" />
+          <span>{{ t('scan.voice.helpToggleBtn') }}</span>
+          <ChevronDown
+            :size="15"
+            aria-hidden="true"
+            class="voice-help-chevron"
+            :class="{ 'voice-help-chevron--open': helpOpen }"
+          />
+        </button>
       </div>
 
-      <div class="voice-tip-box">
-        <strong>{{ t('scan.voice.tipTitle') }}</strong>
-        <p>{{ t('scan.voice.tipBody') }}</p>
+      <!-- Panneau d'explications regroupées, replié par défaut -->
+      <div v-if="helpOpen" id="voice-help-drawer" class="voice-help-drawer ds-stack">
+        <div class="voice-help-item">
+          <strong>{{ t('scan.voice.tipTitle') }}</strong>
+          <p>{{ t('scan.voice.tipBody') }}</p>
+        </div>
+        <div class="voice-help-item">
+          <strong>{{ t('scan.voice.exampleLabel') }}</strong>
+          <p>{{ t('scan.voice.exampleText') }}</p>
+        </div>
+        <p class="voice-privacy-note">{{ t('scan.voice.privacyNote') }}</p>
       </div>
 
       <!-- Erreur job précédent (si relance souhaitée) -->
@@ -802,7 +832,7 @@ onBeforeUnmount(() => {
         <p class="ds-text-muted">{{ t('scan.voice.transcribingHint') }}</p>
       </div>
 
-      <!-- Bouton principal de lancement micro (état idle) -->
+      <!-- Bouton principal de lancement micro (sobre et épuré) -->
       <div v-else class="voice-hero-actions">
         <button
           type="button"
@@ -811,19 +841,12 @@ onBeforeUnmount(() => {
           @click="startRecording"
         >
           <span class="voice-mic-circle" aria-hidden="true">
-            <Mic :size="26" :stroke-width="2" />
+            <Mic :size="28" :stroke-width="1.9" />
           </span>
           <span class="voice-start-label">
             {{ transcriptText.trim() ? t('scan.voice.appendVoiceBtn') : t('scan.voice.startBtn') }}
           </span>
         </button>
-
-        <p v-if="!textInputOpen && !transcriptText.trim()" class="voice-example-hint">
-          <strong>{{ t('scan.voice.exampleLabel') }}</strong>
-          {{ t('scan.voice.exampleText') }}
-        </p>
-
-        <p class="voice-privacy-note">{{ t('scan.voice.privacyNote') }}</p>
 
         <button
           v-if="!textInputOpen && !transcriptText.trim()"
@@ -988,6 +1011,12 @@ onBeforeUnmount(() => {
                 <span class="ds-badge">{{ seriesModeBadge(item.rawIntent.selectionMode) }}</span>
                 <span v-if="item.rawIntent.mediaHint" class="ds-badge ds-badge--accent">
                   {{ item.rawIntent.mediaHint }}
+                </span>
+                <span
+                  v-if="item.rawIntent.publisher || item.rawIntent.collection"
+                  class="ds-badge"
+                >
+                  {{ item.rawIntent.publisher || item.rawIntent.collection }}
                 </span>
                 <span v-if="item.ignored" class="ds-badge">{{ t('scan.voice.ignoredBadge') }}</span>
               </div>
@@ -1214,18 +1243,41 @@ onBeforeUnmount(() => {
   gap: var(--space-2);
 }
 
-.voice-tip-box {
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-  color: var(--text-primary);
-  font-size: 0.88rem;
+.voice-quota-left {
+  align-items: center;
+  gap: var(--space-2);
 }
 
-.voice-tip-box p {
-  margin: var(--space-1) 0 0;
+.voice-help-toggle {
   color: var(--text-secondary);
+}
+
+.voice-help-chevron {
+  transition: transform 0.16s ease;
+}
+
+.voice-help-chevron--open {
+  transform: rotate(180deg);
+}
+
+.voice-help-drawer {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.85rem;
+}
+
+.voice-help-item strong {
+  display: block;
+  color: var(--text-primary);
+  margin-bottom: 2px;
+}
+
+.voice-help-item p {
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.45;
 }
 
 .voice-hero-actions {
@@ -1234,7 +1286,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: var(--space-3);
   text-align: center;
-  padding: var(--space-2) 0;
+  padding: var(--space-4) var(--space-2) var(--space-2);
 }
 
 .voice-start-tile {
@@ -1242,60 +1294,58 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--space-2);
+  gap: var(--space-3);
   width: 100%;
-  max-width: 340px;
-  min-block-size: 112px;
-  padding: var(--space-4);
+  max-width: 300px;
+  min-block-size: 132px;
+  padding: var(--space-5) var(--space-4);
   border-radius: var(--radius-lg);
-  border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 700;
-  font-size: 0.96rem;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 0.94rem;
   cursor: pointer;
-  transition: transform 0.14s ease, background-color 0.15s ease, border-color 0.15s ease;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .voice-start-tile:hover:not(:disabled) {
-  background: var(--accent);
-  color: var(--accent-contrast);
-  border-color: var(--accent);
-}
-
-.voice-start-tile:hover:not(:disabled) .voice-mic-circle {
-  background: var(--bg-surface);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
   color: var(--accent);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
 }
 
 .voice-mic-circle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 52px;
-  height: 52px;
+  width: 60px;
+  height: 60px;
   border-radius: var(--radius-pill);
   background: var(--accent);
   color: var(--accent-contrast);
-  transition: background-color 0.15s ease, color 0.15s ease;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.15s ease, background-color 0.15s ease;
 }
 
-.voice-example-hint {
-  margin: 0;
-  max-width: 56ch;
-  font-size: 0.86rem;
-  color: var(--text-secondary);
+.voice-start-tile:hover:not(:disabled) .voice-mic-circle {
+  background: var(--accent-hover);
+  transform: scale(1.05);
 }
 
 .voice-privacy-note {
   margin: 0;
-  max-width: 58ch;
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--border-subtle);
   font-size: 0.78rem;
   color: var(--text-muted);
 }
 
 .voice-type-toggle {
-  margin-top: var(--space-1);
+  color: var(--text-secondary);
 }
 
 .voice-recorder-box {

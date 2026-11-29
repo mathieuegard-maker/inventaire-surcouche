@@ -33,6 +33,23 @@ export interface GeminiExtractedBookHint {
   confidence: 'high' | 'medium' | 'low';
 }
 
+export interface GeminiAttemptTrace {
+  modelId: string;
+  enhanced: boolean;
+  status: number;
+  durationMs: number;
+  error?: string;
+}
+
+export interface GeminiCallDiagnostics {
+  operation: 'transcribe' | 'extract_intents';
+  modelUsed: string | null;
+  durationMs: number;
+  firstChunkMs?: number | null;
+  rawOutput: string;
+  attempts: GeminiAttemptTrace[];
+}
+
 export interface GeminiConnector {
   isConfigured(): boolean;
   extractBooksFromImage(input: {
@@ -44,9 +61,11 @@ export interface GeminiConnector {
     audioDataUrl: string;
     mimeType: string;
     onChunk?: (chunkText: string) => void;
+    onDiagnostics?: (diag: GeminiCallDiagnostics) => void;
   }): Promise<string>;
   extractVoiceIntentsFromText?(input: {
     transcript: string;
+    onDiagnostics?: (diag: GeminiCallDiagnostics) => void;
   }): Promise<VoiceExtractedEntry[]>;
 }
 
@@ -357,6 +376,7 @@ const VOICE_INTENTS_RESPONSE_SCHEMA = {
       volumeNumber: { type: 'STRING' },
       author: { type: 'STRING' },
       publisher: { type: 'STRING' },
+      collection: { type: 'STRING' },
       mediaHint: {
         type: 'STRING',
         enum: ['BD', 'Manga', 'Comics', 'Roman', 'Jeunesse', 'Essai', 'Autre']
@@ -379,6 +399,23 @@ const VOICE_INTENTS_RESPONSE_SCHEMA = {
       notes: { type: 'STRING' },
       confidence: { type: 'STRING', enum: ['high', 'medium', 'low'] }
     },
+    propertyOrdering: [
+      'kind',
+      'series',
+      'title',
+      'volumeNumber',
+      'author',
+      'publisher',
+      'collection',
+      'mediaHint',
+      'selectionMode',
+      'includedVolumes',
+      'excludedVolumes',
+      'excludedTitleHints',
+      'isIntegral',
+      'notes',
+      'confidence'
+    ],
     required: ['kind', 'confidence']
   }
 } as const;
@@ -413,29 +450,37 @@ export function buildVoiceTranscribePrompt(): string {
 export function buildVoiceIntentsPrompt(transcript: string): string {
   return [
     'Tu es un analyseur bibliographique expert. L’utilisateur décrit sa collection de livres, BD, mangas, comics ou romans en langage naturel.',
-    'Transforme son texte en un tableau JSON STRICT d’intentions normalisées. N’invente JAMAIS d’ISBN ni de titres qui ne sont pas dans le texte.',
+    'Transforme CHAQUE œuvre ou série mentionnée dans son texte en un élément distinct d’un tableau JSON STRICT.',
+    'RÈGLE ABSOLUE D’EXHAUSTIVITÉ : parcours TOUTES les lignes/phrases du texte ; n’omets AUCUNE œuvre mentionnée et ne duplique JAMAIS deux fois la même série.',
+    'RÈGLE ANTI-HALLUCINATION : n’invente JAMAIS d’ISBN ni de titres absents du texte.',
     '',
     'DEUX TYPES D’ENTRÉES UNIQUEMENT :',
     '1. `kind: "series_range"` — Pour toute série/collection avec plusieurs tomes, une collection complète, une plage ou des exceptions :',
-    '   - `series`: nom propre de la série (ex. "Astérix", "Le Petit Spirou", "Dune", "Shiloh")',
+    '   - `series`: nom propre de la série (ex. "Astérix", "Le Petit Spirou", "Dune", "Silo")',
     '   - `author`: auteur si mentionné',
-    '   - `mediaHint`: "BD" | "Manga" | "Comics" | "Roman" | "Jeunesse" | "Essai" | "Autre" (OBLIGATOIRE quand le texte précise le média, ex. "les romans Dune" -> "Roman", "les BD Astérix" -> "BD")',
+    '   - `publisher`: éditeur si mentionné (ex. "Pocket", "Gallimard", "Dargaud", "Glénat", "Urban Comics")',
+    '   - `collection`: collection ou format si mentionné (ex. "Pocket", "Folio SF", "Urban Nomad", "Poche")',
+    '   - `mediaHint`: "BD" | "Manga" | "Comics" | "Roman" | "Jeunesse" | "Essai" | "Autre" (OBLIGATOIRE dès que le texte précise "roman", "BD", "manga", "comics", etc.)',
     '   - `selectionMode`:',
-    '     * "all" : l’utilisateur possède toute la série sans exception mentionnée',
-    '     * "all_except" : l’utilisateur possède toute la série SAUF certains tomes ("mais il me manque le 21", "sauf le tome 7") -> liste les numéros exclus dans `excludedVolumes` (et leurs titres éventuels dans `excludedTitleHints`)',
-    '     * "include_list" : l’utilisateur possède une plage ou liste précise ("du 1 au 6", "tomes 1, 2 et 3") -> développe TOUS les numéros dans `includedVolumes` (ex. ["1","2","3","4","5","6"])',
-    '   - `isIntegral`: true uniquement si l’utilisateur précise qu’il possède des intégrales',
+    '     * "all" : toute la série sans exception mentionnée',
+    '     * "all_except" : toute la série SAUF certains tomes ("il me manque le 21", "sauf le tome 7") -> mets les numéros exclus dans `excludedVolumes` (et leurs titres éventuels dans `excludedTitleHints`)',
+    '     * "include_list" : une plage ou liste précise ("du 1 au 6", "tomes 1, 2 et 3") -> développe TOUS les numéros dans `includedVolumes` (ex. ["1","2","3","4","5","6"])',
     '   - `confidence`: "high" | "medium" | "low"',
     '',
-    '2. `kind: "single_book"` — Pour un livre isolé (one-shot), une intégrale unique ou un seul tome précis :',
-    '   - `title`: titre du livre (ou de la série si générique)',
-    '   - `series`, `volumeNumber`, `author`, `publisher`, `mediaHint`, `isIntegral`, `includedVolumes` si mentionnés',
+    '2. `kind: "single_book"` — Pour un livre isolé (one-shot), une intégrale unique ("l’intégrale du roman Silo") ou un seul tome précis :',
+    '   - `title`: titre du livre ou de l’intégrale (ex. "Silo", "Le Petit Prince")',
+    '   - `series`: nom de la série si c’est une intégrale ou un tome d’une série (ex. "Silo")',
+    '   - `volumeNumber`, `author`, `publisher`, `collection`, `mediaHint`, `isIntegral` (`true` si le texte dit "intégrale" ou "coffret"), `includedVolumes` si précisés',
     '   - `confidence`: "high" | "medium" | "low"',
     '',
-    'RÈGLES IMPORTANTES :',
-    '- Si l’utilisateur se corrige en cours de phrase ("euh non pardon, jusqu’au 5", "finalement le 4 je ne l’ai pas"), applique UNIQUEMENT l’état final corrigé.',
-    '- Si la même série est évoquée à deux endroits, fusionne-la proprement en une seule entrée cohérente.',
-    '- Pour "j’ai le roman Shiloh, les tomes 1, 2 et 3", utilise `kind: "series_range"`, `series: "Shiloh"`, `mediaHint: "Roman"`, `selectionMode: "include_list"`, `includedVolumes: ["1","2","3"]`.',
+    'EXEMPLES DE RÉFÉRENCE :',
+    '- "J’ai la collection complète des Dune en roman, en collection Pocket, poche." + "J’ai l’intégrale du roman Silo." =>',
+    '  [{"kind":"series_range","series":"Dune","publisher":"Pocket","collection":"Pocket","mediaHint":"Roman","selectionMode":"all","confidence":"high"},{"kind":"single_book","title":"Silo","series":"Silo","mediaHint":"Roman","isIntegral":true,"confidence":"high"}]',
+    '- "J’ai tous les Astérix sauf le 21 Le Cadeau de César, et les Petit Spirou du 1 au 6." =>',
+    '  [{"kind":"series_range","series":"Astérix","mediaHint":"BD","selectionMode":"all_except","excludedVolumes":["21"],"excludedTitleHints":[{"volume":"21","title":"Le Cadeau de César"}],"confidence":"high"},{"kind":"series_range","series":"Le Petit Spirou","mediaHint":"BD","selectionMode":"include_list","includedVolumes":["1","2","3","4","5","6"],"confidence":"high"}]',
+    '',
+    'RÈGLES FINALES :',
+    '- Si l’utilisateur se corrige ("euh non pardon jusqu’au 5"), applique UNIQUEMENT l’état final corrigé.',
     '- Ne renvoie QUE le tableau JSON brut (sans bloc markdown).',
     '',
     'TEXTE DE L’UTILISATEUR :',
@@ -523,7 +568,9 @@ export function normalizeVoiceEntries(raw: unknown): VoiceExtractedEntry[] {
     const confidence: 'high' | 'medium' | 'low' =
       confRaw === 'high' || confRaw === 'low' ? confRaw : 'medium';
     const mediaHint = parseVoiceMediaHint(obj.mediaHint);
-    const author = typeof obj.author === 'string' ? obj.author.trim() || undefined : undefined;
+    const author = typeof obj.author === 'string' ? obj.author.trim().slice(0, 140) || undefined : undefined;
+    const publisher = typeof obj.publisher === 'string' ? obj.publisher.trim().slice(0, 140) || undefined : undefined;
+    const collection = typeof obj.collection === 'string' ? obj.collection.trim().slice(0, 140) || undefined : undefined;
     const notes = typeof obj.notes === 'string' ? obj.notes.trim().slice(0, 300) || undefined : undefined;
     const isIntegral = Boolean(obj.isIntegral);
 
@@ -568,10 +615,12 @@ export function normalizeVoiceEntries(raw: unknown): VoiceExtractedEntry[] {
         }
       }
 
-      out.push({
+      const candidate: VoiceExtractedEntry = {
         kind: 'series_range',
         series,
         ...(author ? { author } : {}),
+        ...(publisher ? { publisher } : {}),
+        ...(collection ? { collection } : {}),
         ...(mediaHint ? { mediaHint } : {}),
         selectionMode,
         ...(includedVolumes.length > 0 ? { includedVolumes } : {}),
@@ -580,7 +629,26 @@ export function normalizeVoiceEntries(raw: unknown): VoiceExtractedEntry[] {
         ...(isIntegral ? { isIntegral: true } : {}),
         ...(notes ? { notes } : {}),
         confidence
-      });
+      };
+
+      // Déduplication anti-bégaiement LLM : fusionne deux series_range identiques (même série + média + éditeur)
+      const dedupKey = `${series.toLowerCase()}|${mediaHint ?? ''}|${(publisher ?? collection ?? '').toLowerCase()}`;
+      const existing = out.find(
+        (e) =>
+          e.kind === 'series_range' &&
+          `${e.series.toLowerCase()}|${e.mediaHint ?? ''}|${(e.publisher ?? e.collection ?? '').toLowerCase()}` === dedupKey
+      );
+      if (existing && existing.kind === 'series_range') {
+        if (includedVolumes.length > 0) {
+          existing.includedVolumes = Array.from(new Set([...(existing.includedVolumes ?? []), ...includedVolumes]));
+        }
+        if (excludedVolumes.length > 0) {
+          existing.excludedVolumes = Array.from(new Set([...(existing.excludedVolumes ?? []), ...excludedVolumes]));
+        }
+        continue;
+      }
+
+      out.push(candidate);
     } else {
       const title = (
         typeof obj.title === 'string' && obj.title.trim()
@@ -592,7 +660,6 @@ export function normalizeVoiceEntries(raw: unknown): VoiceExtractedEntry[] {
       if (!title) continue;
 
       const series = typeof obj.series === 'string' ? obj.series.trim().slice(0, 180) || undefined : undefined;
-      const publisher = typeof obj.publisher === 'string' ? obj.publisher.trim().slice(0, 140) || undefined : undefined;
       const volumeNumber =
         typeof obj.volumeNumber === 'string' || typeof obj.volumeNumber === 'number'
           ? String(obj.volumeNumber).trim().slice(0, 24) || undefined
@@ -606,6 +673,7 @@ export function normalizeVoiceEntries(raw: unknown): VoiceExtractedEntry[] {
         ...(volumeNumber ? { volumeNumber } : {}),
         ...(author ? { author } : {}),
         ...(publisher ? { publisher } : {}),
+        ...(collection ? { collection } : {}),
         ...(mediaHint ? { mediaHint } : {}),
         ...(isIntegral ? { isIntegral: true } : {}),
         ...(includedVolumes.length > 0 ? { includedVolumes } : {}),
@@ -771,12 +839,20 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
         throw new Error('Format audio data URL invalide.');
       }
 
-      const buildTranscribeBody = (modelId: string, withMinimalThinking: boolean): string => {
+      const startedAt = Date.now();
+      let firstChunkMs: number | null = null;
+      const attempts: GeminiAttemptTrace[] = [];
+
+      const buildTranscribeBody = (modelId: string, withNoThinking: boolean): string => {
         const generationConfig: Record<string, unknown> = {
           temperature: 0.1
         };
-        if (withMinimalThinking && isGemini3Model(modelId)) {
-          generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
+        if (withNoThinking) {
+          // Coupe explicitement le thinking : Gemini 3 (`thinkingLevel: 'minimal'`) ET Gemini 2.5 Flash (`thinkingBudget: 0`),
+          // sinon `gemini-flash-latest` (2.5 Flash) active le dynamic thinking par défaut et ralentit de 5–10 s !
+          generationConfig.thinkingConfig = isGemini3Model(modelId)
+            ? { thinkingLevel: 'minimal' }
+            : { thinkingBudget: 0 };
         }
         return JSON.stringify({
           contents: [
@@ -792,6 +868,15 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
       };
 
       const useStream = typeof input.onChunk === 'function';
+      const trackedOnChunk = useStream
+        ? (chunkText: string) => {
+            if (firstChunkMs === null && chunkText.length > 0) {
+              firstChunkMs = Date.now() - startedAt;
+            }
+            input.onChunk?.(chunkText);
+          }
+        : undefined;
+
       let lastStatus = 0;
       let lastErrorText = '';
 
@@ -800,6 +885,8 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:${endpoint}key=${encodeURIComponent(cleanKey)}`;
 
         try {
+          let attemptStart = Date.now();
+          let enhancedUsed = true;
           let res = await fetchImpl(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -808,6 +895,16 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
           });
 
           if (res.status === 400) {
+            const err400 = (await res.text().catch(() => '')).slice(0, 180);
+            attempts.push({
+              modelId,
+              enhanced: true,
+              status: 400,
+              durationMs: Date.now() - attemptStart,
+              error: err400
+            });
+            attemptStart = Date.now();
+            enhancedUsed = false;
             res = await fetchImpl(url, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -818,34 +915,80 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
 
           if (res.ok) {
             const contentType = (res.headers.get('content-type') || '').toLowerCase();
+            let transcript = '';
             if (useStream && contentType.includes('text/event-stream')) {
-              return await readGeminiSseTextStream(res, input.onChunk);
+              transcript = await readGeminiSseTextStream(res, trackedOnChunk);
+            } else {
+              const data = (await res.json()) as {
+                candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+              };
+              const text = extractResponseJsonText(data);
+              transcript = text === '[]' ? '' : text.trim();
+              if (transcript && trackedOnChunk) {
+                trackedOnChunk(transcript);
+              }
             }
-            const data = (await res.json()) as {
-              candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
-            };
-            const text = extractResponseJsonText(data);
-            const cleaned = text === '[]' ? '' : text.trim();
-            if (cleaned && input.onChunk) {
-              input.onChunk(cleaned);
-            }
-            return cleaned;
+            attempts.push({
+              modelId,
+              enhanced: enhancedUsed,
+              status: res.status,
+              durationMs: Date.now() - attemptStart
+            });
+            input.onDiagnostics?.({
+              operation: 'transcribe',
+              modelUsed: modelId,
+              durationMs: Date.now() - startedAt,
+              firstChunkMs,
+              rawOutput: transcript,
+              attempts
+            });
+            return transcript;
           }
 
           lastStatus = res.status;
           lastErrorText = (await res.text().catch(() => '')).slice(0, 200);
+          attempts.push({
+            modelId,
+            enhanced: enhancedUsed,
+            status: res.status,
+            durationMs: Date.now() - attemptStart,
+            error: lastErrorText
+          });
           if (res.status === 404 || res.status === 429 || res.status === 503 || res.status >= 500) {
             continue;
           }
+          input.onDiagnostics?.({
+            operation: 'transcribe',
+            modelUsed: null,
+            durationMs: Date.now() - startedAt,
+            firstChunkMs,
+            rawOutput: '',
+            attempts
+          });
           throw new Error(formatFriendlyGeminiError(res.status, lastErrorText, 'de transcription vocale'));
         } catch (err) {
           if (err instanceof Error && err.message.startsWith('Accès au service IA')) {
             throw err;
           }
           lastErrorText = err instanceof Error ? err.message : 'Erreur réseau';
+          attempts.push({
+            modelId,
+            enhanced: true,
+            status: 0,
+            durationMs: 0,
+            error: lastErrorText.slice(0, 200)
+          });
         }
       }
 
+      input.onDiagnostics?.({
+        operation: 'transcribe',
+        modelUsed: null,
+        durationMs: Date.now() - startedAt,
+        firstChunkMs,
+        rawOutput: '',
+        attempts
+      });
       throw new Error(formatFriendlyGeminiError(lastStatus, lastErrorText, 'de transcription vocale'));
     },
 
@@ -857,6 +1000,9 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
       const transcript = (input.transcript || '').trim();
       if (!transcript) return [];
 
+      const startedAt = Date.now();
+      const attempts: GeminiAttemptTrace[] = [];
+
       const buildIntentsBody = (modelId: string, enhanced: boolean): string => {
         const generationConfig: Record<string, unknown> = {
           responseMimeType: 'application/json',
@@ -864,9 +1010,9 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
         };
         if (enhanced) {
           generationConfig.responseSchema = VOICE_INTENTS_RESPONSE_SCHEMA;
-          if (isGemini3Model(modelId)) {
-            generationConfig.thinkingConfig = { thinkingLevel: 'low' };
-          }
+          generationConfig.thinkingConfig = isGemini3Model(modelId)
+            ? { thinkingLevel: 'low' }
+            : { thinkingBudget: 0 };
         }
         return JSON.stringify({
           contents: [
@@ -889,6 +1035,8 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
         for (const modelId of PREFERRED_GEMINI_MODELS) {
           const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
           try {
+            let attemptStart = Date.now();
+            let enhancedUsed = true;
             let res = await fetchImpl(url, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -897,6 +1045,16 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
             });
 
             if (res.status === 400) {
+              const err400 = (await res.text().catch(() => '')).slice(0, 180);
+              attempts.push({
+                modelId,
+                enhanced: true,
+                status: 400,
+                durationMs: Date.now() - attemptStart,
+                error: err400
+              });
+              attemptStart = Date.now();
+              enhancedUsed = false;
               res = await fetchImpl(url, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -911,24 +1069,66 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
               };
               const rawText = extractResponseJsonText(data);
               const parsed = parseGeminiJsonArray(rawText);
-              return normalizeVoiceEntries(parsed);
+              const normalized = normalizeVoiceEntries(parsed);
+              attempts.push({
+                modelId,
+                enhanced: enhancedUsed,
+                status: res.status,
+                durationMs: Date.now() - attemptStart
+              });
+              input.onDiagnostics?.({
+                operation: 'extract_intents',
+                modelUsed: modelId,
+                durationMs: Date.now() - startedAt,
+                rawOutput: rawText,
+                attempts
+              });
+              return normalized;
             }
 
             lastStatus = res.status;
             lastErrorText = (await res.text().catch(() => '')).slice(0, 200);
+            attempts.push({
+              modelId,
+              enhanced: enhancedUsed,
+              status: res.status,
+              durationMs: Date.now() - attemptStart,
+              error: lastErrorText
+            });
             if (res.status === 404 || res.status === 429 || res.status === 503 || res.status >= 500) {
               continue;
             }
+            input.onDiagnostics?.({
+              operation: 'extract_intents',
+              modelUsed: null,
+              durationMs: Date.now() - startedAt,
+              rawOutput: '',
+              attempts
+            });
             throw new Error(formatFriendlyGeminiError(res.status, lastErrorText, "d'analyse vocale"));
           } catch (err) {
             if (err instanceof Error && err.message.startsWith('Accès au service IA')) {
               throw err;
             }
             lastErrorText = err instanceof Error ? err.message : 'Erreur réseau';
+            attempts.push({
+              modelId,
+              enhanced: true,
+              status: 0,
+              durationMs: 0,
+              error: lastErrorText.slice(0, 200)
+            });
           }
         }
       }
 
+      input.onDiagnostics?.({
+        operation: 'extract_intents',
+        modelUsed: null,
+        durationMs: Date.now() - startedAt,
+        rawOutput: '',
+        attempts
+      });
       throw new Error(formatFriendlyGeminiError(lastStatus, lastErrorText, "d'analyse vocale"));
     }
   };

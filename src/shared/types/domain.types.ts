@@ -619,6 +619,8 @@ export interface VoiceSeriesRangeIntent {
   kind: 'series_range';
   series: string;
   author?: string;
+  publisher?: string;
+  collection?: string;
   mediaHint?: VoiceIntentMediaHint;
   selectionMode: VoiceSeriesSelectionMode;
   includedVolumes?: string[];
@@ -636,6 +638,7 @@ export interface VoiceSingleBookIntent {
   volumeNumber?: string;
   author?: string;
   publisher?: string;
+  collection?: string;
   mediaHint?: VoiceIntentMediaHint;
   isIntegral?: boolean;
   includedVolumes?: string[];

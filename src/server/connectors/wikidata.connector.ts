@@ -59,6 +59,9 @@ interface WdSearchResponse {
   }>;
 }
 
+const NON_BOOK_GRAPH_TITLE_RE =
+  /\b(?:audiobook|audio\s*book|livre\s+audio|soundtrack|bande\s+originale|video\s+game|jeu\s+vid[ée]o|tv\s+series|television\s+series|film\s+series|podcast|box\s*set)\b/i;
+
 function stripWikipediaDisambiguator(rawTitle: string): string {
   const trimmed = rawTitle.trim();
   const stripped = trimmed.replace(/\s+\([^)]+\)$/, '').trim();
@@ -360,6 +363,10 @@ export function createWikidataConnector(http: HttpClient): WikidataConnector {
           ?stmt ps:P179 wd:${qid} .
           FILTER NOT EXISTS { ?work wdt:P31 wd:Q14406742 . }
           FILTER NOT EXISTS { ?work wdt:P31 wd:Q277759 . }
+          FILTER NOT EXISTS { ?work wdt:P31 wd:Q106833 . }
+          FILTER NOT EXISTS { ?work wdt:P31 wd:Q11424 . }
+          FILTER NOT EXISTS { ?work wdt:P31 wd:Q5398426 . }
+          FILTER NOT EXISTS { ?work wdt:P31 wd:Q7889 . }
           OPTIONAL { ?stmt pq:P1545 ?ordinal . }
           OPTIONAL { ?work rdfs:label ?frLbl . FILTER(LANG(?frLbl) = "fr") }
           OPTIONAL { ?work rdfs:label ?altLbl . FILTER(LANG(?altLbl) IN ("en", "it", "de", "es")) }
@@ -388,7 +395,7 @@ export function createWikidataConnector(http: HttpClient): WikidataConnector {
         timeoutMs: 10000,
         minIntervalMs: 400,
         headers: { Accept: 'application/sparql-results+json' },
-        cacheKey: `wd:sparql:series:v4:${qid}`,
+        cacheKey: `wd:sparql:series:v5:${qid}`,
         cacheTtlSec: 60 * 60 * 24 * 3
       });
 
@@ -418,7 +425,9 @@ export function createWikidataConnector(http: HttpClient): WikidataConnector {
             : rawLabel;
 
         const title = cleanTitle(preferredLabel);
-        if (!title || /^Q\d+$/i.test(title) || !isLatinScriptLabel(title)) continue;
+        if (!title || /^Q\d+$/i.test(title) || !isLatinScriptLabel(title) || NON_BOOK_GRAPH_TITLE_RE.test(title)) {
+          continue;
+        }
 
         const volStr = normalizeSeriesNumber(row.ordinal?.value);
         const volNum = /^\d+$/.test(volStr) ? parseInt(volStr, 10) : null;

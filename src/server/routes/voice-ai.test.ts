@@ -127,12 +127,16 @@ describe('Dictée vocale IA — Helpers purs & Connecteur Gemini Audio', () => {
     expect(selected).toEqual(['1', '2', '22']);
   });
 
-  it('streame la transcription audio SSE et bascule sur le modèle suivant en cas de HTTP 429', async () => {
+  it('streame la transcription audio SSE, coupe thinkingBudget sur Gemini 2.5 Flash et bascule en cas de HTTP 429', async () => {
     const calledModels: string[] = [];
-    const mockFetch = async (input: string | URL | Request): Promise<Response> => {
+    const sentBodies: Array<Record<string, unknown>> = [];
+    const mockFetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const url = String(input);
       const modelMatch = url.match(/models\/([^:]+):/);
       if (modelMatch) calledModels.push(decodeURIComponent(modelMatch[1]));
+      if (typeof init?.body === 'string') {
+        sentBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      }
 
       // 1er modèle en 429 -> doit basculer sur le 2e
       if (calledModels.length === 1) {
@@ -164,18 +168,76 @@ describe('Dictée vocale IA — Helpers purs & Connecteur Gemini Audio', () => {
 
     const gemini = createGeminiConnector('fake-key', mockFetch as typeof fetch);
     const chunks: string[] = [];
+    let capturedModel: string | null = null;
     const transcript = await gemini.transcribeVoiceAudio!({
       audioDataUrl: makeFakeAudioDataUrl(),
       mimeType: 'audio/webm;codecs=opus',
-      onChunk: (txt) => chunks.push(txt)
+      onChunk: (txt) => chunks.push(txt),
+      onDiagnostics: (d) => {
+        capturedModel = d.modelUsed;
+      }
     });
 
     expect(calledModels).toEqual([
       PREFERRED_VOICE_TRANSCRIBE_MODELS[0],
       PREFERRED_VOICE_TRANSCRIBE_MODELS[1]
     ]);
+    // Vérifie que `gemini-flash-latest` (2.5 Flash) coupe bien le dynamic thinking via `thinkingBudget: 0`
+    const firstGenCfg = sentBodies[0]?.generationConfig as { thinkingConfig?: { thinkingBudget?: number } } | undefined;
+    expect(firstGenCfg?.thinkingConfig?.thinkingBudget).toBe(0);
+    expect(capturedModel).toBe(PREFERRED_VOICE_TRANSCRIBE_MODELS[1]);
     expect(chunks).toEqual(['J’ai tous les Astérix ', 'sauf le tome 21.']);
     expect(transcript).toBe('J’ai tous les Astérix sauf le tome 21.');
+  });
+
+  it('déduplique les séries bégayées, conserve publisher/collection et écarte les entrées audiobook', () => {
+    const entries = normalizeVoiceEntries([
+      {
+        kind: 'series_range',
+        series: 'Dune',
+        publisher: 'Pocket',
+        collection: 'Pocket',
+        mediaHint: 'Roman',
+        selectionMode: 'all',
+        confidence: 'high'
+      },
+      {
+        kind: 'series_range',
+        series: 'Dune',
+        publisher: 'Pocket',
+        mediaHint: 'Roman',
+        selectionMode: 'all',
+        confidence: 'high'
+      },
+      {
+        kind: 'single_book',
+        title: 'Silo',
+        series: 'Silo',
+        mediaHint: 'Roman',
+        isIntegral: true,
+        confidence: 'high'
+      }
+    ]);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ kind: 'series_range', series: 'Dune', publisher: 'Pocket', mediaHint: 'Roman' });
+    expect(entries[1]).toMatchObject({ kind: 'single_book', title: 'Silo', isIntegral: true });
+
+    const selected = computeSelectedVolumesForOption(
+      {
+        id: 'wd:Q6095696',
+        canonicalName: 'Dune',
+        mediaFamily: 'prose',
+        authors: ['Frank Herbert'],
+        volumes: [
+          { volumeNumber: 1, volumeLabel: '1', title: 'Dune', alreadyStatus: 'none', source: 'wikidata' },
+          { volumeNumber: 2, volumeLabel: '2', title: 'Le Messie de Dune', alreadyStatus: 'none', source: 'wikidata' },
+          { volumeNumber: null, volumeLabel: 'Dune audiobook series', title: 'Dune audiobook series', alreadyStatus: 'none', source: 'wikidata' }
+        ],
+        source: 'wikidata'
+      },
+      { kind: 'series_range', series: 'Dune', selectionMode: 'all', confidence: 'high' }
+    );
+    expect(selected).toEqual(['1', '2']);
   });
 });
 
@@ -726,5 +788,141 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
     expect(owned.some((b) => b.id === 'bk_ast_21')).toBe(false);
     expect(owned.some((b) => b.id === 'bk_dune_2')).toBe(false);
     expect(owned.some((b) => b.title === 'Le Petit Prince')).toBe(true);
+
+    // 7. Vérifie la journalisation complète dans pipeline_logs (transcription brute, texte corrigé, intentions JSON, court-circuit local)
+    const voiceLogs = db.all<{ stage: string; step: string; payload_json: string | null }>(
+      `SELECT stage, step, payload_json FROM pipeline_logs WHERE channel = 'voice_ai' ORDER BY id ASC`
+    );
+    expect(voiceLogs.some((l) => l.stage === 'voice_transcribe' && l.step === 'gemini_audio')).toBe(true);
+    expect(voiceLogs.some((l) => l.stage === 'voice_analyze' && l.step === 'user_input')).toBe(true);
+    expect(voiceLogs.some((l) => l.stage === 'voice_analyze' && l.step === 'gemini_intents')).toBe(true);
+    const astResolveLog = voiceLogs.find(
+      (l) => l.stage === 'voice_resolve' && l.payload_json?.includes('"query":"Astérix"')
+    );
+    expect(astResolveLog).toBeTruthy();
+    expect(JSON.parse(astResolveLog!.payload_json!).skippedExternalNetwork).toBe(true);
+  });
+
+  it('propose en 1re option le découpage éditeur BnF (ex. Dune Pocket 7 tomes) quand éditeur/collection est précisé', async () => {
+    const db2 = new SqliteDatabaseAdapter(':memory:');
+    applySqlMigrations(db2, path.resolve(process.cwd(), 'migrations'));
+    const tmpDir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-voice-pocket-'));
+    try {
+      const pocketGemini: GeminiConnector = {
+        isConfigured: () => true,
+        async extractBooksFromImage() {
+          return [];
+        },
+        async extractVoiceIntentsFromText(input) {
+          input.onDiagnostics?.({
+            operation: 'extract_intents',
+            modelUsed: 'gemini-3-flash-preview',
+            durationMs: 420,
+            rawOutput: '[{"kind":"series_range","series":"Dune","publisher":"Pocket","mediaHint":"Roman","selectionMode":"all","confidence":"high"}]',
+            attempts: [{ modelId: 'gemini-3-flash-preview', enhanced: true, status: 200, durationMs: 420 }]
+          });
+          return [
+            {
+              kind: 'series_range',
+              series: 'Dune',
+              publisher: 'Pocket',
+              collection: 'Pocket',
+              mediaHint: 'Roman',
+              selectionMode: 'all',
+              confidence: 'high'
+            }
+          ];
+        }
+      };
+
+      const pocketConnectors: BibliographicConnectors = {
+        bnf: {
+          async lookupByIsbn() {
+            return null;
+          },
+          async searchByEnsembleId() {
+            return [];
+          },
+          async searchBySeriesName() {
+            return {
+              discoveredEnsembleIds: [],
+              works: [1, 2, 3, 4, 5, 6, 7].map((n) => ({
+                title: n <= 2 ? `Dune (${n})` : `Dune Tome ${n}`,
+                volumeNumber: n,
+                volumeLabel: String(n),
+                authors: ['Frank Herbert'],
+                isbn13s: [`97822662332${10 + n}`],
+                publisher: 'Pocket',
+                collectionName: 'Pocket',
+                contentKind: 'text_only' as const,
+                source: 'bnf' as const
+              }))
+            };
+          },
+          async sampleByCollectionName() {
+            return [];
+          },
+          async searchByTitleAndAuthor() {
+            return [];
+          }
+        },
+        sudoc: { async lookupByIsbn() { return null; } },
+        inventaire: { async lookupByIsbn() { return null; }, async fetchSeriesWorks() { return []; } },
+        wikidata: {
+          async lookupWorkByQid() { return null; },
+          async searchSeriesQids() { return ['Q6095696']; },
+          async fetchSeriesWorksByQid() {
+            return [1, 2, 3, 4, 5, 6].map((n) => ({
+              title: `Dune Œuvre ${n}`,
+              volumeNumber: n,
+              volumeLabel: String(n),
+              authors: ['Frank Herbert'],
+              isbn13s: [],
+              source: 'wikidata' as const
+            }));
+          }
+        },
+        googleBooks: { async lookupByIsbn() { return null; } },
+        openLibrary: { async lookupByIsbn() { return null; } }
+      };
+
+      const ctx2 = createApp({
+        db: db2,
+        config: loadServerConfig({ NODE_ENV: 'test', DATA_DIR: tmpDir2, COVERS_DIR: tmpDir2, GEMINI_API_KEY: 'test-key' }),
+        connectors: pocketConnectors,
+        geminiConnector: pocketGemini,
+        rateLimitEnabled: false
+      });
+
+      const reg = await ctx2.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'PocketFan', email: 'pocket@example.com', password: 'Password123!', gdprAccepted: true })
+      });
+      const cookie = extractCookie(reg);
+
+      const analyze = await ctx2.app.request('/api/jobs/voice/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ transcript: 'J’ai la collection complète des Dune en roman Pocket.' })
+      });
+      expect(analyze.status).toBe(201);
+      const { job } = (await analyze.json()) as { job: { id: string } };
+      await ctx2.worker.processNextJob();
+
+      const jobsRes = await ctx2.app.request('/api/jobs', { headers: { Cookie: cookie } });
+      const jobsBody = (await jobsRes.json()) as { jobs: Array<{ id: string; result: VoiceJobResultPayload }> };
+      const doneJob = jobsBody.jobs.find((j) => j.id === job.id)!;
+      const dune = doneJob.result.items[0] as VoiceResolvedSeriesItem;
+      expect(dune.seriesOptions).toHaveLength(2);
+      // Le découpage Pocket (7 tomes) prime automatiquement sur le découpage Wikidata (6 œuvres)
+      expect(dune.selectedSeriesOptionId).toBe('bnf-ed:dune:pocket');
+      expect(dune.selectedVolumes).toEqual(['1', '2', '3', '4', '5', '6', '7']);
+
+      ctx2.worker.stop();
+    } finally {
+      db2.close();
+      fs.rmSync(tmpDir2, { recursive: true, force: true });
+    }
   });
 });

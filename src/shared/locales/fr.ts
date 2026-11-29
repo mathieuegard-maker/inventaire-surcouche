@@ -386,6 +386,7 @@ export const fr = {
     quotaHelpText:
       'Chaque photo analysée ou session de dictée vocale consomme 1 crédit de votre quota mensuel. Une dictée continue (jusqu’à 4 min avec Pause/Reprendre) + sa relecture et son analyse ne consomment qu’un seul crédit. Le compteur est remis à zéro automatiquement le 1er de chaque mois.',
     voice: {
+      helpToggleBtn: 'Explications',
       tipTitle: 'Privilégiez une seule grande dictée',
       tipBody:
         'Utilisez Pause / Reprendre pour dicter toute une étagère d’un coup (jusqu’à 4 min) : une session complète (transcription + retouches + analyse) ne consomme qu’1 seul crédit IA.',
