@@ -6,7 +6,9 @@ import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import { notificationPrefsSchema, pushSubscribeSchema } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
+import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
 import type { NotificationService } from '../services/notification.service';
+import type { SecurityMonitorService } from '../services/security-monitor.service';
 import { extractClientIp } from '../utils/ssrf-guard.util';
 
 const dismissReleaseSchema = z.object({
@@ -21,8 +23,29 @@ const unsubscribePushSchema = z.object({
 export function createReleasesRoutes(deps: {
   notificationService: NotificationService;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
+  securityMonitor?: SecurityMonitorService;
+  rateLimitEnabled?: boolean;
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
+  const checkLimiter = createRateLimitMiddleware({
+    scope: 'releases_check',
+    maxRequests: 20,
+    windowMs: 15 * 60 * 1000,
+    enabled: deps.rateLimitEnabled ?? false,
+    keyResolver: (c) => {
+      const auth = (c.get as (k: string) => { userId?: string } | undefined)('auth');
+      return auth?.userId ? `u:${auth.userId}` : extractClientIp((n) => c.req.header(n));
+    },
+    onBlocked: (info) => {
+      deps.securityMonitor?.recordEvent({
+        eventType: 'RESOURCE_RATE_LIMITED',
+        severity: 'medium',
+        clientIp: info.clientIp,
+        route: info.route,
+        details: { scope: info.scope, count: info.count }
+      });
+    }
+  });
   router.use('*', deps.requireAuth);
 
   router.get('/', (c) => {
@@ -31,7 +54,7 @@ export function createReleasesRoutes(deps: {
     return c.json({ ok: true, alerts });
   });
 
-  router.post('/check', async (c) => {
+  router.post('/check', checkLimiter, async (c) => {
     const auth = c.get('auth')!;
     const outcome = await deps.notificationService.checkReleasesForLibrary(auth.libraryId);
     const alerts = deps.notificationService.listActiveReleaseAlerts(auth.libraryId);

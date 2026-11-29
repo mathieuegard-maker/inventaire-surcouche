@@ -10,12 +10,14 @@ import {
   adminMaintenanceTaskSchema,
   adminResetCatalogSchema
 } from '../../shared/schemas';
+import type { ServerConfig } from '../config';
 import type { AppVariables } from '../middleware/auth.middleware';
 import type { AdminService } from '../services/admin.service';
 import { AppError } from '../middleware/error.middleware';
 
 export function createAdminRoutes(deps: {
   adminService: AdminService;
+  config?: ServerConfig;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
   requireAdmin: MiddlewareHandler<{ Variables: AppVariables }>;
 }) {
@@ -197,6 +199,14 @@ export function createAdminRoutes(deps: {
   });
 
   router.post('/reset-book-catalog', zValidator('json', adminResetCatalogSchema), async (c) => {
+    // BB-08 : désactive la réinitialisation destructive de test en production (autorisée uniquement en dev/test)
+    if (deps.config && deps.config.appEnv === 'production' && deps.config.nodeEnv !== 'test') {
+      throw new AppError(
+        403,
+        'FORBIDDEN_IN_PRODUCTION',
+        'La réinitialisation complète du catalogue de test est désactivée en production.'
+      );
+    }
     const result = await deps.adminService.resetBookCatalogForTests();
     return c.json({ ok: true, ...result });
   });

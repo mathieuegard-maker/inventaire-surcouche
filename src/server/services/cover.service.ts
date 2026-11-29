@@ -113,13 +113,22 @@ function fetchBinaryIpv4(
           }
           const chunks: Buffer[] = [];
           let total = 0;
+          let aborted = false;
           res.on('data', (chunk: Buffer) => {
             total += chunk.length;
-            if (total <= MAX_UPLOAD_BYTES) chunks.push(chunk);
+            if (total > MAX_UPLOAD_BYTES) {
+              if (!aborted) {
+                aborted = true;
+                req.destroy();
+                resolve(null);
+              }
+              return;
+            }
+            chunks.push(chunk);
           });
           res.on('end', () => {
-            if (total > MAX_UPLOAD_BYTES) {
-              resolve(null);
+            if (aborted || total > MAX_UPLOAD_BYTES) {
+              if (!aborted) resolve(null);
               return;
             }
             resolve({

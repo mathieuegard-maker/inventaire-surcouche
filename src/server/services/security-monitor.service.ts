@@ -19,6 +19,8 @@ export type SecurityEventType =
   | 'ADMIN_FORBIDDEN_PROBE'
   | 'CSRF_ORIGIN_BLOCKED'
   | 'QUOTA_BYPASS_ATTEMPT'
+  | 'RESOURCE_RATE_LIMITED'
+  | 'CONTACT_RATE_LIMITED'
   | 'PAYLOAD_FLOOD';
 
 const EVENT_LABELS_FR: Record<SecurityEventType, string> = {
@@ -29,6 +31,8 @@ const EVENT_LABELS_FR: Record<SecurityEventType, string> = {
   ADMIN_FORBIDDEN_PROBE: 'Tentative d’accès non autorisé à /api/admin',
   CSRF_ORIGIN_BLOCKED: 'Requête mutante bloquée (origine CSRF invalide)',
   QUOTA_BYPASS_ATTEMPT: 'Tentative de contournement quota Photo IA',
+  RESOURCE_RATE_LIMITED: 'Rafale bloquée sur endpoint serveur coûteux',
+  CONTACT_RATE_LIMITED: 'Rafale bloquée sur le formulaire de contact',
   PAYLOAD_FLOOD: 'Requête surdimensionnée rejetée (413)'
 };
 

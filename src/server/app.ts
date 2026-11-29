@@ -95,6 +95,8 @@ export function createApp(options: CreateAppOptions) {
   app.use('*', async (c, next) => {
     await next();
     c.header('Content-Security-Policy', CONTENT_SECURITY_POLICY);
+    c.header('Cross-Origin-Opener-Policy', 'same-origin');
+    c.header('Cross-Origin-Resource-Policy', 'same-origin');
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('X-Frame-Options', 'DENY');
     c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -127,8 +129,9 @@ export function createApp(options: CreateAppOptions) {
   const adminRepo = new AdminRepository(options.db);
   const securityRepo = new SecurityRepository(options.db);
 
-  // Référence différée vers securityMonitor (instancié après notificationService)
+  // Référence différée vers securityMonitor (instancié après notificationService) et déconnexion SSE au ban (BB-07)
   let securityMonitorRef: SecurityMonitorService | null = null;
+  let disconnectUserSseRef: ((userId: string) => void) | null = null;
 
   // SEC-11 : Défense CSRF en profondeur sur toutes les mutations /api/* (Origin / Referer / Sec-Fetch-Site)
   app.use(
@@ -251,8 +254,8 @@ export function createApp(options: CreateAppOptions) {
     onJobChanged: (row) => worker.notifyJobRow(row)
   });
 
-  const loanService = new LoanService({ loanRepo, libraryRepo });
-  const readingService = new ReadingService({ readingRepo });
+  const loanService = new LoanService({ loanRepo, libraryRepo, catalogRepo });
+  const readingService = new ReadingService({ readingRepo, catalogRepo });
   const libraryService = new LibraryService({
     db: options.db,
     catalogRepo,
@@ -351,6 +354,17 @@ export function createApp(options: CreateAppOptions) {
         route: `/api/jobs/photo/${info.jobId}/retry-ocr`,
         details: { status: info.status, reason: info.reason }
       });
+    },
+    dnsLookup: options.dnsLookup,
+    onSsrfBlocked: (info) => {
+      securityMonitor.recordEvent({
+        eventType: 'SSRF_BLOCKED',
+        severity: 'critical',
+        clientIp: info.clientIp,
+        userId: info.userId,
+        route: info.route,
+        details: { targetUrl: info.url.slice(0, 300) }
+      });
     }
   });
 
@@ -430,7 +444,8 @@ export function createApp(options: CreateAppOptions) {
     cronScheduler,
     connectors,
     reportsDir: path.resolve(path.dirname(options.config.coversDir), 'benchmark-reports'),
-    onCatalogReset: () => worker.cancelActiveJobs()
+    onCatalogReset: () => worker.cancelActiveJobs(),
+    onUserBanned: (userId) => disconnectUserSseRef?.(userId)
   });
 
   const contactService = new ContactService({
@@ -595,6 +610,9 @@ export function createApp(options: CreateAppOptions) {
     contactService,
     securityMonitor,
     rateLimitEnabled: options.rateLimitEnabled ?? options.config.nodeEnv !== 'test',
+    registerSseDisconnector: (fn) => {
+      disconnectUserSseRef = fn;
+    },
     jobRepo,
     worker,
     startedAt

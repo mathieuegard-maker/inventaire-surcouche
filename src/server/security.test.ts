@@ -16,6 +16,7 @@ import type { MailSender } from './connectors/resend.connector';
 import type { WebPushSender } from './connectors/webpush.connector';
 import type { DnsLookupFn } from './utils/ssrf-guard.util';
 import { isPrivateOrReservedIp, assertSafeWebPushEndpoint } from './utils/ssrf-guard.util';
+import { normalizeRateLimitIp } from './middleware/rate-limit.middleware';
 import { escapeCsvCell, escapeHtml } from '../shared/utils/sanitize.util';
 
 function extractCookie(res: Response): string {
@@ -1111,5 +1112,169 @@ describe('Durcissement Sécurité Vague 1 (SEC-01 → SEC-10) & SecurityMonitorS
       headers: { Cookie: admin.cookie }
     });
     expect(detAdmin.status).toBe(200);
+
+    // 5. BB-01 : Foyer B ne peut PAS non plus muter ou rattacher ce livre privé (batch-status, overrides, reading, sync/push)
+    const patchForeign = await appCtx.app.request(`/api/library/books/${privateBookId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: foyerB.cookie },
+      body: JSON.stringify({ title: 'Vol de livre privé' })
+    });
+    expect(patchForeign.status).toBe(404);
+
+    const readingForeign = await appCtx.app.request(`/api/reading/${privateBookId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: foyerB.cookie },
+      body: JSON.stringify({ status: 'read', rating: 5, notes: 'tentative' })
+    });
+    expect(readingForeign.status).toBe(404);
+
+    const batchForeign = await appCtx.app.request('/api/library/books/batch-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: foyerB.cookie },
+      body: JSON.stringify({ bookIds: [privateBookId], status: 'owned' })
+    });
+    expect(batchForeign.status).toBe(200);
+    expect(((await batchForeign.json()) as { updatedIds: string[] }).updatedIds).toEqual([]);
+
+    const syncForeign = await appCtx.app.request('/api/sync/push', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: foyerB.cookie },
+      body: JSON.stringify({
+        operations: [
+          {
+            id: 'op_sec_1',
+            op: 'SET_STATUS',
+            bookId: privateBookId,
+            status: 'owned',
+            timestamp: new Date().toISOString()
+          }
+        ]
+      })
+    });
+    expect(syncForeign.status).toBe(200);
+    const syncBody = (await syncForeign.json()) as { results: Array<{ applied: boolean; reason?: string }> };
+    expect(syncBody.results[0]).toMatchObject({ applied: false, reason: 'book_not_found' });
+  });
+
+  // ==================== VAGUE 3 (BB-02 → BB-08) ====================
+
+  it('BB-02, BB-03, BB-05, BB-06, BB-07 & BB-08 : isolation jobs après départ foyer, anti-énumération forgot-password, IPv6 /64, SSRF selectedCoverUrl, COOP/CORP et déconnexion SSE au ban', async () => {
+    // BB-05 : regroupement IPv6 /64 pour le rate-limiter
+    expect(normalizeRateLimitIp('2001:db8:abcd:1234::1')).toBe('2001:0db8:abcd:1234::/64');
+    expect(normalizeRateLimitIp('2001:db8:abcd:1234:ffff:eeee:dddd:cccc')).toBe('2001:0db8:abcd:1234::/64');
+    expect(normalizeRateLimitIp('::ffff:198.51.100.42')).toBe('198.51.100.42');
+    expect(normalizeRateLimitIp('198.51.100.42')).toBe('198.51.100.42');
+
+    const appCtx = buildTestApp({ appEnv: 'production' });
+    const admin = await registerUser(appCtx, {
+      username: 'AdminV3',
+      email: 'admin@mabibliocloud.test',
+      password: 'AdminPassword123!',
+      ip: '198.51.100.1'
+    });
+    await subscribeAdminPush(appCtx, admin.cookie);
+
+    // BB-08 : en-têtes COOP & CORP présents
+    const healthRes = await appCtx.app.request('/api/health');
+    expect(healthRes.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+    expect(healthRes.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+
+    // BB-03 : forgot-password retourne exactement ***@*** pour un compte existant comme inexistant (zéro fuite de domaine)
+    const userA = await registerUser(appCtx, {
+      username: 'UserEnum',
+      email: 'secret.person@domaine-prive.fr',
+      password: 'ValidPassword123!',
+      ip: '2001:db8:1111:2222::1'
+    });
+    const forgotExist = await appCtx.app.request('/api/auth/forgot-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '2001:db8:1111:2222::2' },
+      body: JSON.stringify({ identifier: 'UserEnum' })
+    });
+    const forgotGhost = await appCtx.app.request('/api/auth/forgot-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '2001:db8:1111:2222::3' },
+      body: JSON.stringify({ identifier: 'UtilisateurInexistant999' })
+    });
+    expect(((await forgotExist.json()) as { maskedEmail: string }).maskedEmail).toBe('***@***');
+    expect(((await forgotGhost.json()) as { maskedEmail: string }).maskedEmail).toBe('***@***');
+
+    // BB-05 : 3 inscriptions depuis 3 IPv6 différentes du MÊME /64 suffisent à déclencher le 429 sur la 4e IPv6 du /64 !
+    await registerUser(appCtx, {
+      username: 'Ipv6User2',
+      email: 'ipv6-2@exemple.test',
+      password: 'ValidPassword123!',
+      ip: '2001:db8:1111:2222::20'
+    });
+    await registerUser(appCtx, {
+      username: 'Ipv6User3',
+      email: 'ipv6-3@exemple.test',
+      password: 'ValidPassword123!',
+      ip: '2001:db8:1111:2222::30'
+    });
+    const fourthSameSlash64 = await appCtx.app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'cf-connecting-ip': '2001:db8:1111:2222::40' },
+      body: JSON.stringify({
+        username: 'Ipv6User4',
+        email: 'ipv6-4@exemple.test',
+        password: 'ValidPassword123!',
+        gdprAccepted: true
+      })
+    });
+    expect(fourthSameSlash64.status).toBe(429);
+
+    // BB-02 & BB-06 : job Photo IA -> SSRF sur selectedCoverUrl bloqué + alerté, puis départ de foyer masque le job
+    const photoDataUrl = await makeTinyPngDataUrl();
+    const photoCreate = await appCtx.app.request('/api/jobs/photo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: userA.cookie },
+      body: JSON.stringify({ mode: 'shelf', imageDataUrl: photoDataUrl })
+    });
+    expect(photoCreate.status).toBe(201);
+    const jobId = ((await photoCreate.json()) as { job: { id: string } }).job.id;
+    await appCtx.worker.processNextJob();
+    const listBefore = await appCtx.app.request('/api/jobs', { headers: { Cookie: userA.cookie } });
+    const listBeforeBody = (await listBefore.json()) as {
+      jobs: Array<{ id: string; result?: { items?: Array<{ id: string }> } }>;
+    };
+    const jobBefore = listBeforeBody.jobs.find((j) => j.id === jobId)!;
+    const itemId = jobBefore.result!.items![0].id;
+
+    // BB-06 : URL interne dans selectedCoverUrl rejetée 400 SSRF_BLOCKED_URL + alerte Push SSRF_BLOCKED
+    const ssrfPatch = await appCtx.app.request(`/api/jobs/photo/${jobId}/items/${itemId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: userA.cookie, 'cf-connecting-ip': '203.0.113.150' },
+      body: JSON.stringify({ selectedCoverUrl: 'http://192.168.1.254/admin.png' })
+    });
+    expect(ssrfPatch.status).toBe(400);
+    expect(((await ssrfPatch.json()) as { error?: { code?: string } }).error?.code).toBe('SSRF_BLOCKED_URL');
+
+    // BB-02 : userA rejoint le foyer d'Admin -> ne voit plus les jobs de son ancien foyer dans /api/jobs ni /photo/history
+    const joinRes = await appCtx.app.request('/api/social/family/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: userA.cookie },
+      body: JSON.stringify({ inviteCode: admin.inviteCode })
+    });
+    expect(joinRes.status).toBe(200);
+    const listAfter = await appCtx.app.request('/api/jobs', { headers: { Cookie: userA.cookie } });
+    const listAfterBody = (await listAfter.json()) as { jobs: Array<{ id: string }> };
+    expect(listAfterBody.jobs.some((j) => j.id === jobId)).toBe(false);
+
+    // BB-07 : bannir un utilisateur coupe immédiatement son flux SSE ouvert
+    const sseRes = await appCtx.app.request('/api/jobs/stream', { headers: { Cookie: userA.cookie } });
+    expect(sseRes.status).toBe(200);
+    const reader = sseRes.body!.getReader();
+    const firstChunk = await reader.read();
+    expect(firstChunk.done).toBe(false);
+
+    const banRes = await appCtx.app.request(`/api/admin/users/${userA.userId}/ban`, {
+      method: 'POST',
+      headers: { Cookie: admin.cookie }
+    });
+    expect(banRes.status).toBe(200);
+
+    const nextAfterBan = await reader.read();
+    expect(nextAfterBan.done).toBe(true);
   });
 });

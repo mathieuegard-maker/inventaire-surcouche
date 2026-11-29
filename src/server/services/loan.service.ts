@@ -3,6 +3,7 @@
 
 import crypto from 'node:crypto';
 import type { ActiveLoanView } from '../../shared/types/domain.types';
+import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { LoanRepository, LoanRow } from '../repositories/loan.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
@@ -30,10 +31,12 @@ export function mapLoanRowToView(row: LoanRow): ActiveLoanView {
 export class LoanService {
   private readonly loanRepo: LoanRepository;
   private readonly libraryRepo: LibraryRepository;
+  private readonly catalogRepo?: CatalogRepository;
 
-  constructor(deps: { loanRepo: LoanRepository; libraryRepo: LibraryRepository }) {
+  constructor(deps: { loanRepo: LoanRepository; libraryRepo: LibraryRepository; catalogRepo?: CatalogRepository }) {
     this.loanRepo = deps.loanRepo;
     this.libraryRepo = deps.libraryRepo;
+    this.catalogRepo = deps.catalogRepo;
   }
 
   listLoansAndContacts(libraryId: string, userId: string): {
@@ -87,6 +90,9 @@ export class LoanService {
     const created: ActiveLoanView[] = [];
 
     for (const bookId of input.bookIds) {
+      if (this.catalogRepo && !this.catalogRepo.findAccessibleBookById(bookId, input.libraryId)) {
+        continue;
+      }
       const row = this.loanRepo.createLoan({
         id: generateId('ln'),
         libraryId: input.libraryId,

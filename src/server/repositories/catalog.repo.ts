@@ -396,6 +396,26 @@ export class CatalogRepository {
     return this.db.get<BookRow>('SELECT * FROM books WHERE id = ? LIMIT 1', [id]);
   }
 
+  /**
+   * Retourne le livre uniquement s'il appartient au Catalogue Central (`private_library_id IS NULL`),
+   * au foyer demandeur (`libraryId`) ou si l'appelant est administrateur (`SEC-09` / `BB-01`).
+   */
+  findAccessibleBookById(id: string, libraryId: string, isAdmin = false): BookRow | null {
+    const row = this.findBookById(id);
+    if (!row) return null;
+    if (!isAdmin && row.private_library_id && row.private_library_id !== libraryId) {
+      return null;
+    }
+    return row;
+  }
+
+  transferPrivateBookLibrary(bookId: string, fromLibraryId: string, toLibraryId: string, now: string): void {
+    this.db.run(
+      'UPDATE books SET private_library_id = ?, updated_at = ? WHERE id = ? AND private_library_id = ?',
+      [toLibraryId, now, bookId, fromLibraryId]
+    );
+  }
+
   findBookByWorkCanonicalId(workCanonicalId: string): BookRow | null {
     return this.db.get<BookRow>('SELECT * FROM books WHERE work_canonical_id = ? LIMIT 1', [workCanonicalId]);
   }

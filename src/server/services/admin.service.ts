@@ -101,6 +101,7 @@ export class AdminService {
   private readonly connectors?: BibliographicConnectors;
   private readonly reportsDir: string;
   private readonly onCatalogReset?: () => void;
+  private readonly onUserBanned?: (userId: string) => void;
 
   constructor(deps: {
     db: DatabaseAdapter;
@@ -115,6 +116,7 @@ export class AdminService {
     connectors?: BibliographicConnectors;
     reportsDir?: string;
     onCatalogReset?: () => void;
+    onUserBanned?: (userId: string) => void;
   }) {
     this.db = deps.db;
     this.adminRepo = deps.adminRepo;
@@ -128,6 +130,7 @@ export class AdminService {
     this.connectors = deps.connectors;
     this.reportsDir = path.resolve(deps.reportsDir ?? path.join(process.cwd(), 'data', 'benchmark-reports'));
     this.onCatalogReset = deps.onCatalogReset;
+    this.onUserBanned = deps.onUserBanned;
   }
 
   getOverview() {
@@ -305,6 +308,9 @@ export class AdminService {
         this.userRepo.deleteAllUserSessions(targetUserId);
       }
     });
+    if (banned) {
+      this.onUserBanned?.(targetUserId);
+    }
     return { userId: targetUserId, bannedAt };
   }
 

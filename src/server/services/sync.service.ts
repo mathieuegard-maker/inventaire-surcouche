@@ -61,7 +61,7 @@ export class SyncService {
     for (const op of ordered) {
       try {
         if (op.op === 'SET_STATUS') {
-          if (!this.catalogRepo.findBookById(op.bookId)) {
+          if (!this.catalogRepo.findAccessibleBookById(op.bookId, input.libraryId)) {
             results.push({ id: op.id, applied: false, reason: 'book_not_found' });
             continue;
           }
@@ -78,7 +78,7 @@ export class SyncService {
             reason: res.applied ? undefined : 'stale_timestamp_lww'
           });
         } else if (op.op === 'LEND') {
-          if (!this.catalogRepo.findBookById(op.bookId)) {
+          if (!this.catalogRepo.findAccessibleBookById(op.bookId, input.libraryId)) {
             results.push({ id: op.id, applied: false, reason: 'book_not_found' });
             continue;
           }
@@ -96,7 +96,7 @@ export class SyncService {
             results.push({ id: op.id, applied: true });
           }
         } else if (op.op === 'RETURN') {
-          if (!this.catalogRepo.findBookById(op.bookId)) {
+          if (!this.catalogRepo.findAccessibleBookById(op.bookId, input.libraryId)) {
             results.push({ id: op.id, applied: false, reason: 'book_not_found' });
             continue;
           }
@@ -112,7 +112,7 @@ export class SyncService {
             });
           }
         } else if (op.op === 'SET_READING') {
-          if (!this.catalogRepo.findBookById(op.bookId)) {
+          if (!this.catalogRepo.findAccessibleBookById(op.bookId, input.libraryId)) {
             results.push({ id: op.id, applied: false, reason: 'book_not_found' });
             continue;
           }

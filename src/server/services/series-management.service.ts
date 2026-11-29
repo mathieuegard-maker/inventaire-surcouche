@@ -285,6 +285,7 @@ export class SeriesManagementService {
   async createOrLinkIntegralForSeries(input: {
     libraryId: string;
     userId: string;
+    isAdmin?: boolean;
     seriesId: string;
     includedVolumes: string[];
     title?: string;
@@ -390,6 +391,7 @@ export class SeriesManagementService {
         wikidataQid: null,
         inventaireUri: null,
         sourceOrigin: matchedBnfIsbn ? 'auto' : 'manual',
+        privateLibraryId: !matchedBnfIsbn && !input.isAdmin ? input.libraryId : null,
         now
       });
     }
@@ -495,7 +497,7 @@ export class SeriesManagementService {
 
     this.db.transaction(() => {
       for (const bookId of bookIdSet) {
-        const bookRow = this.catalogRepo.findBookById(bookId);
+        const bookRow = this.catalogRepo.findAccessibleBookById(bookId, input.libraryId);
         if (!bookRow) continue;
         const libRow = this.libraryRepo.findLibraryBook(input.libraryId, bookId);
         const current = parseOverrides(libRow?.overrides_json);

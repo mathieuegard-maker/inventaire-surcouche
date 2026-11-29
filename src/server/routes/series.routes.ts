@@ -11,15 +11,39 @@ import {
   previewSeriesEditionCoversSchema
 } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
+import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
+import type { SecurityMonitorService } from '../services/security-monitor.service';
 import type { SeriesCoverEditionService } from '../services/series-cover-edition.service';
 import type { SeriesManagementService } from '../services/series-management.service';
+import { extractClientIp } from '../utils/ssrf-guard.util';
 
 export function createSeriesRoutes(deps: {
   seriesManagementService: SeriesManagementService;
   seriesCoverEditionService: SeriesCoverEditionService;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
+  securityMonitor?: SecurityMonitorService;
+  rateLimitEnabled?: boolean;
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
+  const expandLimiter = createRateLimitMiddleware({
+    scope: 'series_expand',
+    maxRequests: 30,
+    windowMs: 15 * 60 * 1000,
+    enabled: deps.rateLimitEnabled ?? false,
+    keyResolver: (c) => {
+      const auth = (c.get as (k: string) => { userId?: string } | undefined)('auth');
+      return auth?.userId ? `u:${auth.userId}` : extractClientIp((n) => c.req.header(n));
+    },
+    onBlocked: (info) => {
+      deps.securityMonitor?.recordEvent({
+        eventType: 'RESOURCE_RATE_LIMITED',
+        severity: 'medium',
+        clientIp: info.clientIp,
+        route: info.route,
+        details: { scope: info.scope, count: info.count }
+      });
+    }
+  });
   router.use('*', deps.requireAuth);
 
   router.post('/attach', zValidator('json', attachSeriesSchema), (c) => {
@@ -40,7 +64,7 @@ export function createSeriesRoutes(deps: {
     return c.json({ ok: true, ...detail });
   });
 
-  router.post('/:seriesId/expand', async (c) => {
+  router.post('/:seriesId/expand', expandLimiter, async (c) => {
     const auth = c.get('auth')!;
     const seriesId = c.req.param('seriesId');
     const outcome = await deps.seriesManagementService.expandSeriesNow(auth.libraryId, auth.userId, seriesId);
@@ -62,6 +86,7 @@ export function createSeriesRoutes(deps: {
     const result = await deps.seriesManagementService.createOrLinkIntegralForSeries({
       libraryId: auth.libraryId,
       userId: auth.userId,
+      isAdmin: auth.isAdmin,
       seriesId,
       ...body
     });

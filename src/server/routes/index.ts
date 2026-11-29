@@ -68,6 +68,7 @@ export interface ApiRouterDeps {
   contactService: ContactService;
   securityMonitor?: SecurityMonitorService;
   rateLimitEnabled?: boolean;
+  registerSseDisconnector?: (fn: (userId: string) => void) => void;
   jobRepo: JobRepository;
   worker: BackgroundWorker;
   startedAt: number;
@@ -103,13 +104,20 @@ export function createApiRouter(deps: ApiRouterDeps) {
       securityMonitor: deps.securityMonitor
     })
   );
-  api.route('/me', createProfileRoutes(deps.authService, deps.statsExportService, deps.collectionImportService));
+  api.route(
+    '/me',
+    createProfileRoutes(deps.authService, deps.statsExportService, deps.collectionImportService, {
+      rateLimitEnabled: deps.rateLimitEnabled,
+      securityMonitor: deps.securityMonitor
+    })
+  );
   api.route(
     '/covers',
     createCoversRoutes({
       coverService: deps.coverService,
       requireAuth,
-      securityMonitor: deps.securityMonitor
+      securityMonitor: deps.securityMonitor,
+      rateLimitEnabled: deps.rateLimitEnabled
     })
   );
   api.route(
@@ -118,11 +126,30 @@ export function createApiRouter(deps: ApiRouterDeps) {
       ingestionService: deps.ingestionService,
       libraryService: deps.libraryService,
       photoAiService: deps.photoAiService,
-      requireAuth
+      requireAuth,
+      securityMonitor: deps.securityMonitor,
+      rateLimitEnabled: deps.rateLimitEnabled
     })
   );
-  api.route('/jobs', createJobsRoutes({ jobRepo: deps.jobRepo, worker: deps.worker, photoAiService: deps.photoAiService, requireAuth }));
-  api.route('/search', createSearchRoutes({ searchService: deps.searchService, requireAuth }));
+  api.route(
+    '/jobs',
+    createJobsRoutes({
+      jobRepo: deps.jobRepo,
+      worker: deps.worker,
+      photoAiService: deps.photoAiService,
+      requireAuth,
+      registerSseDisconnector: deps.registerSseDisconnector
+    })
+  );
+  api.route(
+    '/search',
+    createSearchRoutes({
+      searchService: deps.searchService,
+      requireAuth,
+      securityMonitor: deps.securityMonitor,
+      rateLimitEnabled: deps.rateLimitEnabled
+    })
+  );
   api.route('/sync', createSyncRoutes({ syncService: deps.syncService, requireAuth }));
   api.route('/library', createLibraryRoutes({ libraryService: deps.libraryService, requireAuth }));
   api.route('/loans', createLoansRoutes({ loanService: deps.loanService, requireAuth }));
@@ -132,11 +159,21 @@ export function createApiRouter(deps: ApiRouterDeps) {
     createSeriesRoutes({
       seriesManagementService: deps.seriesManagementService,
       seriesCoverEditionService: deps.seriesCoverEditionService,
-      requireAuth
+      requireAuth,
+      securityMonitor: deps.securityMonitor,
+      rateLimitEnabled: deps.rateLimitEnabled
     })
   );
   api.route('/authors', createAuthorsRoutes({ seriesManagementService: deps.seriesManagementService, requireAuth }));
-  api.route('/releases', createReleasesRoutes({ notificationService: deps.notificationService, requireAuth }));
+  api.route(
+    '/releases',
+    createReleasesRoutes({
+      notificationService: deps.notificationService,
+      requireAuth,
+      securityMonitor: deps.securityMonitor,
+      rateLimitEnabled: deps.rateLimitEnabled
+    })
+  );
   api.route('/notifications', createNotificationsRoutes({ notificationService: deps.notificationService, requireAuth }));
   api.route(
     '/social',
@@ -149,8 +186,23 @@ export function createApiRouter(deps: ApiRouterDeps) {
     })
   );
   api.route('/stats', createStatsRoutes({ statsExportService: deps.statsExportService, requireAuth }));
-  api.route('/admin', createAdminRoutes({ adminService: deps.adminService, requireAuth, requireAdmin }));
-  api.route('/contact', createContactRoutes({ contactService: deps.contactService, authService: deps.authService }));
+  api.route(
+    '/admin',
+    createAdminRoutes({
+      adminService: deps.adminService,
+      config: deps.config,
+      requireAuth,
+      requireAdmin
+    })
+  );
+  api.route(
+    '/contact',
+    createContactRoutes({
+      contactService: deps.contactService,
+      authService: deps.authService,
+      securityMonitor: deps.securityMonitor
+    })
+  );
 
   return api;
 }

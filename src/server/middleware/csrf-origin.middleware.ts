@@ -35,10 +35,11 @@ function parseHostFromUrl(raw: string): { host: string; hostname: string } | nul
 }
 
 function extractExpectedHost(getHeader: (name: string) => string | undefined, requestUrl: string): string {
-  const fwdHost = getHeader('x-forwarded-host')?.split(',')[0]?.trim();
-  if (fwdHost) return fwdHost.toLowerCase();
+  // Priorité stricte à l'en-tête Host canonique (BB-07 : évite de faire primer un X-Forwarded-Host non maîtrisé)
   const hostHeader = getHeader('host')?.split(',')[0]?.trim();
   if (hostHeader) return hostHeader.toLowerCase();
+  const fwdHost = getHeader('x-forwarded-host')?.split(',')[0]?.trim();
+  if (fwdHost) return fwdHost.toLowerCase();
   try {
     return new URL(requestUrl).host.toLowerCase();
   } catch {

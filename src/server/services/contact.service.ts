@@ -65,14 +65,27 @@ export class ContactService {
   async sendContactMessage(params: {
     input: ContactMessageInput;
     clientKey: string;
+    secondaryRateKey?: string;
     viewerAuth: AuthSessionContext | null;
+    onRateLimited?: () => void;
   }): Promise<{ delivered: boolean }> {
     // Honeypot : si un robot remplit le champ caché `website`, accepter silencieusement sans envoyer de mail
     if (params.input.website && params.input.website.trim().length > 0) {
       return { delivered: true };
     }
 
-    this.checkRateLimit(params.clientKey, Date.now());
+    const nowMs = Date.now();
+    try {
+      this.checkRateLimit(params.clientKey, nowMs);
+      if (params.secondaryRateKey && params.secondaryRateKey !== params.clientKey) {
+        this.checkRateLimit(params.secondaryRateKey, nowMs);
+      }
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'CONTACT_RATE_LIMITED') {
+        params.onRateLimited?.();
+      }
+      throw err;
+    }
 
     const destination = this.resolveDestinationEmail();
     if (!destination) {

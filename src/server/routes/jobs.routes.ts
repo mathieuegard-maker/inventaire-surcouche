@@ -23,9 +23,20 @@ export function createJobsRoutes(deps: {
   worker: BackgroundWorker;
   photoAiService: PhotoAiService;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
+  registerSseDisconnector?: (fn: (userId: string) => void) => void;
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
   const activeSseByUser = new Map<string, Set<() => void>>();
+
+  // BB-07 : permet de couper immédiatement les flux SSE ouverts lors d'un bannissement ou révocation de sessions
+  deps.registerSseDisconnector?.((userId: string) => {
+    const userSet = activeSseByUser.get(userId);
+    if (!userSet) return;
+    for (const closeFn of Array.from(userSet)) {
+      closeFn();
+    }
+    activeSseByUser.delete(userId);
+  });
 
   router.use('*', deps.requireAuth);
 
@@ -102,7 +113,11 @@ export function createJobsRoutes(deps: {
         sendEvent('snapshot', { jobs: snapshot });
 
         unsubscribe = deps.worker.subscribe((evt) => {
-          if (evt.userId === auth.userId || evt.libraryId === auth.libraryId) {
+          // BB-02 : scoping strict par foyer courant (zéro fuite d'un ancien foyer quitté)
+          const matchesHousehold = evt.libraryId
+            ? evt.libraryId === auth.libraryId
+            : evt.userId === auth.userId;
+          if (matchesHousehold) {
             sendEvent('job', evt.job);
           }
         });
@@ -176,17 +191,18 @@ export function createJobsRoutes(deps: {
     return c.json({ ok: true, ...outcome });
   });
 
-  router.patch('/photo/:jobId/items/:itemId', zValidator('json', updatePhotoJobItemSchema), (c) => {
+  router.patch('/photo/:jobId/items/:itemId', zValidator('json', updatePhotoJobItemSchema), async (c) => {
     const auth = c.get('auth')!;
     const jobId = c.req.param('jobId');
     const itemId = c.req.param('itemId');
     const patch = c.req.valid('json');
-    const job = deps.photoAiService.updateItemArbitration({
+    const job = await deps.photoAiService.updateItemArbitration({
       userId: auth.userId,
       libraryId: auth.libraryId,
       jobId,
       itemId,
-      patch
+      patch,
+      clientIp: extractClientIp((name) => c.req.header(name))
     });
     return c.json({ ok: true, job });
   });

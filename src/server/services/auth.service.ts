@@ -90,13 +90,6 @@ function generateShareCode(prefix: 'FAM' | 'PUB'): string {
   return `${prefix}-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
 }
 
-function maskEmail(email: string): string {
-  const [local, domain] = email.split('@');
-  if (!local || !domain) return '***';
-  const visible = local.slice(0, Math.min(2, local.length));
-  return `${visible}***@${domain}`;
-}
-
 function currentMonthKey(): string {
   return new Date().toISOString().slice(0, 7);
 }
@@ -359,7 +352,7 @@ export class AuthService {
   async requestPasswordReset(identifier: string): Promise<{ maskedEmail: string; devCode?: string }> {
     const user = this.userRepo.findByIdentifier(identifier.trim());
     if (!user) {
-      // Réponse uniforme pour éviter l'énumération de comptes
+      // Réponse strictement identique (BB-03 : zéro fuite d'existence de compte ni de domaine e-mail)
       return { maskedEmail: '***@***' };
     }
 
@@ -368,14 +361,23 @@ export class AuthService {
     const expiresAt = new Date(Date.now() + RESET_CODE_TTL_MS).toISOString();
     this.userRepo.createPasswordResetToken({ tokenHash, userId: user.id, expiresAt });
 
-    await this.mailSender.sendEmail({
+    const emailPayload = {
       to: user.email,
       subject: 'Votre code de réinitialisation — Ma Bibliothèque Cloud',
       html: `<p>Bonjour ${escapeHtml(user.username)},</p><p>Votre code de récupération (valable 15 minutes, 5 essais maximum) : <strong>${code}</strong></p>`
-    });
+    };
+
+    // En production/dev, envoi SMTP asynchrone pour éliminer l'oracle temporel entre compte existant et inexistant
+    if (this.config.nodeEnv === 'test') {
+      await this.mailSender.sendEmail(emailPayload);
+    } else {
+      void this.mailSender.sendEmail(emailPayload).catch((err) => {
+        console.error('[AUTH] Échec envoi e-mail de réinitialisation:', err);
+      });
+    }
 
     return {
-      maskedEmail: maskEmail(user.email),
+      maskedEmail: '***@***',
       ...(this.config.nodeEnv === 'test' ? { devCode: code } : {})
     };
   }

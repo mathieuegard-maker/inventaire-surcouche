@@ -18,14 +18,37 @@ import {
   createRequireAuthMiddleware,
   type AppVariables
 } from '../middleware/auth.middleware';
+import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
+import type { SecurityMonitorService } from '../services/security-monitor.service';
+import { extractClientIp } from '../utils/ssrf-guard.util';
 
 export function createProfileRoutes(
   authService: AuthService,
   statsExportService?: StatsExportService,
-  collectionImportService?: CollectionImportService
+  collectionImportService?: CollectionImportService,
+  securityOpts?: { rateLimitEnabled?: boolean; securityMonitor?: SecurityMonitorService }
 ) {
   const router = new Hono<{ Variables: AppVariables }>();
   const requireAuth = createRequireAuthMiddleware(authService);
+  const importLimiter = createRateLimitMiddleware({
+    scope: 'collection_import',
+    maxRequests: 20,
+    windowMs: 15 * 60 * 1000,
+    enabled: securityOpts?.rateLimitEnabled ?? false,
+    keyResolver: (c) => {
+      const auth = (c.get as (k: string) => { userId?: string } | undefined)('auth');
+      return auth?.userId ? `u:${auth.userId}` : extractClientIp((n) => c.req.header(n));
+    },
+    onBlocked: (info) => {
+      securityOpts?.securityMonitor?.recordEvent({
+        eventType: 'RESOURCE_RATE_LIMITED',
+        severity: 'medium',
+        clientIp: info.clientIp,
+        route: info.route,
+        details: { scope: info.scope, count: info.count }
+      });
+    }
+  });
 
   router.use('*', requireAuth);
 
@@ -80,7 +103,7 @@ export function createProfileRoutes(
     });
   });
 
-  router.post('/import/preview', zValidator('json', collectionImportPreviewRequestSchema), async (c) => {
+  router.post('/import/preview', importLimiter, zValidator('json', collectionImportPreviewRequestSchema), async (c) => {
     if (!collectionImportService) {
       return c.json({ error: { code: 'IMPORT_UNAVAILABLE', message: 'Service import non disponible.' } }, 503);
     }
@@ -93,7 +116,7 @@ export function createProfileRoutes(
     return c.json({ ok: true, preview });
   });
 
-  router.post('/import', zValidator('json', collectionImportRequestSchema), async (c) => {
+  router.post('/import', importLimiter, zValidator('json', collectionImportRequestSchema), async (c) => {
     const auth = c.get('auth')!;
     if (!collectionImportService) {
       return c.json({ error: { code: 'IMPORT_UNAVAILABLE', message: 'Service import non disponible.' } }, 503);

@@ -45,7 +45,64 @@ import type { PhotoAiService } from './photo-ai.service';
 import type { ReadingService } from './reading.service';
 
 const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_XLSX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
+const MAX_XLSX_ZIP_ENTRIES = 500;
 const MAX_IMPORT_ROWS = 5000;
+
+/**
+ * Inspecte le Central Directory (ou les Local File Headers) d'une archive ZIP `.xlsx`
+ * avant décompression afin de bloquer toute bombe ZIP (> 50 Mo décompressés ou > 500 entrées — BB-04).
+ */
+function assertSafeXlsxZipBuffer(buffer: Buffer): void {
+  if (buffer.byteLength < 4 || buffer.readUInt32LE(0) !== 0x04034b50) {
+    throw new AppError(400, 'IMPORT_INVALID_FILE', 'Fichier Excel (.xlsx) invalide.');
+  }
+
+  // Localise la signature End of Central Directory (0x06054b50) dans les 65 Ko finaux
+  const searchStart = Math.max(0, buffer.byteLength - 65557);
+  let eocdOffset = -1;
+  for (let i = buffer.byteLength - 22; i >= searchStart; i--) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) return;
+
+  const entryCount = buffer.readUInt16LE(eocdOffset + 10);
+  if (entryCount > MAX_XLSX_ZIP_ENTRIES) {
+    throw new AppError(413, 'IMPORT_TOO_LARGE', 'Archive Excel trop complexe (nombre maximal d’entrées dépassé).');
+  }
+
+  const cdSize = buffer.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+  if (cdOffset + cdSize > buffer.byteLength) return;
+
+  let pos = cdOffset;
+  let totalUncompressed = 0;
+  let parsedEntries = 0;
+  while (pos + 46 <= cdOffset + cdSize && buffer.readUInt32LE(pos) === 0x02014b50) {
+    const uncompressedSize = buffer.readUInt32LE(pos + 24);
+    const nameLen = buffer.readUInt16LE(pos + 28);
+    const extraLen = buffer.readUInt16LE(pos + 30);
+    const commentLen = buffer.readUInt16LE(pos + 32);
+
+    // 0xFFFFFFFF indique ZIP64 -> rejette par précaution pour un fichier tableur utilisateur
+    if (uncompressedSize === 0xffffffff) {
+      throw new AppError(413, 'IMPORT_TOO_LARGE', 'Archive Excel surdimensionnée (ZIP64 non pris en charge).');
+    }
+    totalUncompressed += uncompressedSize;
+    parsedEntries++;
+    if (totalUncompressed > MAX_XLSX_UNCOMPRESSED_BYTES || parsedEntries > MAX_XLSX_ZIP_ENTRIES) {
+      throw new AppError(
+        413,
+        'IMPORT_TOO_LARGE',
+        'Archive Excel trop volumineuse après décompression (maximum 50 Mo).'
+      );
+    }
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+}
 
 export interface CollectionImportUnmatchedItem {
   rowNumber: number;
@@ -173,10 +230,12 @@ export class CollectionImportService {
       return { format: 'csv', matrix: parseCsvToMatrix(buffer.toString('utf8')) };
     }
     if (lower.endsWith('.xlsx')) {
+      assertSafeXlsxZipBuffer(buffer);
       try {
         const sheetRows = await readSheet(buffer);
         return { format: 'xlsx', matrix: sheetRows.map((r) => r.map(excelCellToString)) };
-      } catch {
+      } catch (err) {
+        if (err instanceof AppError) throw err;
         throw new AppError(
           400,
           'IMPORT_INVALID_FILE',

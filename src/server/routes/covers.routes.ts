@@ -8,6 +8,7 @@ import type { CoverService } from '../services/cover.service';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
 import type { AppVariables } from '../middleware/auth.middleware';
 import { AppError } from '../middleware/error.middleware';
+import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
 import { extractClientIp } from '../utils/ssrf-guard.util';
 
 const uploadCoverSchema = z.object({
@@ -22,8 +23,28 @@ export function createCoversRoutes(deps: {
   coverService: CoverService;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
   securityMonitor?: SecurityMonitorService;
+  rateLimitEnabled?: boolean;
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
+  const coverWriteLimiter = createRateLimitMiddleware({
+    scope: 'covers_write',
+    maxRequests: 40,
+    windowMs: 15 * 60 * 1000,
+    enabled: deps.rateLimitEnabled ?? false,
+    keyResolver: (c) => {
+      const auth = (c.get as (k: string) => { userId?: string } | undefined)('auth');
+      return auth?.userId ? `u:${auth.userId}` : extractClientIp((n) => c.req.header(n));
+    },
+    onBlocked: (info) => {
+      deps.securityMonitor?.recordEvent({
+        eventType: 'RESOURCE_RATE_LIMITED',
+        severity: 'medium',
+        clientIp: info.clientIp,
+        route: info.route,
+        details: { scope: info.scope, count: info.count }
+      });
+    }
+  });
 
   router.get('/:coverKey', async (c) => {
     const coverKey = c.req.param('coverKey');
@@ -42,13 +63,13 @@ export function createCoversRoutes(deps: {
     });
   });
 
-  router.post('/upload', deps.requireAuth, zValidator('json', uploadCoverSchema), async (c) => {
+  router.post('/upload', deps.requireAuth, coverWriteLimiter, zValidator('json', uploadCoverSchema), async (c) => {
     const { imageDataUrl } = c.req.valid('json');
     const stored = await deps.coverService.storeDataUrlAsWebp(imageDataUrl);
     return c.json({ ok: true, ...stored }, 201);
   });
 
-  router.post('/import-url', deps.requireAuth, zValidator('json', importCoverUrlSchema), async (c) => {
+  router.post('/import-url', deps.requireAuth, coverWriteLimiter, zValidator('json', importCoverUrlSchema), async (c) => {
     const auth = c.get('auth')!;
     const { url } = c.req.valid('json');
     try {

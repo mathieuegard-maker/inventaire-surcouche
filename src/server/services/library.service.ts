@@ -196,7 +196,7 @@ export class LibraryService {
     const seriesIds = new Set<string>();
 
     for (const bookId of activeBookIds) {
-      const bookRow = this.catalogRepo.findBookById(bookId);
+      const bookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
       if (!bookRow) continue;
       activeBookRows.push(bookRow);
     }
@@ -344,6 +344,9 @@ export class LibraryService {
 
     this.db.transaction(() => {
       for (const bookId of input.bookIds) {
+        if (!this.catalogRepo.findAccessibleBookById(bookId, input.libraryId)) {
+          continue;
+        }
         if (input.status === 'none') {
           const activeLoan = this.loanRepo.findActiveLoanByBook(input.libraryId, bookId);
           if (activeLoan) {
@@ -403,7 +406,7 @@ export class LibraryService {
 
     this.db.transaction(() => {
       for (const bookId of input.bookIds) {
-        const bookRow = this.catalogRepo.findBookById(bookId);
+        const bookRow = this.catalogRepo.findAccessibleBookById(bookId, input.libraryId);
         if (!bookRow) continue;
 
         const libRow = this.libraryRepo.findLibraryBook(input.libraryId, bookId);
@@ -572,7 +575,7 @@ export class LibraryService {
     patch: LibraryBookOverrides & { propagateGenresToSeries?: boolean },
     options?: { skipIntegralCoverage?: boolean }
   ): BookView {
-    const bookRow = this.catalogRepo.findBookById(bookId);
+    const bookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
     if (!bookRow) {
       throw new AppError(404, 'BOOK_NOT_FOUND', 'Ouvrage introuvable.');
     }
@@ -650,7 +653,7 @@ export class LibraryService {
    * Lève toutes les surcharges Couche 3 sur un livre (clic explicite "Réinitialiser avec les données automatiques").
    */
   resetBookOverrides(libraryId: string, userId: string, bookId: string): BookView {
-    const bookRow = this.catalogRepo.findBookById(bookId);
+    const bookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
     if (!bookRow) {
       throw new AppError(404, 'BOOK_NOT_FOUND', 'Ouvrage introuvable.');
     }
@@ -668,7 +671,7 @@ export class LibraryService {
     bookId: string,
     includeExternal = false
   ): Promise<CoverCandidateItem[]> {
-    const bookRow = this.catalogRepo.findBookById(bookId);
+    const bookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
     if (!bookRow) {
       throw new AppError(404, 'BOOK_NOT_FOUND', 'Ouvrage introuvable.');
     }

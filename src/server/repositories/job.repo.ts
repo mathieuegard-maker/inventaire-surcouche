@@ -94,21 +94,21 @@ export class JobRepository {
   }
 
   listJobsForUser(userId: string, libraryId: string, limit = 30): BackgroundJobRow[] {
-    // Inclut SYSTÉMATIQUEMENT tous les jobs actifs (running puis pending) pour ne jamais les éjecter
-    // lors d'un import créant de nombreux jobs, puis complète avec les `limit` derniers jobs terminés.
+    // Inclut SYSTÉMATIQUEMENT tous les jobs actifs du foyer courant (BB-02 : zéro fuite d'un ancien foyer quitté),
+    // puis complète avec les `limit` derniers jobs terminés du foyer courant.
     const active = this.db.all<BackgroundJobRow>(
       `SELECT * FROM background_jobs
-       WHERE (user_id = ? OR library_id = ?) AND status IN ('running', 'pending')
+       WHERE (library_id = ? OR (library_id IS NULL AND user_id = ?)) AND status IN ('running', 'pending')
        ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END ASC, created_at DESC`,
-      [userId, libraryId]
+      [libraryId, userId]
     );
     const activeIds = new Set(active.map((r) => r.id));
     const recentFinished = this.db.all<BackgroundJobRow>(
       `SELECT * FROM background_jobs
-       WHERE (user_id = ? OR library_id = ?) AND status NOT IN ('running', 'pending')
+       WHERE (library_id = ? OR (library_id IS NULL AND user_id = ?)) AND status NOT IN ('running', 'pending')
        ORDER BY created_at DESC
        LIMIT ?`,
-      [userId, libraryId, limit]
+      [libraryId, userId, limit]
     );
     const merged = [...active];
     for (const row of recentFinished) {
@@ -328,10 +328,10 @@ export class JobRepository {
     return this.db.all<BackgroundJobRow>(
       `SELECT * FROM background_jobs
        WHERE type = 'collection_import'
-         AND (user_id = ? OR library_id = ?)
+         AND (library_id = ? OR (library_id IS NULL AND user_id = ?))
        ORDER BY created_at DESC
        LIMIT ?`,
-      [userId, libraryId, limit]
+      [libraryId, userId, limit]
     );
   }
 
@@ -339,11 +339,11 @@ export class JobRepository {
     return this.db.all<BackgroundJobRow>(
       `SELECT * FROM background_jobs
        WHERE type = 'photo_ocr'
-         AND (user_id = ? OR library_id = ?)
+         AND (library_id = ? OR (library_id IS NULL AND user_id = ?))
          AND created_at >= ?
        ORDER BY created_at DESC
        LIMIT ?`,
-      [userId, libraryId, cutoffIso, limit]
+      [libraryId, userId, cutoffIso, limit]
     );
   }
 

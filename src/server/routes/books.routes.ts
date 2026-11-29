@@ -10,21 +10,56 @@ import {
   retryPhotoItemBnfSchema
 } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
+import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
 import type { IngestionService } from '../services/acquisition/ingestion.service';
 import type { LibraryService } from '../services/library.service';
 import type { PhotoAiService } from '../services/photo-ai.service';
+import type { SecurityMonitorService } from '../services/security-monitor.service';
+import { extractClientIp } from '../utils/ssrf-guard.util';
 
 export function createBooksRoutes(deps: {
   ingestionService: IngestionService;
   libraryService: LibraryService;
   photoAiService?: PhotoAiService;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
+  securityMonitor?: SecurityMonitorService;
+  rateLimitEnabled?: boolean;
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
+  const rlEnabled = deps.rateLimitEnabled ?? false;
+  const userKey = (c: Parameters<NonNullable<Parameters<typeof createRateLimitMiddleware>[0]['keyResolver']>>[0]) => {
+    const auth = (c.get as (k: string) => { userId?: string } | undefined)('auth');
+    return auth?.userId ? `u:${auth.userId}` : extractClientIp((n) => c.req.header(n));
+  };
+  const onBlocked = (info: { clientIp: string; route: string; scope: string; count: number }) => {
+    deps.securityMonitor?.recordEvent({
+      eventType: 'RESOURCE_RATE_LIMITED',
+      severity: 'medium',
+      clientIp: info.clientIp,
+      route: info.route,
+      details: { scope: info.scope, count: info.count }
+    });
+  };
+  const resolveLimiter = createRateLimitMiddleware({
+    scope: 'books_resolve',
+    maxRequests: 120,
+    windowMs: 15 * 60 * 1000,
+    enabled: rlEnabled,
+    keyResolver: userKey,
+    onBlocked
+  });
+  const lookupLimiter = createRateLimitMiddleware({
+    scope: 'books_lookup',
+    maxRequests: 90,
+    windowMs: 15 * 60 * 1000,
+    enabled: rlEnabled,
+    keyResolver: userKey,
+    onBlocked
+  });
 
   router.use('*', deps.requireAuth);
 
-  router.post('/resolve-isbn', zValidator('json', resolveIsbnSchema), async (c) => {
+  router.post('/resolve-isbn', resolveLimiter, zValidator('json', resolveIsbnSchema), async (c) => {
     const auth = c.get('auth')!;
     const body = c.req.valid('json');
     const outcome = await deps.ingestionService.resolveIsbns({
@@ -49,7 +84,7 @@ export function createBooksRoutes(deps: {
     return c.json({ ok: true, ...outcome }, 201);
   });
 
-  router.post('/lookup', zValidator('json', retryPhotoItemBnfSchema), async (c) => {
+  router.post('/lookup', lookupLimiter, zValidator('json', retryPhotoItemBnfSchema), async (c) => {
     const hints = c.req.valid('json');
     const options = deps.photoAiService ? await deps.photoAiService.searchBookCandidates(hints) : [];
     return c.json({ ok: true, options });

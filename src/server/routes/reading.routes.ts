@@ -20,6 +20,8 @@ export function createReadingRoutes(deps: {
     const body = c.req.valid('json');
     const readingState = deps.readingService.saveReadingState({
       userId: auth.userId,
+      libraryId: auth.libraryId,
+      isAdmin: auth.isAdmin,
       bookId,
       status: body.status,
       rating: body.rating,

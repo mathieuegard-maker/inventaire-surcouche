@@ -440,6 +440,8 @@ export class SocialService {
         );
 
         if (input.mode === 'move') {
+          // Préserve l'accès au livre manuel privé déplacé vers le nouveau foyer (BB-01)
+          this.catalogRepo.transferPrivateBookLibrary(bookId, lib.id, newLibraryId, now);
           // Déplacement silencieux des réservations cadeaux (zéro spoiler!)
           if (lr.status === 'wish') {
             this.socialRepo.moveReservationToLibrary(lib.id, newLibraryId, bookId);

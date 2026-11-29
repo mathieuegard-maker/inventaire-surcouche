@@ -33,6 +33,7 @@ import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import type { UserRepository } from '../repositories/user.repo';
 import { BookIdentifierService } from './acquisition/book-identifier.service';
+import { assertSafePublicUrl, type DnsLookupFn } from '../utils/ssrf-guard.util';
 import type { CoverService } from './cover.service';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { LibraryService } from './library.service';
@@ -294,6 +295,13 @@ export class PhotoAiService {
     reason: string;
     clientIp: string;
   }) => void;
+  private readonly dnsLookup?: DnsLookupFn;
+  private readonly onSsrfBlocked?: (info: {
+    userId: string;
+    url: string;
+    route: string;
+    clientIp: string;
+  }) => void;
 
   constructor(deps: {
     config: ServerConfig;
@@ -323,6 +331,13 @@ export class PhotoAiService {
       reason: string;
       clientIp: string;
     }) => void;
+    dnsLookup?: DnsLookupFn;
+    onSsrfBlocked?: (info: {
+      userId: string;
+      url: string;
+      route: string;
+      clientIp: string;
+    }) => void;
   }) {
     this.config = deps.config;
     this.gemini = deps.gemini;
@@ -339,6 +354,8 @@ export class PhotoAiService {
     this.onNotifyUser = deps.onNotifyUser;
     this.onCreateSeparateIntegral = deps.onCreateSeparateIntegral;
     this.onQuotaBypassAttempt = deps.onQuotaBypassAttempt;
+    this.dnsLookup = deps.dnsLookup;
+    this.onSsrfBlocked = deps.onSsrfBlocked;
   }
 
   private assertOwnedJob(jobId: string, _userId: string, libraryId: string): BackgroundJobRow {
@@ -2010,11 +2027,12 @@ export class PhotoAiService {
   /**
    * Persiste sur le serveur l'arbitrage d'un item (sélection, œuvre/édition choisie, couverture Couche 3, intégrale, ignoré).
    */
-  updateItemArbitration(input: {
+  async updateItemArbitration(input: {
     userId: string;
     libraryId: string;
     jobId: string;
     itemId: string;
+    clientIp?: string;
     patch: {
       selected?: boolean;
       ignored?: boolean;
@@ -2025,7 +2043,7 @@ export class PhotoAiService {
       integralMode?: 'create_separate' | 'convert_self';
       includedVolumes?: string[];
     };
-  }): BackgroundJobView {
+  }): Promise<BackgroundJobView> {
     const row = this.assertOwnedJob(input.jobId, input.userId, input.libraryId);
     const result = this.parseResult(row);
     const item = result.items.find((it) => it.id === input.itemId);
@@ -2087,14 +2105,34 @@ export class PhotoAiService {
       }
     }
     if (input.patch.selectedCoverUrl !== undefined) {
-      item.selectedCoverUrl = input.patch.selectedCoverUrl;
+      const candidateUrl = input.patch.selectedCoverUrl;
+      if (candidateUrl && !candidateUrl.startsWith('/api/covers/')) {
+        // BB-06 : toute URL externe fournie sur un item Photo IA passe immédiatement la garde SSRF + alerte admin
+        try {
+          await assertSafePublicUrl(candidateUrl, {
+            allowHttp: true,
+            dnsLookup: this.dnsLookup
+          });
+        } catch (err) {
+          if (err instanceof AppError && err.code === 'SSRF_BLOCKED_URL') {
+            this.onSsrfBlocked?.({
+              userId: input.userId,
+              url: candidateUrl,
+              route: `/api/jobs/photo/${input.jobId}/items/${input.itemId}`,
+              clientIp: input.clientIp ?? 'local'
+            });
+          }
+          throw err;
+        }
+      }
+      item.selectedCoverUrl = candidateUrl;
       if (
-        input.patch.selectedCoverUrl &&
-        input.patch.selectedCoverUrl.startsWith('/api/covers/') &&
+        candidateUrl &&
+        candidateUrl.startsWith('/api/covers/') &&
         input.patch.selectedCoverKey === undefined
       ) {
-        item.selectedCoverKey = input.patch.selectedCoverUrl.slice('/api/covers/'.length);
-      } else if (!input.patch.selectedCoverUrl && input.patch.selectedCoverKey === undefined) {
+        item.selectedCoverKey = candidateUrl.slice('/api/covers/'.length);
+      } else if (!candidateUrl && input.patch.selectedCoverKey === undefined) {
         item.selectedCoverKey = null;
       }
     }
