@@ -182,9 +182,12 @@ describe('Dictée vocale IA — Helpers purs & Connecteur Gemini Audio', () => {
       PREFERRED_VOICE_TRANSCRIBE_MODELS[0],
       PREFERRED_VOICE_TRANSCRIBE_MODELS[1]
     ]);
-    // Vérifie que `gemini-flash-latest` (2.5 Flash) coupe bien le dynamic thinking via `thinkingBudget: 0`
-    const firstGenCfg = sentBodies[0]?.generationConfig as { thinkingConfig?: { thinkingBudget?: number } } | undefined;
-    expect(firstGenCfg?.thinkingConfig?.thinkingBudget).toBe(0);
+    // Vérifie que `gemini-3-flash-preview` est en tête avec `thinkingLevel: 'minimal'`
+    expect(PREFERRED_VOICE_TRANSCRIBE_MODELS[0]).toBe('gemini-3-flash-preview');
+    const firstGenCfg = sentBodies[0]?.generationConfig as
+      | { thinkingConfig?: { thinkingLevel?: string; thinkingBudget?: number } }
+      | undefined;
+    expect(firstGenCfg?.thinkingConfig?.thinkingLevel).toBe('minimal');
     expect(capturedModel).toBe(PREFERRED_VOICE_TRANSCRIBE_MODELS[1]);
     expect(chunks).toEqual(['J’ai tous les Astérix ', 'sauf le tome 21.']);
     expect(transcript).toBe('J’ai tous les Astérix sauf le tome 21.');
@@ -531,7 +534,7 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
       primaryAuthors: ['René Goscinny', 'Albert Uderzo'],
       wikidataQid: null,
       bnfEnsembleIds: [],
-      now
+      now: '2024-01-01T00:00:00.000Z'
     });
     const astVols = [
       { id: 'bk_ast_1', num: 1, title: 'Astérix le Gaulois', isbn: '9782012101333' },
@@ -782,12 +785,19 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
     const syncRes = await appCtx.app.request('/api/sync/pull', { headers: { Cookie: cookieA } });
     const syncData = (await syncRes.json()) as {
       books: Array<{ id: string; title: string; ownershipStatus: string; volumeNumber: number | null }>;
+      series: Array<{ id: string; canonicalName: string; updatedAt: string }>;
     };
     const owned = syncData.books.filter((b) => b.ownershipStatus === 'owned');
     expect(owned).toHaveLength(8);
     expect(owned.some((b) => b.id === 'bk_ast_21')).toBe(false);
     expect(owned.some((b) => b.id === 'bk_dune_2')).toBe(false);
     expect(owned.some((b) => b.title === 'Le Petit Prince')).toBe(true);
+
+    // Vérifie le tri « Récent » des séries : `ser_asterix` (créée en 2024 au Catalogue Central)
+    // doit porter la date d'ajout récente du foyer (> 2025) pour remonter tout en haut !
+    const asterixSeries = syncData.series.find((s) => s.id === 'ser_asterix');
+    expect(asterixSeries).toBeTruthy();
+    expect(asterixSeries!.updatedAt > '2025-01-01T00:00:00.000Z').toBe(true);
 
     // 7. Vérifie la journalisation complète dans pipeline_logs (transcription brute, texte corrigé, intentions JSON, court-circuit local)
     const voiceLogs = db.all<{ stage: string; step: string; payload_json: string | null }>(

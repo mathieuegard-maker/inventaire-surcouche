@@ -77,17 +77,18 @@ export const PREFERRED_GEMINI_MODELS = [
 ] as const;
 
 /**
- * Pour la transcription audio pure (sans thinking), on privilégie les modèles Flash les plus rapides
- * et généreux en quota RPD gratuit afin de préserver `gemini-3-flash-preview` pour l'analyse complexe.
+ * Pour la transcription audio en streaming, on privilégie `gemini-3-flash-preview` (rapide + fidèle sur les noms propres)
+ * suivi de `gemini-3.1-flash-lite*` (`gemini-flash-latest` en dernier recours car sujet à des timeouts en SSE audio).
  */
 export const PREFERRED_VOICE_TRANSCRIBE_MODELS = [
-  'gemini-flash-latest',
+  'gemini-3-flash-preview',
   'gemini-3.1-flash-lite-preview',
   'gemini-3.1-flash-lite',
-  'gemini-3-flash-preview'
+  'gemini-flash-latest'
 ] as const;
 
 const GEMINI_TIMEOUT_MS = 55_000;
+const VOICE_TRANSCRIBE_ATTEMPT_TIMEOUT_MS = 18_000;
 const TILT_DELTA_THRESHOLD = 35;
 
 const SHELF_RESPONSE_SCHEMA = {
@@ -883,15 +884,15 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
       for (const modelId of PREFERRED_VOICE_TRANSCRIBE_MODELS) {
         const endpoint = useStream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:${endpoint}key=${encodeURIComponent(cleanKey)}`;
+        let attemptStart = Date.now();
 
         try {
-          let attemptStart = Date.now();
           let enhancedUsed = true;
           let res = await fetchImpl(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: buildTranscribeBody(modelId, true),
-            signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS)
+            signal: AbortSignal.timeout(VOICE_TRANSCRIBE_ATTEMPT_TIMEOUT_MS)
           });
 
           if (res.status === 400) {
@@ -909,7 +910,7 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: buildTranscribeBody(modelId, false),
-              signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS)
+              signal: AbortSignal.timeout(VOICE_TRANSCRIBE_ATTEMPT_TIMEOUT_MS)
             });
           }
 
@@ -975,7 +976,7 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
             modelId,
             enhanced: true,
             status: 0,
-            durationMs: 0,
+            durationMs: Date.now() - attemptStart,
             error: lastErrorText.slice(0, 200)
           });
         }

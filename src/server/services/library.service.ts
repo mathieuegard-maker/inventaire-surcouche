@@ -248,12 +248,22 @@ export class LibraryService {
       }
 
       const visibleSeriesViews: BookView[] = [];
+      let latestOwnedUpdatedAt: string | null = null;
+      let latestActiveUpdatedAt: string | null = null;
       for (const bRow of catalogSeriesBooks) {
         const lr = libRowByBookId.get(bRow.id) ?? this.libraryRepo.findLibraryBook(libraryId, bRow.id);
         const ov = parseOverrides(lr?.overrides_json);
         if (ov.oneShotForced) continue;
         if (ov.seriesId && ov.seriesId !== sId) continue;
         if ((ov.hiddenSeriesIds ?? []).includes(sId)) continue;
+        if (lr && !lr.deleted_at) {
+          if (!latestActiveUpdatedAt || lr.updated_at > latestActiveUpdatedAt) {
+            latestActiveUpdatedAt = lr.updated_at;
+          }
+          if (lr.status === 'owned' && (!latestOwnedUpdatedAt || lr.updated_at > latestOwnedUpdatedAt)) {
+            latestOwnedUpdatedAt = lr.updated_at;
+          }
+        }
         visibleSeriesViews.push(
           this.ingestionService.buildMergedBookView(bRow, lr, {
             coherentCoverKey: getCoherentCoverKey(sId, bRow.id)
@@ -276,6 +286,10 @@ export class LibraryService {
         unitaryViews.find((b) => b.coverUrl) ??
         annotatedSeriesViews.find((b) => b.coverUrl);
 
+      // Date d'activité côté foyer (pour le tri « Récent » de l'onglet Séries) :
+      // reflète le dernier tome possédé/ajouté par le foyer plutôt que la date figée du Catalogue Central.
+      const seriesUpdatedAt = latestOwnedUpdatedAt ?? latestActiveUpdatedAt ?? sRow.updated_at;
+
       seriesViews.push({
         id: sRow.id,
         franchiseId: sRow.franchise_id,
@@ -288,7 +302,7 @@ export class LibraryService {
         knownVolumesCount,
         ownedCount,
         coverUrl: coverBook?.coverUrl ?? null,
-        updatedAt: sRow.updated_at
+        updatedAt: seriesUpdatedAt
       });
     }
 
