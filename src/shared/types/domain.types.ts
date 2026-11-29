@@ -33,6 +33,8 @@ export type BackgroundJobType =
   | 'photo_ocr'
   | 'photo_retry_item'
   | 'photo_commit'
+  | 'voice_ai'
+  | 'voice_commit'
   | 'series_expand'
   | 'series_enrich_volumes'
   | 'series_apply_edition_covers'
@@ -43,7 +45,14 @@ export type BackgroundJobStatus = 'pending' | 'running' | 'done' | 'error';
 export type NotificationFrequency = 'off' | 'daily' | 'weekly' | 'monthly';
 export type NotificationChannel = 'push' | 'email' | 'both';
 
-export type AcquisitionChannel = 'barcode_simple' | 'barcode_burst' | 'manual_isbn' | 'text_search' | 'photo_ai' | 'import';
+export type AcquisitionChannel =
+  | 'barcode_simple'
+  | 'barcode_burst'
+  | 'manual_isbn'
+  | 'text_search'
+  | 'photo_ai'
+  | 'voice_ai'
+  | 'import';
 
 /**
  * Surcharges privées verrouillées par le Foyer (Couche 3 > Couche 2 > Couche 1).
@@ -594,4 +603,123 @@ export interface AdminBenchmarkGradedReport {
   byProfile: BenchmarkRateBucket[];
   seriesAudit: BenchmarkSeriesAuditEntry[];
   items: BenchmarkGradedItem[];
+}
+
+// ==================== DICTÉE VOCALE IA ====================
+
+export type VoiceIntentMediaHint = 'BD' | 'Manga' | 'Comics' | 'Roman' | 'Jeunesse' | 'Essai' | 'Autre';
+export type VoiceSeriesSelectionMode = 'all' | 'all_except' | 'include_list';
+
+export interface VoiceExcludedTitleHint {
+  volume?: string;
+  title: string;
+}
+
+export interface VoiceSeriesRangeIntent {
+  kind: 'series_range';
+  series: string;
+  author?: string;
+  mediaHint?: VoiceIntentMediaHint;
+  selectionMode: VoiceSeriesSelectionMode;
+  includedVolumes?: string[];
+  excludedVolumes?: string[];
+  excludedTitleHints?: VoiceExcludedTitleHint[];
+  isIntegral?: boolean;
+  notes?: string;
+  confidence: 'high' | 'medium' | 'low';
+}
+
+export interface VoiceSingleBookIntent {
+  kind: 'single_book';
+  title: string;
+  series?: string;
+  volumeNumber?: string;
+  author?: string;
+  publisher?: string;
+  mediaHint?: VoiceIntentMediaHint;
+  isIntegral?: boolean;
+  includedVolumes?: string[];
+  notes?: string;
+  confidence: 'high' | 'medium' | 'low';
+}
+
+export type VoiceExtractedEntry = VoiceSeriesRangeIntent | VoiceSingleBookIntent;
+
+export interface VoiceSeriesVolumeOption {
+  volumeNumber: number | null;
+  volumeLabel: string;
+  title: string;
+  bookId?: string | null;
+  isbn13?: string | null;
+  coverUrl?: string | null;
+  alreadyStatus: OwnershipStatus;
+  isHorsSerie?: boolean;
+  source: 'local' | 'wikidata' | 'bnf' | 'inventaire' | 'hint';
+}
+
+export interface VoiceSeriesOption {
+  id: string;
+  seriesId?: string | null;
+  canonicalName: string;
+  editionSignature?: string | null;
+  mediaFamily: 'graphic' | 'prose' | 'neutral';
+  authors: string[];
+  publisher?: string | null;
+  wikidataQid?: string | null;
+  coverUrl?: string | null;
+  volumes: VoiceSeriesVolumeOption[];
+  source: 'local' | 'wikidata' | 'bnf';
+}
+
+export interface VoiceBookCandidateOption {
+  bookId?: string | null;
+  isbn13: string;
+  title: string;
+  seriesName: string | null;
+  volumeNumber: string | null;
+  authors: string[];
+  publisher: string | null;
+  publishYear: string | null;
+  coverUrl: string | null;
+  isIntegral?: boolean;
+  includedVolumes?: string[];
+  mainCategory?: BookMainCategory;
+  source: string;
+}
+
+export interface VoiceResolvedSeriesItem {
+  id: string;
+  kind: 'series';
+  rawIntent: VoiceSeriesRangeIntent;
+  status: 'identified' | 'doubt' | 'unresolved';
+  seriesOptions: VoiceSeriesOption[];
+  selectedSeriesOptionId: string | null;
+  /** Liste des `volumeLabel` sélectionnés pour ajout (manquants simplement absents / décochés). */
+  selectedVolumes: string[];
+  ignored: boolean;
+  warningMessage?: string | null;
+  committedCount?: number;
+}
+
+export interface VoiceResolvedBookItem {
+  id: string;
+  kind: 'book';
+  rawIntent: VoiceSingleBookIntent;
+  status: 'identified' | 'doubt' | 'unresolved';
+  options: VoiceBookCandidateOption[];
+  selectedOptionIsbn13: string | null;
+  selected: boolean;
+  ignored: boolean;
+  alreadyStatus: OwnershipStatus;
+  committedBookId?: string | null;
+}
+
+export type VoiceResolvedItem = VoiceResolvedSeriesItem | VoiceResolvedBookItem;
+
+export interface VoiceJobResultPayload {
+  transcript: string;
+  items: VoiceResolvedItem[];
+  committedAt?: string | null;
+  committedCount?: number;
+  unresolvedLabels?: string[];
 }

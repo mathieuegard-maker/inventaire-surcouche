@@ -10,7 +10,7 @@ import { useJobsStore } from './jobs.store';
 import { useLibraryStore } from './library.store';
 import { useAuthStore } from './auth.store';
 
-export type ScanTab = 'photo' | 'burst' | 'simple' | 'search' | 'import';
+export type ScanTab = 'photo' | 'voice' | 'burst' | 'simple' | 'search' | 'import';
 
 export interface PhotoCoverOption {
   coverKey: string | null;

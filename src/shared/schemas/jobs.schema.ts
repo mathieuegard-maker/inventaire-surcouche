@@ -34,3 +34,38 @@ export const commitPhotoJobSchema = z.object({
   async: z.boolean().optional(),
   archiveAfterCommit: z.boolean().optional().default(true)
 });
+
+// ==================== DICTÉE VOCALE IA ====================
+
+export const transcribeVoiceSchema = z.object({
+  audioDataUrl: z
+    .string()
+    .regex(/^data:audio\/[a-zA-Z0-9.+-]+(?:;[^,]+)*;base64,[A-Za-z0-9+/=\s]+$/, 'Format audio data URL invalide.')
+    .max(12_000_000),
+  mimeType: z
+    .string()
+    .trim()
+    .regex(/^audio\/[a-zA-Z0-9.+-]+(?:;\s*codecs=[^;\s]+)?$/i, 'Type MIME audio non pris en charge.')
+    .max(80)
+    .default('audio/webm'),
+  sessionToken: z.string().trim().min(8).max(80).optional(),
+  durationSec: z.number().min(0.5).max(360).optional()
+});
+
+export const createVoiceAnalyzeJobSchema = z.object({
+  transcript: z.string().trim().min(2).max(15_000),
+  sessionToken: z.string().trim().min(8).max(80).optional()
+});
+
+export const updateVoiceJobItemSchema = z.object({
+  selectedSeriesOptionId: z.string().trim().max(120).nullable().optional(),
+  selectedVolumes: z.array(z.string().trim().min(1).max(32)).max(400).optional(),
+  selectedOptionIsbn13: z.string().trim().max(32).nullable().optional(),
+  selected: z.boolean().optional(),
+  ignored: z.boolean().optional()
+});
+
+export const commitVoiceJobSchema = z.object({
+  targetStatus: z.enum(['owned', 'wish']).default('owned'),
+  archiveAfterCommit: z.boolean().optional().default(false)
+});

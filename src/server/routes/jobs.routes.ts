@@ -5,14 +5,21 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import {
   commitPhotoJobSchema,
+  commitVoiceJobSchema,
   createPhotoJobSchema,
+  createVoiceAnalyzeJobSchema,
   retryPhotoItemBnfSchema,
-  updatePhotoJobItemSchema
+  transcribeVoiceSchema,
+  updatePhotoJobItemSchema,
+  updateVoiceJobItemSchema
 } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
 import { AppError } from '../middleware/error.middleware';
+import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
 import type { JobRepository } from '../repositories/job.repo';
 import type { PhotoAiService } from '../services/photo-ai.service';
+import type { SecurityMonitorService } from '../services/security-monitor.service';
+import type { VoiceAiService } from '../services/voice-ai.service';
 import { extractClientIp } from '../utils/ssrf-guard.util';
 import { mapJobRowToView, type BackgroundWorker } from '../workers/background-worker';
 
@@ -22,11 +29,34 @@ export function createJobsRoutes(deps: {
   jobRepo: JobRepository;
   worker: BackgroundWorker;
   photoAiService: PhotoAiService;
+  voiceAiService: VoiceAiService;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
   registerSseDisconnector?: (fn: (userId: string) => void) => void;
+  rateLimitEnabled?: boolean;
+  securityMonitor?: SecurityMonitorService;
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
   const activeSseByUser = new Map<string, Set<() => void>>();
+
+  const voiceRateLimit = createRateLimitMiddleware({
+    scope: 'voice_ai',
+    enabled: deps.rateLimitEnabled,
+    windowMs: 15 * 60 * 1000,
+    maxRequests: 30,
+    keyResolver: (c) => {
+      const auth = (c.get as (k: string) => { userId?: string } | undefined)('auth');
+      return auth?.userId ? `u:${auth.userId}` : extractClientIp((n) => c.req.header(n));
+    },
+    onBlocked: (info) => {
+      deps.securityMonitor?.recordEvent({
+        eventType: 'RESOURCE_RATE_LIMITED',
+        severity: 'medium',
+        clientIp: info.clientIp,
+        route: info.route,
+        details: { scope: info.scope, count: info.count }
+      });
+    }
+  });
 
   // BB-07 : permet de couper immédiatement les flux SSE ouverts lors d'un bannissement ou révocation de sessions
   deps.registerSseDisconnector?.((userId: string) => {
@@ -306,6 +336,135 @@ export function createJobsRoutes(deps: {
       jobId
     });
     return c.json({ ok: true });
+  });
+
+  // ==================== DICTÉE VOCALE IA 100 % SERVEUR ====================
+
+  router.post('/voice/transcribe', voiceRateLimit, zValidator('json', transcribeVoiceSchema), async (c) => {
+    const auth = c.get('auth')!;
+    const body = c.req.valid('json');
+    const accept = (c.req.header('accept') || '').toLowerCase();
+
+    // Streaming SSE mot à mot quand demandé par le client navigateur
+    if (accept.includes('text/event-stream')) {
+      const encoder = new TextEncoder();
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          const send = (eventName: string, data: unknown) => {
+            try {
+              controller.enqueue(encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`));
+            } catch {
+              // flux déjà fermé par le client
+            }
+          };
+
+          try {
+            const outcome = await deps.voiceAiService.transcribeAudio({
+              userId: auth.userId,
+              libraryId: auth.libraryId,
+              isAdmin: auth.isAdmin,
+              audioDataUrl: body.audioDataUrl,
+              mimeType: body.mimeType,
+              sessionToken: body.sessionToken,
+              onChunk: (chunkText) => {
+                send('chunk', { text: chunkText });
+              }
+            });
+            send('done', {
+              ok: true,
+              transcript: outcome.transcript,
+              sessionToken: outcome.sessionToken,
+              quota: outcome.quota
+            });
+          } catch (err) {
+            const code = err instanceof AppError ? err.code : 'VOICE_TRANSCRIBE_FAILED';
+            const message = err instanceof Error ? err.message : 'Erreur lors de la transcription vocale.';
+            send('error', { code, message });
+          } finally {
+            try {
+              controller.close();
+            } catch {
+              // déjà fermé
+            }
+          }
+        }
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no'
+        }
+      });
+    }
+
+    const outcome = await deps.voiceAiService.transcribeAudio({
+      userId: auth.userId,
+      libraryId: auth.libraryId,
+      isAdmin: auth.isAdmin,
+      audioDataUrl: body.audioDataUrl,
+      mimeType: body.mimeType,
+      sessionToken: body.sessionToken
+    });
+    return c.json({ ok: true, ...outcome });
+  });
+
+  router.post('/voice/analyze', voiceRateLimit, zValidator('json', createVoiceAnalyzeJobSchema), (c) => {
+    const auth = c.get('auth')!;
+    const body = c.req.valid('json');
+    const created = deps.voiceAiService.createAnalyzeJob({
+      userId: auth.userId,
+      libraryId: auth.libraryId,
+      isAdmin: auth.isAdmin,
+      transcript: body.transcript,
+      sessionToken: body.sessionToken
+    });
+    deps.worker.nudge();
+    return c.json({ ok: true, ...created }, 201);
+  });
+
+  router.patch('/voice/:jobId/items/:itemId', zValidator('json', updateVoiceJobItemSchema), (c) => {
+    const auth = c.get('auth')!;
+    const jobId = c.req.param('jobId');
+    const itemId = c.req.param('itemId');
+    const patch = c.req.valid('json');
+    const job = deps.voiceAiService.updateItemArbitration({
+      libraryId: auth.libraryId,
+      jobId,
+      itemId,
+      patch
+    });
+    return c.json({ ok: true, job });
+  });
+
+  router.post('/voice/:jobId/commit', zValidator('json', commitVoiceJobSchema), (c) => {
+    const auth = c.get('auth')!;
+    const jobId = c.req.param('jobId');
+    const body = c.req.valid('json');
+    const outcome = deps.voiceAiService.commitVoiceJob({
+      userId: auth.userId,
+      libraryId: auth.libraryId,
+      jobId,
+      targetStatus: body.targetStatus,
+      archiveAfterCommit: body.archiveAfterCommit
+    });
+    if (outcome.queued) {
+      deps.worker.nudge();
+    }
+    return c.json({ ok: true, ...outcome });
+  });
+
+  router.post('/voice/:jobId/archive', (c) => {
+    const auth = c.get('auth')!;
+    const jobId = c.req.param('jobId');
+    const job = deps.voiceAiService.archiveVoiceJob({
+      libraryId: auth.libraryId,
+      jobId
+    });
+    return c.json({ ok: true, job });
   });
 
   return router;

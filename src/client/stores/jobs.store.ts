@@ -39,6 +39,20 @@ export const useJobsStore = defineStore('jobs', () => {
     jobs.value.find((j) => j.type === 'photo_commit' && (j.status === 'pending' || j.status === 'running')) ?? null
   );
 
+  const activeVoiceJobs = computed(() =>
+    jobs.value.filter((j) => j.type === 'voice_ai' && !j.archivedAt)
+  );
+
+  const latestVoiceJob = computed(() => {
+    const running = activeVoiceJobs.value.find((j) => j.status === 'running' || j.status === 'pending');
+    if (running) return running;
+    return activeVoiceJobs.value[0] ?? null;
+  });
+
+  const activeVoiceCommitJob = computed(() =>
+    jobs.value.find((j) => j.type === 'voice_commit' && (j.status === 'pending' || j.status === 'running')) ?? null
+  );
+
   const latestCollectionImportJob = computed(() =>
     jobs.value.find((j) => j.type === 'collection_import') ?? null
   );
@@ -85,6 +99,7 @@ export const useJobsStore = defineStore('jobs', () => {
 
     if (
       (incoming.type === 'photo_commit' ||
+        incoming.type === 'voice_commit' ||
         incoming.type === 'series_expand' ||
         incoming.type === 'series_enrich_volumes' ||
         incoming.type === 'series_apply_edition_covers' ||
@@ -143,6 +158,7 @@ export const useJobsStore = defineStore('jobs', () => {
                 (j) =>
                   (j.status === 'pending' || j.status === 'running') &&
                   (j.type === 'photo_commit' ||
+                    j.type === 'voice_commit' ||
                     j.type === 'series_expand' ||
                     j.type === 'series_enrich_volumes' ||
                     j.type === 'series_apply_edition_covers' ||
@@ -207,6 +223,9 @@ export const useJobsStore = defineStore('jobs', () => {
     hasRunningJobs,
     latestPhotoJob,
     activePhotoCommitJob,
+    activeVoiceJobs,
+    latestVoiceJob,
+    activeVoiceCommitJob,
     latestCollectionImportJob,
     activeCollectionImportJob,
     activeSeriesEnrichJob,

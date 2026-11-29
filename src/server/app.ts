@@ -40,6 +40,7 @@ import { LibraryService } from './services/library.service';
 import { SyncService } from './services/sync.service';
 import { ReadingService } from './services/reading.service';
 import { PhotoAiService } from './services/photo-ai.service';
+import { VoiceAiService } from './services/voice-ai.service';
 import { SearchService } from './services/search.service';
 import { SeriesManagementService } from './services/series-management.service';
 import { SeriesCoverEditionService } from './services/series-cover-edition.service';
@@ -100,7 +101,7 @@ export function createApp(options: CreateAppOptions) {
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('X-Frame-Options', 'DENY');
     c.header('Referrer-Policy', 'strict-origin-when-cross-origin');
-    c.header('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+    c.header('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
     if (c.req.header('x-forwarded-proto') === 'https' || options.config.nodeEnv === 'production') {
       c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
@@ -160,6 +161,7 @@ export function createApp(options: CreateAppOptions) {
   const LARGE_BODY_ROUTES = new Set([
     '/api/covers/upload',
     '/api/jobs/photo',
+    '/api/jobs/voice/transcribe',
     '/api/me/import',
     '/api/me/import/preview',
     '/api/admin/import-benchmarks/pending-ground-truth'
@@ -376,6 +378,21 @@ export function createApp(options: CreateAppOptions) {
     bookIdentifier
   });
 
+  const voiceAiService = new VoiceAiService({
+    config: options.config,
+    gemini,
+    connectors,
+    userRepo,
+    catalogRepo,
+    libraryRepo,
+    jobRepo,
+    ingestionService,
+    libraryService,
+    photoAiService,
+    bookIdentifier,
+    onJobChanged: (row) => worker.notifyJobRow(row)
+  });
+
   const seriesCoverEditionService = new SeriesCoverEditionService({
     db: options.db,
     catalogRepo,
@@ -459,6 +476,12 @@ export function createApp(options: CreateAppOptions) {
   });
   worker.registerHandler('photo_commit', async (ctx) => {
     return photoAiService.executePhotoCommitJob(ctx);
+  });
+  worker.registerHandler('voice_ai', async (ctx) => {
+    return voiceAiService.executeVoiceAnalyzeJob(ctx);
+  });
+  worker.registerHandler('voice_commit', async (ctx) => {
+    return voiceAiService.executeVoiceCommitJob(ctx);
   });
   worker.registerHandler('collection_import', async (ctx) => {
     return collectionImportService.executeCollectionImportJob(ctx);
@@ -599,6 +622,7 @@ export function createApp(options: CreateAppOptions) {
     loanService,
     readingService,
     photoAiService,
+    voiceAiService,
     searchService,
     seriesManagementService,
     seriesCoverEditionService,

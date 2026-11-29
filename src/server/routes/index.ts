@@ -14,6 +14,7 @@ import type { LibraryService } from '../services/library.service';
 import type { LoanService } from '../services/loan.service';
 import type { ReadingService } from '../services/reading.service';
 import type { PhotoAiService } from '../services/photo-ai.service';
+import type { VoiceAiService } from '../services/voice-ai.service';
 import type { SearchService } from '../services/search.service';
 import type { SeriesManagementService } from '../services/series-management.service';
 import type { SeriesCoverEditionService } from '../services/series-cover-edition.service';
@@ -57,6 +58,7 @@ export interface ApiRouterDeps {
   loanService: LoanService;
   readingService: ReadingService;
   photoAiService: PhotoAiService;
+  voiceAiService: VoiceAiService;
   searchService: SearchService;
   seriesManagementService: SeriesManagementService;
   seriesCoverEditionService: SeriesCoverEditionService;
@@ -137,8 +139,11 @@ export function createApiRouter(deps: ApiRouterDeps) {
       jobRepo: deps.jobRepo,
       worker: deps.worker,
       photoAiService: deps.photoAiService,
+      voiceAiService: deps.voiceAiService,
       requireAuth,
-      registerSseDisconnector: deps.registerSseDisconnector
+      registerSseDisconnector: deps.registerSseDisconnector,
+      rateLimitEnabled: deps.rateLimitEnabled,
+      securityMonitor: deps.securityMonitor
     })
   );
   api.route(

@@ -9,6 +9,7 @@ import {
   Camera,
   Clock,
   Image as ImageIcon,
+  Mic,
   PlusCircle,
   QrCode,
   RefreshCw,
@@ -30,6 +31,7 @@ import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
 import LendModal from '../components/modals/LendModal.vue';
 import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
 import CollectionImportPanel from '../components/import/CollectionImportPanel.vue';
+import VoiceDictationPanel from '../components/scan/VoiceDictationPanel.vue';
 import { useScanStore, type PhotoJobItem, type PhotoJobResultPayload, type ScanTab } from '../stores/scan.store';
 import { useJobsStore } from '../stores/jobs.store';
 import { useLibraryStore } from '../stores/library.store';
@@ -49,7 +51,7 @@ const libraryStore = useLibraryStore();
 const authStore = useAuthStore();
 const uiStore = useUiStore();
 
-const validTabs: ScanTab[] = ['photo', 'burst', 'simple', 'search', 'import'];
+const validTabs: ScanTab[] = ['photo', 'voice', 'burst', 'simple', 'search', 'import'];
 
 const burstCameraOpen = ref(false);
 const simpleCameraOpen = ref(false);
@@ -715,6 +717,18 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
         type="button"
         role="tab"
         class="scan-mode-btn"
+        :class="{ 'scan-mode-btn--active': scanStore.activeTab === 'voice' }"
+        :aria-selected="scanStore.activeTab === 'voice'"
+        @click="selectTab('voice')"
+      >
+        <Mic :size="17" aria-hidden="true" />
+        <span>{{ t('scan.tabVoice') }}</span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        class="scan-mode-btn"
         :class="{ 'scan-mode-btn--active': scanStore.activeTab === 'burst' }"
         :aria-selected="scanStore.activeTab === 'burst'"
         @click="selectTab('burst')"
@@ -1236,6 +1250,9 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
         </template>
       </BaseModal>
     </div>
+
+    <!-- ==================== ONGLET 1B : DICTÉE VOCALE IA 100 % SERVEUR ==================== -->
+    <VoiceDictationPanel v-else-if="scanStore.activeTab === 'voice'" />
 
     <!-- ==================== ONGLET 2 : MODE RAFALE ==================== -->
     <div v-else-if="scanStore.activeTab === 'burst'" class="ds-stack">
