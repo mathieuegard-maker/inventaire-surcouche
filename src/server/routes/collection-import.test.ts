@@ -1085,4 +1085,354 @@ describe('POST /api/me/import — Import CSV / JSON / Excel (.xlsx) à pivot ISB
     expect(csvText).toContain('Ouvrage Introuvable Total');
     expect(csvText).not.toContain('La Marque du diable');
   });
+
+  it('v2.19.0 — POST /api/books/lookup interroge toutes les sources sur ISBN (Google Books/Inventaire si absent BnF), rejette les hallucinations d’import, privilégie FR-first et rattache les notices préliminaires (Alix T.45) en Couche 3 jusque dans getBookDetail', async () => {
+    const db2 = new SqliteDatabaseAdapter(':memory:');
+    applySqlMigrations(db2, path.resolve(process.cwd(), 'migrations'));
+    const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-v219-'));
+    const covers2 = path.join(tmp2, 'covers');
+    fs.mkdirSync(covers2, { recursive: true });
+
+    try {
+      const mock2: BibliographicConnectors = {
+        bnf: {
+          async lookupByIsbn(isbn13) {
+            // Alix T.44 (notice complète BnF créant la série Alix — clé ISBN-13 valide)
+            if (isbn13 === '9782203251236') {
+              return {
+                source: 'bnf',
+                isbn13,
+                title: 'Le royaume interdit',
+                seriesName: 'Alix',
+                seriesLinkKind: 'marc_ensemble_460',
+                volumeNumber: '44',
+                authors: ['Roger Seiter', 'Marc Jailloux'],
+                scriptwriters: [],
+                illustrators: [],
+                publisher: 'Casterman',
+                language: 'fre',
+                rawSubjects: ['Bandes dessinées']
+              };
+            }
+            // Alix T.45 (notice préliminaire 2026 938$n=COM : AUCUNE série ni tome !)
+            if (isbn13 === '9782203292970') {
+              return {
+                source: 'bnf',
+                isbn13,
+                title: 'Le secret de César',
+                authors: ['Marc Jailloux', 'Roger Seiter'],
+                scriptwriters: [],
+                illustrators: [],
+                publisher: 'Casterman',
+                publishYear: '2026',
+                language: 'fre',
+                rawSubjects: []
+              };
+            }
+            // Châteaux Bordeaux T.2 sans ligature (L'oenologue vs L'œnologue)
+            if (isbn13 === '9782723484541') {
+              return {
+                source: 'bnf',
+                isbn13,
+                title: "L'oenologue",
+                seriesName: 'Châteaux Bordeaux',
+                seriesLinkKind: 'marc_ensemble_460',
+                volumeNumber: '2',
+                authors: ['Éric Corbeyran', 'Espé'],
+                scriptwriters: [],
+                illustrators: [],
+                publisher: 'Glénat',
+                language: 'fre',
+                rawSubjects: ['Bandes dessinées']
+              };
+            }
+            return null;
+          },
+          async searchByTitleAndAuthor(title) {
+            const q = title.toLowerCase();
+            if (q.includes('ailleurs')) {
+              return [
+                {
+                  source: 'bnf',
+                  isbn13: '9782487369979',
+                  title: "Une fleur venue d'ailleurs",
+                  authors: ['Syuu', 'Mahoro Nishino'],
+                  scriptwriters: [],
+                  illustrators: [],
+                  publisher: 'Mahô éditions',
+                  language: 'fre',
+                  rawSubjects: ['Manga']
+                }
+              ];
+            }
+            if (q.includes('ange') || q.includes('pierre')) {
+              return [
+                {
+                  source: 'bnf',
+                  isbn13: '9788408081180',
+                  title: 'El juego del ángel',
+                  seriesName: 'Le Cimetière des livres oubliés',
+                  volumeNumber: '2',
+                  authors: ['Carlos Ruiz Zafón'],
+                  scriptwriters: [],
+                  illustrators: [],
+                  publisher: 'Planeta',
+                  language: 'es',
+                  rawSubjects: ['Roman']
+                }
+              ];
+            }
+            if (q.includes('bernard prince') || q.includes('frontiere')) {
+              return [
+                {
+                  source: 'bnf',
+                  isbn13: '9782205012620',
+                  title: 'Le Port des fous',
+                  seriesName: 'Bernard Prince',
+                  seriesLinkKind: 'marc_ensemble_460',
+                  volumeNumber: '3',
+                  authors: ['Greg', 'Hermann'],
+                  scriptwriters: [],
+                  illustrators: [],
+                  publisher: 'Dargaud',
+                  language: 'fre',
+                  rawSubjects: ['Bandes dessinées']
+                }
+              ];
+            }
+            if (q.includes('secret de c') || q.includes('alix')) {
+              return [
+                {
+                  source: 'bnf',
+                  isbn13: '9782203292970',
+                  title: 'Le secret de César',
+                  authors: ['Marc Jailloux', 'Roger Seiter'],
+                  scriptwriters: [],
+                  illustrators: [],
+                  publisher: 'Casterman',
+                  publishYear: '2026',
+                  language: 'fre',
+                  rawSubjects: []
+                }
+              ];
+            }
+            if (q.includes('chateaux bordeaux') || q.includes('oenologue') || q.includes('œnologue')) {
+              return [
+                {
+                  source: 'bnf',
+                  isbn13: '9782723484541',
+                  title: "L'oenologue",
+                  seriesName: 'Châteaux Bordeaux',
+                  seriesLinkKind: 'marc_ensemble_460',
+                  volumeNumber: '2',
+                  authors: ['Éric Corbeyran', 'Espé'],
+                  scriptwriters: [],
+                  illustrators: [],
+                  publisher: 'Glénat',
+                  language: 'fre',
+                  rawSubjects: ['Bandes dessinées']
+                }
+              ];
+            }
+            return [];
+          },
+          async searchByEnsembleId() { return []; },
+          async sampleByCollectionName() { return []; }
+        },
+        sudoc: { async lookupByIsbn() { return null; } },
+        inventaire: { async lookupByIsbn() { return null; }, async fetchSeriesWorks() { return []; } },
+        wikidata: { async lookupWorkByQid() { return null; }, async fetchSeriesWorksByQid() { return []; } },
+        googleBooks: {
+          async lookupByIsbn(isbn13) {
+            // ISBN absent de la BnF (ex. nouveauté Delcourt 9782413093336) mais connu de Google Books
+            if (isbn13 === '9782413093336') {
+              return {
+                source: 'google_books',
+                isbn13,
+                title: 'Ailleurs - Tome 1',
+                authors: ['Léo', 'Rodolphe', 'Louis Alloing'],
+                scriptwriters: [],
+                illustrators: [],
+                publisher: 'Delcourt',
+                publishYear: '2026',
+                language: 'fr',
+                rawSubjects: ['Bandes dessinées']
+              };
+            }
+            return null;
+          }
+        },
+        openLibrary: { async lookupByIsbn() { return null; } }
+      };
+
+      const ctx2 = createApp({
+        db: db2,
+        config: loadServerConfig({
+          NODE_ENV: 'test',
+          DATA_DIR: tmp2,
+          COVERS_DIR: covers2,
+          CRON_ENABLED: 'false'
+        }),
+        connectors: mock2,
+        coverFetchImpl: async () => new Response(null, { status: 404 })
+      });
+
+      const reg = await ctx2.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'V219Tester',
+          email: 'v219@biblio.test',
+          password: 'Password123!',
+          gdprAccepted: true
+        })
+      });
+      expect(reg.status).toBe(201);
+      const cookie = extractCookie(reg);
+
+      // 1. POST /api/books/lookup par ISBN absent de BnF -> doit trouver via Google Books (multi-sources)
+      const lookupRes = await ctx2.app.request('/api/books/lookup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ isbn: '9782413093336' })
+      });
+      expect(lookupRes.status).toBe(200);
+      const lookupBody = (await lookupRes.json()) as { options: Array<{ isbn13: string; title: string; source: string }> };
+      expect(lookupBody.options).toHaveLength(1);
+      expect(lookupBody.options[0].isbn13).toBe('9782413093336');
+      expect(lookupBody.options[0].title).toBe('Ailleurs - Tome 1');
+
+      // 2. FR-first local : livre avec édition anglaise + édition française -> POST /api/books/lookup renvoie l'ISBN FR
+      const nowIso = new Date().toISOString();
+      const bouncerBook = ctx2.repos.catalogRepo.upsertBookAutomatic({
+        id: 'bk_bouncer_t2',
+        workCanonicalId: 'wd:Q999992',
+        seriesId: null,
+        title: 'La Pitié des bourreaux',
+        normalizedTitle: 'la pitie des bourreaux',
+        volumeNumber: 2,
+        volumeLabel: '2',
+        sortOrder: 2,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Alejandro Jodorowsky', 'François Boucq'],
+        scriptwriters: [],
+        illustrators: [],
+        publisher: 'Les Humanoïdes Associés',
+        collectionName: null,
+        publishYear: '2002',
+        pageCount: 56,
+        description: null,
+        language: 'fr',
+        mainCategory: 'BD',
+        subgenres: [],
+        coverKey: null,
+        wikidataQid: null,
+        inventaireUri: null,
+        sourceOrigin: 'auto',
+        now: nowIso
+      });
+      ctx2.repos.catalogRepo.upsertBookEdition({
+        isbn13: '9781401203887',
+        bookId: bouncerBook.id,
+        publisher: 'DC Comics',
+        collectionName: null,
+        publishYear: '2003',
+        pageCount: 56,
+        coverKey: null,
+        source: 'inventaire',
+        now: nowIso
+      });
+      ctx2.repos.catalogRepo.upsertBookEdition({
+        isbn13: '9782731661439',
+        bookId: bouncerBook.id,
+        publisher: 'Les Humanoïdes Associés',
+        collectionName: null,
+        publishYear: '2002',
+        pageCount: 56,
+        coverKey: null,
+        source: 'bnf',
+        now: nowIso
+      });
+      const frLookupRes = await ctx2.app.request('/api/books/lookup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ title: 'La Pitié des bourreaux', author: 'Boucq' })
+      });
+      expect(frLookupRes.status).toBe(200);
+      const frLookupBody = (await frLookupRes.json()) as { options: Array<{ isbn13: string }> };
+      expect(frLookupBody.options[0]?.isbn13).toBe('9782731661439');
+
+      // 3. Import combiné : Alix T.44 + Alix T.45 (notice préliminaire) + Châteaux Bordeaux T.2 (œ vs oe) + 3 hallucinations à rejeter
+      const csv =
+        'ISBN;Titre;Série;Tome;Auteur;Éditeur\r\n' +
+        '9782203251236;Le royaume interdit;Alix;44;Seiter, Jailloux;Casterman\r\n' +
+        ';Le secret de César;Alix;45;Seiter, Jailloux;Casterman\r\n' +
+        ';L’œnologue;Chateaux Bordeaux;2;Corbeyran, Espé;Glénat\r\n' +
+        ';Tome 1;Ailleurs;1;Léo, Allong;Delcourt\r\n' +
+        ';Pierre-levée;Ange d’Yeu (L’);2;Davoz, Bègue;Paquet\r\n' +
+        ';La frontière de l’enfer;Bernard Prince;3;Greg, Hermann;Lombard\r\n';
+
+      const impRes = await ctx2.app.request('/api/me/import', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          filename: 'v219-guards.csv',
+          contentBase64: Buffer.from(csv, 'utf8').toString('base64'),
+          defaultStatus: 'owned'
+        })
+      });
+      expect(impRes.status).toBe(202);
+      const { job } = (await impRes.json()) as { job: { id: string } };
+      while (await ctx2.worker.processNextJob()) {
+        // exécution
+      }
+
+      const reportRes = await ctx2.app.request(`/api/me/imports/${job.id}/report?bucket=certain`, {
+        headers: { cookie }
+      });
+      expect(reportRes.status).toBe(200);
+      const reportBody = (await reportRes.json()) as {
+        report: {
+          summary: { certainCount: number; doubtCount: number; failedCount: number };
+          items: Array<{ rowNumber: number; resolvedBookId: string | null; matched: { seriesName: string | null; volumeNumber: number | null } | null }>;
+        };
+      };
+
+      // Les 3 bons livres (Alix T.44, Alix T.45 préliminaire hérité Couche 3, Châteaux Bordeaux T.2 œ->oe) = 3 Succès certains, 0 Doute !
+      // Les 3 hallucinations (Ailleurs -> Une fleur venue d'ailleurs, Ange d'Yeu -> El juego del ángel ES, Bernard Prince -> Le Port des fous) = 3 Échecs propres !
+      const doubtCheckRes = await ctx2.app.request(`/api/me/imports/${job.id}/report?bucket=doubt`, {
+        headers: { cookie }
+      });
+      const doubtCheckBody = (await doubtCheckRes.json()) as {
+        report: { items: Array<{ rowNumber: number; doubtReasons: string[]; input: unknown; matched: unknown }> };
+      };
+      expect(doubtCheckBody.report.items).toEqual([]);
+      expect(reportBody.report.summary).toMatchObject({ certainCount: 3, doubtCount: 0, failedCount: 3 });
+
+      const alix45Item = reportBody.report.items.find((it) => it.rowNumber === 3)!;
+      expect(alix45Item.matched?.seriesName).toBe('Alix');
+      expect(alix45Item.matched?.volumeNumber).toBe(45);
+
+      // 4. GET /api/books/:bookId sur Alix T.45 inclut bien T.45 dans seriesContext (ownedCount === 2, prevBookId = T.44)
+      const detailRes = await ctx2.app.request(`/api/books/${alix45Item.resolvedBookId}`, {
+        headers: { cookie }
+      });
+      expect(detailRes.status).toBe(200);
+      const detailBody = (await detailRes.json()) as {
+        book: { seriesId: string | null; volumeNumber: number | null };
+        seriesContext: { seriesName: string; ownedCount: number; totalVolumes: number; prevBookId: string | null } | null;
+      };
+      expect(detailBody.book.seriesId).toBeTruthy();
+      expect(detailBody.book.volumeNumber).toBe(45);
+      expect(detailBody.seriesContext?.seriesName).toBe('Alix');
+      expect(detailBody.seriesContext?.ownedCount).toBe(2);
+      expect(detailBody.seriesContext?.prevBookId).toBeTruthy();
+      ctx2.worker.stop();
+    } finally {
+      db2.close();
+      fs.rmSync(tmp2, { recursive: true, force: true });
+    }
+  });
 });

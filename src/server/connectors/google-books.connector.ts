@@ -68,10 +68,13 @@ function mapVolumeInfoToCandidate(info: GoogleBooksVolumeInfo, fallbackIsbn13 = 
   };
 }
 
-export function createGoogleBooksConnector(http: HttpClient): GoogleBooksConnector {
+export function createGoogleBooksConnector(http: HttpClient, apiKey?: string): GoogleBooksConnector {
+  const cleanKey = (apiKey ?? '').trim();
+  const withKey = (url: string): string => (cleanKey ? `${url}&key=${encodeURIComponent(cleanKey)}` : url);
+
   return {
     async lookupByIsbn(isbn13: string): Promise<SourceCandidateRecord | null> {
-      const url = `https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(isbn13)}&maxResults=3`;
+      const url = withKey(`https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(isbn13)}&maxResults=3`);
       const data = await http.fetchJson<GoogleBooksResponse>({
         source: 'google_books',
         url,
@@ -81,7 +84,13 @@ export function createGoogleBooksConnector(http: HttpClient): GoogleBooksConnect
         cacheTtlSec: 60 * 60 * 24 * 14
       });
 
-      const info = data?.items?.[0]?.volumeInfo;
+      const items = data?.items ?? [];
+      const exactMatch = items.find((it) =>
+        (it.volumeInfo?.industryIdentifiers ?? []).some(
+          (id) => id.identifier && isbnUtil.normalizeToIsbn13(id.identifier) === isbn13
+        )
+      );
+      const info = exactMatch?.volumeInfo ?? items[0]?.volumeInfo;
       return info ? mapVolumeInfoToCandidate(info, isbn13) : null;
     },
 
@@ -90,7 +99,9 @@ export function createGoogleBooksConnector(http: HttpClient): GoogleBooksConnect
       if (!cleanT) return [];
       const lastName = extractAuthorLastNameForQuery(author);
       const q = lastName ? `intitle:${cleanT} inauthor:${lastName}` : `intitle:${cleanT}`;
-      const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&langRestrict=fr&maxResults=${Math.min(10, maxResults)}`;
+      const url = withKey(
+        `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&langRestrict=fr&maxResults=${Math.min(10, maxResults)}`
+      );
       const data = await http.fetchJson<GoogleBooksResponse>({
         source: 'google_books',
         url,
@@ -111,7 +122,9 @@ export function createGoogleBooksConnector(http: HttpClient): GoogleBooksConnect
     async searchByText(query: string, maxResults = 6): Promise<SourceCandidateRecord[]> {
       const cleanQ = query.replace(/"/g, ' ').trim();
       if (!cleanQ) return [];
-      const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(cleanQ)}&langRestrict=fr&maxResults=${Math.min(10, maxResults)}`;
+      const url = withKey(
+        `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(cleanQ)}&langRestrict=fr&maxResults=${Math.min(10, maxResults)}`
+      );
       const data = await http.fetchJson<GoogleBooksResponse>({
         source: 'google_books',
         url,

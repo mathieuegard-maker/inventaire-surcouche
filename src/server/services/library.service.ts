@@ -533,7 +533,20 @@ export class LibraryService {
     if (book.seriesId && !book.hiddenSeriesIds.includes(book.seriesId)) {
       const seriesRow = this.catalogRepo.findSeriesById(book.seriesId);
       if (seriesRow) {
-        const seriesBooks = this.catalogRepo.listBooksBySeriesId(seriesRow.id, libraryId);
+        const seriesBooks = [...this.catalogRepo.listBooksBySeriesId(seriesRow.id, libraryId)];
+        const seenSeriesBookIds = new Set(seriesBooks.map((sb) => sb.id));
+        // Inclure aussi les livres rattachés à cette série uniquement en Couche 3 Foyer (`overrides_json.seriesId`, ex. Alix T.45)
+        for (const lr of this.libraryRepo.listLibraryBooks(libraryId)) {
+          if (seenSeriesBookIds.has(lr.book_id)) continue;
+          const ov = parseOverrides(lr.overrides_json);
+          if (!ov.oneShotForced && ov.seriesId === seriesRow.id) {
+            const extraBook = this.catalogRepo.findAccessibleBookById(lr.book_id, libraryId);
+            if (extraBook) {
+              seriesBooks.push(extraBook);
+              seenSeriesBookIds.add(extraBook.id);
+            }
+          }
+        }
         const rawVisibleViews: BookView[] = [];
         for (const sb of seriesBooks) {
           const lr = this.libraryRepo.findLibraryBook(libraryId, sb.id);

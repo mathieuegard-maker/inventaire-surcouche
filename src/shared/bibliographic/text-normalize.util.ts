@@ -19,6 +19,8 @@ const COMPILATION_SERIES_PREFIX_RE =
 
 export function normalizeTextKey(value: string): string {
   return (value || '')
+    .replace(/œ/gi, 'oe')
+    .replace(/æ/gi, 'ae')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()

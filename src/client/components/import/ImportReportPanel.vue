@@ -66,7 +66,7 @@ const totalPages = computed(() =>
   report.value ? Math.max(1, Math.ceil(report.value.totalFiltered / report.value.pageSize)) : 1
 );
 
-const lookupInitialHints = computed<BookLookupHints | undefined>(() => {
+const lookupFileHints = computed<BookLookupHints | undefined>(() => {
   const item = lookupTargetItem.value;
   if (!item) return undefined;
   return {
@@ -78,6 +78,22 @@ const lookupInitialHints = computed<BookLookupHints | undefined>(() => {
     isbn: item.input.isbn ?? undefined
   };
 });
+
+function parseLookupAuthors(raw: string | null | undefined): string[] {
+  if (!raw?.trim()) return [];
+  return raw
+    .split(/[;/|&]|,\s+(?=[A-ZÀ-Ÿ])/)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 2);
+}
+
+function parseLookupVolumeNum(raw: string | null | undefined): number | null {
+  if (!raw?.trim()) return null;
+  const m = raw.trim().match(/\d+/);
+  if (!m) return null;
+  const n = parseInt(m[0], 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
 
 function doubtReasonLabel(code: ImportDoubtReason): string {
   switch (code) {
@@ -305,7 +321,7 @@ async function handleSelectLookupOption(option: PhotoCandidateOption): Promise<v
   try {
     let resolvedBookId: string | null = null;
     if (lookupActionMode.value === 'replace' && item.resolvedBookId) {
-      const replaced = await apiRequest<{ ok: true; newBook: BookView }>(
+      const replaced = await apiRequest<{ ok: true; oldBookId: string; book: BookView }>(
         `/api/books/${encodeURIComponent(item.resolvedBookId)}/replace`,
         {
           method: 'POST',
@@ -313,7 +329,7 @@ async function handleSelectLookupOption(option: PhotoCandidateOption): Promise<v
           timeoutMs: 45000
         }
       );
-      resolvedBookId = replaced.newBook.id;
+      resolvedBookId = replaced.book?.id ?? null;
     } else {
       const resolved = await apiRequest<{
         ok: true;
@@ -354,6 +370,84 @@ async function handleSelectLookupOption(option: PhotoCandidateOption): Promise<v
         : t('profile.importReportAddedToast', { row: item.rowNumber }),
       'success'
     );
+    await fetchReport(false);
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    lookupSubmitting.value = false;
+  }
+}
+
+async function handleCreateManualFromLookup(hints: BookLookupHints): Promise<void> {
+  const item = lookupTargetItem.value;
+  if (!item || !selectedJobId.value || !report.value) return;
+
+  const seriesName = (hints.series ?? item.input.series ?? '').trim() || null;
+  const volRaw = (hints.volumeNumber ?? item.input.volumeNumber ?? '').trim();
+  const volNum = parseLookupVolumeNum(volRaw);
+  const rawTitle = (hints.title ?? item.input.title ?? '').trim();
+  const title = rawTitle || (seriesName ? (volNum ? `${seriesName} — Tome ${volNum}` : seriesName) : '');
+  if (!title) {
+    uiStore.pushToast(t('book.notFound'), 'warning');
+    return;
+  }
+
+  const authors = parseLookupAuthors(hints.author ?? item.input.author);
+  const publisher = (hints.publisher ?? item.input.publisher ?? '').trim() || null;
+  const isbn13 = (hints.isbn ?? item.input.isbn ?? '').trim() || undefined;
+
+  lookupSubmitting.value = true;
+  try {
+    const created = await apiRequest<{ ok: true; book: BookView }>('/api/books/manual', {
+      method: 'POST',
+      body: {
+        isbn13,
+        title,
+        authors,
+        seriesName,
+        volumeNumber: volNum,
+        volumeLabel: volRaw || (volNum ? String(volNum) : null),
+        oneShot: !seriesName,
+        expandSeries: Boolean(seriesName),
+        isIntegral: Boolean(item.input.isIntegral),
+        includedVolumes: item.input.includedVolumes ?? [],
+        publisher,
+        genres: [],
+        ownershipStatus: report.value.defaultStatus
+      },
+      timeoutMs: 30000
+    });
+
+    const createdBookId = created.book?.id;
+    if (!createdBookId) {
+      uiStore.pushToast(t('app.retry'), 'danger');
+      return;
+    }
+
+    if (lookupActionMode.value === 'replace' && item.resolvedBookId && item.resolvedBookId !== createdBookId) {
+      await apiRequest('/api/library/books/batch-status', {
+        method: 'POST',
+        body: {
+          bookIds: [item.resolvedBookId],
+          status: 'none'
+        }
+      });
+    }
+
+    await apiRequest(`/api/me/imports/${encodeURIComponent(selectedJobId.value)}/report/action`, {
+      method: 'POST',
+      body: {
+        rowNumber: item.rowNumber,
+        action: 'resolve',
+        resolvedBookId: createdBookId,
+        resolvedIsbn13: created.book.isbn13 ?? isbn13
+      }
+    });
+
+    lookupOpen.value = false;
+    lookupTargetItem.value = null;
+    void libraryStore.syncNow();
+    uiStore.pushToast(t('profile.importReportManualCreatedToast', { row: item.rowNumber }), 'success');
     await fetchReport(false);
   } catch (err) {
     uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
@@ -625,10 +719,12 @@ onMounted(() => {
           ? t('profile.importReportReplaceModalDesc')
           : t('profile.importReportAddModalDesc')
       "
-      :initial-hints="lookupInitialHints"
+      :prefill-hints="lookupFileHints"
+      :allow-manual-create="true"
       :busy="lookupSubmitting"
       @close="lookupOpen = false"
       @select-option="handleSelectLookupOption"
+      @create-manual="handleCreateManualFromLookup"
     />
   </section>
 </template>

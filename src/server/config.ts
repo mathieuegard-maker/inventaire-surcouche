@@ -16,6 +16,7 @@ const envSchema = z.object({
   MIGRATIONS_DIR: z.string().default('./migrations'),
   ADMIN_EMAIL: z.string().trim().email().or(z.literal('')).default(''),
   GEMINI_API_KEY: z.string().default(''),
+  GOOGLE_BOOKS_API_KEY: z.string().trim().default(''),
   RESEND_API_KEY: z.string().default(''),
   SMTP_HOST: z.string().trim().default(''),
   SMTP_PORT: z.coerce.number().int().positive().default(465),
@@ -44,6 +45,7 @@ export interface ServerConfig {
   migrationsDir: string;
   adminEmail: string;
   geminiApiKey: string;
+  googleBooksApiKey: string;
   resendApiKey: string;
   smtpHost: string;
   smtpPort: number;
@@ -75,6 +77,7 @@ export function loadServerConfig(rawEnv: Record<string, string | undefined> = pr
     migrationsDir: path.resolve(parsed.MIGRATIONS_DIR),
     adminEmail: parsed.ADMIN_EMAIL.toLowerCase(),
     geminiApiKey: parsed.GEMINI_API_KEY,
+    googleBooksApiKey: parsed.GOOGLE_BOOKS_API_KEY,
     resendApiKey: parsed.RESEND_API_KEY,
     smtpHost: parsed.SMTP_HOST,
     smtpPort: parsed.SMTP_PORT,

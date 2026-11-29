@@ -2,7 +2,7 @@
 <!-- Modale réutilisable (DRY) de recherche manuelle 6 champs + caméra ISBN + choix d'édition avec couvertures.
      Partagée entre PhotoItemModal.vue ("Ce n'est pas la bonne référence") et BookEditView.vue ("Ce n'est pas le bon livre"). -->
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { Camera } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
 import CameraBarcodeModal from './CameraBarcodeModal.vue';
@@ -28,12 +28,16 @@ const props = withDefaults(
     description?: string;
     busy?: boolean;
     initialHints?: BookLookupHints;
+    prefillHints?: BookLookupHints;
+    allowManualCreate?: boolean;
   }>(),
   {
     title: undefined,
     description: undefined,
     busy: false,
-    initialHints: undefined
+    initialHints: undefined,
+    prefillHints: undefined,
+    allowManualCreate: false
   }
 );
 
@@ -41,6 +45,7 @@ const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'submit-hints', hints: BookLookupHints): void;
   (e: 'select-option', option: PhotoCandidateOption): void;
+  (e: 'create-manual', hints: BookLookupHints): void;
 }>();
 
 const uiStore = useUiStore();
@@ -56,6 +61,43 @@ const pickerCameraOpen = ref(false);
 const searching = ref(false);
 const hasSearched = ref(false);
 const options = ref<PhotoCandidateOption[]>([]);
+
+const hasAnyInput = computed(() =>
+  Boolean(
+    manualTitle.value.trim() ||
+      manualSeries.value.trim() ||
+      manualVolume.value.trim() ||
+      manualAuthor.value.trim() ||
+      manualPublisher.value.trim() ||
+      manualIsbn.value.trim()
+  )
+);
+
+const hasPrefillData = computed(() => {
+  const h = props.prefillHints;
+  if (!h) return false;
+  return Boolean(h.title || h.series || h.volumeNumber || h.author || h.publisher || h.isbn);
+});
+
+function clearAllFields(): void {
+  manualTitle.value = '';
+  manualSeries.value = '';
+  manualVolume.value = '';
+  manualAuthor.value = '';
+  manualPublisher.value = '';
+  manualIsbn.value = '';
+}
+
+function applyPrefillFromFile(): void {
+  const h = props.prefillHints;
+  if (!h) return;
+  manualTitle.value = h.title ?? '';
+  manualSeries.value = h.series ?? '';
+  manualVolume.value = h.volumeNumber ?? '';
+  manualAuthor.value = h.author ?? '';
+  manualPublisher.value = h.publisher ?? '';
+  manualIsbn.value = h.isbn ?? '';
+}
 
 watch(
   () => props.open,
@@ -127,6 +169,27 @@ async function handleSubmit(overrideHints?: BookLookupHints): Promise<void> {
     <div class="ds-stack">
       <form id="book-lookup-modal-form" class="ds-stack" @submit.prevent="handleSubmit()">
         <p class="ds-text-muted">{{ description || t('scan.photoManualHintDesc') }}</p>
+
+        <div v-if="hasPrefillData || hasAnyInput" class="ds-row lookup-quick-bar">
+          <button
+            v-if="hasPrefillData"
+            type="button"
+            class="ds-btn ds-btn--soft ds-btn--sm"
+            :disabled="searching || busy"
+            @click="applyPrefillFromFile"
+          >
+            {{ t('scan.lookupPrefillFromFileBtn') }}
+          </button>
+          <button
+            v-if="hasAnyInput"
+            type="button"
+            class="ds-btn ds-btn--ghost ds-btn--sm"
+            :disabled="searching || busy"
+            @click="clearAllFields"
+          >
+            {{ t('scan.lookupClearAllBtn') }}
+          </button>
+        </div>
 
         <div class="lookup-field-row">
           <div class="ds-field lookup-field-grow">
@@ -240,8 +303,21 @@ async function handleSubmit(overrideHints?: BookLookupHints): Promise<void> {
 
       <!-- Liste des propositions trouvées avec couvertures (mode 'pick') -->
       <div v-if="mode === 'pick' && hasSearched" class="ds-stack">
-        <div v-if="options.length === 0" class="ds-panel ds-text-muted">
-          {{ t('scan.photoRetryBnfNone') }}
+        <div v-if="options.length === 0" class="ds-panel ds-stack">
+          <p class="ds-text-muted lookup-empty-msg">{{ t('scan.photoRetryBnfNone') }}</p>
+          <div v-if="allowManualCreate" class="ds-stack lookup-manual-box">
+            <p class="ds-text-muted lookup-empty-msg">{{ t('scan.lookupCreateManualHint') }}</p>
+            <div>
+              <button
+                type="button"
+                class="ds-btn ds-btn--soft ds-btn--sm"
+                :disabled="busy"
+                @click="emit('create-manual', buildHints())"
+              >
+                {{ busy ? t('app.loading') : t('scan.lookupCreateManualBtn') }}
+              </button>
+            </div>
+          </div>
         </div>
         <div v-else class="ds-stack">
           <strong class="ds-label">{{ t('scan.photoSelectOptionLabel') }}</strong>
@@ -302,6 +378,20 @@ async function handleSubmit(overrideHints?: BookLookupHints): Promise<void> {
 </template>
 
 <style scoped>
+.lookup-quick-bar {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.lookup-empty-msg {
+  margin: 0;
+}
+
+.lookup-manual-box {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
 .lookup-field-row {
   display: flex;
   align-items: flex-end;

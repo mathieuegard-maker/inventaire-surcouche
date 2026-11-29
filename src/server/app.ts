@@ -207,7 +207,13 @@ export function createApp(options: CreateAppOptions) {
       vapidPrivateJwk: options.config.vapidPrivateJwk,
       vapidSubject: options.config.vapidSubject
     });
-  const connectors = options.connectors ?? createBibliographicConnectors({ jobRepo, rateLimiter });
+  const connectors =
+    options.connectors ??
+    createBibliographicConnectors({
+      jobRepo,
+      rateLimiter,
+      googleBooksApiKey: options.config.googleBooksApiKey
+    });
   const gemini = options.geminiConnector ?? createGeminiConnector(options.config.geminiApiKey);
 
   // Services métier

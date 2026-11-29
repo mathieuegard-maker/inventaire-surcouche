@@ -1025,4 +1025,44 @@ describe('Connecteurs V2 — Corrections terrain (Inventaire, Gemini)', () => {
     expect(hints.map((h) => h.title)).toEqual(['Livre du haut', 'Livre du bas']);
     expect(hints.map((h) => h.spineIndex)).toEqual([1, 2]);
   });
+
+  it('transmet GOOGLE_BOOKS_API_KEY sur les appels Google Books et choisit l’entrée correspondant exactement à l’ISBN-13', async () => {
+    const requestedUrls: string[] = [];
+    const mockFetch = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      requestedUrls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              volumeInfo: {
+                title: 'Autre édition',
+                industryIdentifiers: [{ type: 'ISBN_13', identifier: '9782000000001' }]
+              }
+            },
+            {
+              volumeInfo: {
+                title: 'Ailleurs - Tome 1',
+                authors: ['Léo', 'Rodolphe', 'Louis Alloing'],
+                publisher: 'Delcourt',
+                publishedDate: '2026-11-05',
+                language: 'fr',
+                industryIdentifiers: [{ type: 'ISBN_13', identifier: '9782413093336' }]
+              }
+            }
+          ]
+        }),
+        { status: 200 }
+      );
+    });
+
+    const http = new HttpClient({ fetchImpl: mockFetch as typeof fetch });
+    const { createGoogleBooksConnector } = await import('./google-books.connector');
+    const gb = createGoogleBooksConnector(http, 'test-gb-api-key');
+    const rec = await gb.lookupByIsbn('9782413093336');
+
+    expect(requestedUrls[0]).toContain('key=test-gb-api-key');
+    expect(rec?.isbn13).toBe('9782413093336');
+    expect(rec?.title).toBe('Ailleurs - Tome 1');
+    expect(rec?.publisher).toBe('Delcourt');
+  });
 });

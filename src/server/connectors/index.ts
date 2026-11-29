@@ -16,6 +16,7 @@ export function createBibliographicConnectors(options?: {
   jobRepo?: JobRepository;
   fetchImpl?: typeof fetch;
   rateLimiter?: PriorityRateLimiter;
+  googleBooksApiKey?: string;
 }): BibliographicConnectors {
   const http = new HttpClient({
     jobRepo: options?.jobRepo,
@@ -27,7 +28,7 @@ export function createBibliographicConnectors(options?: {
     sudoc: createSudocConnector(http),
     inventaire: createInventaireConnector(http),
     wikidata: createWikidataConnector(http),
-    googleBooks: createGoogleBooksConnector(http),
+    googleBooks: createGoogleBooksConnector(http, options?.googleBooksApiKey),
     openLibrary: createOpenLibraryConnector(http)
   };
 }

@@ -22,7 +22,11 @@ import {
   classifyImportReportItem
 } from '../../shared/bibliographic/import-report.util';
 import {
+  cleanSeriesName,
+  getLevenshteinDistance,
+  isCompatibleSeriesName,
   isGenericVolumeTitle,
+  matchesAuthorName,
   normalizeSeriesNumber,
   normalizeTextKey,
   tokenOverlapRatio
@@ -478,20 +482,117 @@ export class CollectionImportService {
       });
     };
 
+    const IMPORT_TITLE_STOP_WORDS = new Set([
+      'le', 'la', 'les', 'de', 'du', 'des', 'un', 'une', 'et', 'ou', 'au', 'aux',
+      'en', 'dans', 'sur', 'par', 'pour', 'avec', 'sans', 'sous', 'vers', 'chez',
+      'tome', 'volume', 'vol', 'partie', 'premiere', 'deuxieme', 'seconde'
+    ]);
+
+    const titlesCompatibleForImport = (inputTitle: string, rowSeries: string, candTitleFull: string): boolean => {
+      const normIn = normalizeTextKey(inputTitle);
+      const normCand = normalizeTextKey(candTitleFull);
+      if (!normIn || !normCand) return false;
+      if (normIn === normCand) return true;
+      if (normIn.length >= 4 && normCand.length >= 4 && (normCand.includes(normIn) || normIn.includes(normCand))) {
+        return true;
+      }
+      const ov = Math.max(tokenOverlapRatio(inputTitle, candTitleFull), tokenOverlapRatio(candTitleFull, inputTitle));
+      if (ov >= 0.45) return true;
+
+      // Tolérance aux fautes de frappe légères (ex. "daimant" <-> "diamant", "milles" <-> "mille")
+      // en excluant les mots déjà portés par le nom de série (évite qu'un mauvais album Astérix passe sur le mot "Astérix")
+      const seriesTokens = new Set(normalizeTextKey(rowSeries).split(' ').filter((w) => w.length >= 2));
+      const allInTokens = normIn.split(' ').filter((w) => w.length >= 3 && !IMPORT_TITLE_STOP_WORDS.has(w));
+      const distInTokens = allInTokens.filter(
+        (w) => !seriesTokens.has(w) && ![...seriesTokens].some((st) => st.length >= 5 && getLevenshteinDistance(w, st) <= 1)
+      );
+      const targetTokens = distInTokens.length > 0 ? distInTokens : allInTokens;
+      const candTokens = normCand.split(' ').filter((w) => w.length >= 3 && !IMPORT_TITLE_STOP_WORDS.has(w));
+      if (targetTokens.length === 0 || candTokens.length === 0) return false;
+
+      let matched = 0;
+      for (const t of targetTokens) {
+        const ok = candTokens.some((ct) => {
+          if (ct === t) return true;
+          if (t.length >= 5 && ct.length >= 5 && getLevenshteinDistance(t, ct) <= 2) return true;
+          if (t.length >= 4 && ct.length >= 4 && getLevenshteinDistance(t, ct) <= 1) return true;
+          return false;
+        });
+        if (ok) matched++;
+      }
+      return matched >= 1 && matched / targetTokens.length >= 0.5;
+    };
+
+    const extractAuthorComparisonParts = (raw: string | null | undefined): string[] => {
+      if (!raw?.trim()) return [];
+      return raw
+        .split(/[,;/|&\n]+|\s+et\s+/i)
+        .map((p) => p.trim())
+        .filter((p) => p.length >= 2);
+    };
+
     const isImportCandidateAcceptable = (row: ImportedBookRow, cand: ResolvedBookCandidate): boolean => {
       if (!cand.isbn13) return false;
+
+      // 1. Rejeter toute édition explicitement non francophone (ex. ISBN espagnol/anglais) lors d'une résolution texte FR
+      const candLang = (cand.language ?? '').trim().toLowerCase();
+      const isFrIsbn = cand.isbn13.startsWith('9782') || cand.isbn13.startsWith('97910');
+      if (candLang && candLang !== 'fr' && candLang !== 'fre' && candLang !== 'fra' && !isFrIsbn) {
+        return false;
+      }
+
       const reqVol = normalizeSeriesNumber(row.volumeNumber);
       const candVol = normalizeSeriesNumber(cand.volumeNumber);
-      if (reqVol && !row.isIntegral && !cand.isIntegral && candVol && candVol !== reqVol) {
-        // Autorise un léger décalage de numérotation UNIQUEMENT si le titre distinctif d'album concorde vraiment
-        // (ex. Aigles décapitées ou Tintin Casterman vs Wikidata). Sinon rejette un autre tome de la même série !
-        const rowTitle = row.title?.trim() ?? '';
-        const hasDistTitle = Boolean(rowTitle && !isGenericVolumeTitle(rowTitle, row.series ?? ''));
-        if (!hasDistTitle) return false;
-        const candTitleFull = `${cand.title} ${cand.subtitle ?? ''}`.trim();
-        const ov = Math.max(tokenOverlapRatio(rowTitle, candTitleFull), tokenOverlapRatio(candTitleFull, rowTitle));
-        if (ov < 0.5) return false;
+      const rowSeries = (row.series ?? '').trim();
+      const rowTitle = (row.title ?? '').replace(/\s*\(\d{1,3}\)\s*$/g, '').trim();
+      const candTitleFull = `${cand.title} ${cand.subtitle ?? ''}`.trim();
+      const candFullText = `${cand.seriesName ?? ''} ${candTitleFull}`.trim();
+
+      const hasDistTitle = Boolean(
+        rowTitle &&
+          !isGenericVolumeTitle(rowTitle, rowSeries) &&
+          !(rowSeries && isCompatibleSeriesName(rowTitle, rowSeries))
+      );
+
+      // 2. Si le fichier donne un titre distinctif d'album : exiger une concordance réelle de titre
+      // (même si candVol === null ou candVol === reqVol — élimine L53, L111, L154, L191, L194-196, L294, L297)
+      if (hasDistTitle) {
+        const titleOk = titlesCompatibleForImport(rowTitle, rowSeries, candTitleFull);
+        if (!titleOk) {
+          // Cas particulier : un titre d'album de série peut figurer dans cand.seriesName + cand.title
+          const fullOk = titlesCompatibleForImport(rowTitle, rowSeries, candFullText);
+          if (!fullOk) return false;
+        }
+        // Si le numéro de tome existe des deux côtés et diverge, le titre doit être très solide
+        if (reqVol && !row.isIntegral && !cand.isIntegral && candVol && candVol !== reqVol) {
+          const strongOv = Math.max(
+            tokenOverlapRatio(rowTitle, candTitleFull),
+            tokenOverlapRatio(candTitleFull, rowTitle)
+          );
+          if (strongOv < 0.5 && !titlesCompatibleForImport(rowTitle, rowSeries, candTitleFull)) {
+            return false;
+          }
+        }
+      } else if (rowSeries) {
+        // 3. Titre générique ("Tome 1") ou absent : exiger série compatible + auteur concordant + numéro de tome exact
+        const candSeriesLabel = (cand.seriesName || cand.title || '').trim();
+        const seriesOk =
+          Boolean(candSeriesLabel) &&
+          (isCompatibleSeriesName(rowSeries, candSeriesLabel) ||
+            tokenOverlapRatio(candSeriesLabel, rowSeries) >= 0.6);
+        if (!seriesOk) return false;
+
+        const rowAuthors = extractAuthorComparisonParts(row.author);
+        if (rowAuthors.length > 0 && cand.authors.length > 0) {
+          const authorOk = rowAuthors.some((ra) => cand.authors.some((ca) => matchesAuthorName(ca, ra)));
+          if (!authorOk) return false;
+        }
+
+        if (reqVol && !row.isIntegral && !cand.isIntegral) {
+          if (!candVol || candVol !== reqVol) return false;
+        }
       }
+
       return true;
     };
 
@@ -653,6 +754,48 @@ export class CollectionImportService {
           }
           for (const g of rowGenres) pushGenre(g);
           overridesPatch.genres = mergedGenres;
+        }
+
+        // Héritage Couche 3 Foyer pour notices préliminaires BnF (ex. dépôt légal 938$n=COM sans série ni tome, tel Alix T.45)
+        // ou notice sans numéro de tome (ex. Inventaire sans P1545, tel Achille Talon T.9) :
+        // uniquement si l'ouvrage trouvé concorde sur le titre et l'auteur avec la ligne du fichier.
+        const resolvedBook = item.book;
+        if (row.series?.trim() && !row.isIntegral && !resolvedBook.isIntegral) {
+          const isBarePreliminaryBook =
+            !resolvedBook.seriesId && !resolvedBook.seriesName && resolvedBook.volumeNumber === null;
+          const isSameSeriesMissingVolume =
+            Boolean(resolvedBook.seriesId && resolvedBook.seriesName) &&
+            resolvedBook.volumeNumber === null &&
+            isCompatibleSeriesName(row.series.trim(), resolvedBook.seriesName!);
+
+          if (isBarePreliminaryBook || isSameSeriesMissingVolume) {
+            const rowTitleClean = (row.title ?? '').replace(/\s*\(\d{1,3}\)\s*$/g, '').trim();
+            const titleConfirmed =
+              Boolean(rowTitleClean) &&
+              !isGenericVolumeTitle(rowTitleClean, row.series) &&
+              (normalizeTextKey(rowTitleClean) === normalizeTextKey(resolvedBook.title) ||
+                tokenOverlapRatio(rowTitleClean, resolvedBook.title) >= 0.7);
+            const rowAuthorsParsed = extractAuthorComparisonParts(row.author);
+            const authorConfirmed =
+              rowAuthorsParsed.length === 0 ||
+              resolvedBook.authors.length === 0 ||
+              rowAuthorsParsed.some((ra) => resolvedBook.authors.some((ba) => matchesAuthorName(ba, ra)));
+
+            if (titleConfirmed && authorConfirmed) {
+              if (isBarePreliminaryBook) {
+                overridesPatch.seriesName = cleanSeriesName(row.series.trim()) || row.series.trim();
+              }
+              const normVol = normalizeSeriesNumber(row.volumeNumber);
+              if (normVol && /^\d+$/.test(normVol)) {
+                const parsedVol = parseInt(normVol, 10);
+                if (Number.isFinite(parsedVol) && parsedVol > 0) {
+                  overridesPatch.volumeNumber = parsedVol;
+                  overridesPatch.volumeLabel = String(parsedVol);
+                  overridesPatch.sortOrder = parsedVol;
+                }
+              }
+            }
+          }
         }
 
         let effectiveBook = item.book;

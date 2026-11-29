@@ -521,8 +521,8 @@ export const fr = {
     retryAllFailed: 'Relancer erreurs ({count})',
     clearBatch: 'Vider le lot',
     wrongReferenceBtn: 'Ce n’est pas le bon livre',
-    manualSearchTitle: 'Recherche manuelle BnF',
-    launchBnfSearch: 'Lancer la recherche BnF',
+    manualSearchTitle: 'Recherche dans les catalogues',
+    launchBnfSearch: 'Lancer la recherche',
     burstCapturedToast: 'Code-barres pris en compte ({isbn}) — passez au suivant',
     burstDuplicateToast: 'Déjà scanné ({isbn})',
     burstHelpText:
@@ -571,9 +571,15 @@ export const fr = {
     photoSelectOptionLabel: 'Éditions trouvées',
     photoZoomReset: '100 %',
     photoManualHintDesc:
-      'Saisissez un ou plusieurs critères ci-dessous (ou scannez le code-barres) pour relancer une recherche BnF côté serveur :',
-    photoRetryBnfSuccess: 'Recherche BnF mise à jour.',
-    photoRetryBnfNone: 'Aucun résultat BnF trouvé avec ces critères.',
+      'Saisissez un ISBN ou des critères ci-dessous (ou scannez le code-barres) pour lancer une recherche multi-sources (BnF, SUDOC, Inventaire, Google Books, Open Library) :',
+    photoRetryBnfSuccess: 'Recherche mise à jour.',
+    photoRetryBnfNone:
+      'Aucun résultat trouvé dans les catalogues bibliographiques (BnF, SUDOC, Inventaire, Google Books, Open Library) avec ces critères.',
+    lookupPrefillFromFileBtn: 'Pré-remplir depuis le fichier',
+    lookupClearAllBtn: 'Tout effacer',
+    lookupCreateManualHint:
+      'Nouveauté très récente ou album absent des bases publiques ? Créez la fiche directement dans votre bibliothèque avec ces informations (y compris votre ISBN).',
+    lookupCreateManualBtn: 'Créer la fiche manuellement',
     burstOpenCameraBtn: 'Ouvrir la caméra (Rafale)',
     burstManualInputPlaceholder: 'Ou saisir un ISBN-13 / EAN-13...',
     burstAddBtn: 'Ajouter',
@@ -1005,13 +1011,14 @@ export const fr = {
     importCompareSavedToast: 'Choix enregistrés pour votre foyer et ligne #{row} validée.',
     importReportReplaceModalTitle: 'Choisir le bon livre',
     importReportReplaceModalDesc:
-      'Si l’ouvrage importé n’est pas le bon livre, modifiez les critères puis sélectionnez la bonne référence pour la substituer dans votre bibliothèque :',
+      'Saisissez directement le bon ISBN (ou scannez le code-barres) ou recherchez par titre/auteur pour remplacer cet ouvrage dans votre bibliothèque :',
     importReportAddModalTitle: 'Rechercher et ajouter l’ouvrage manquant',
     importReportAddModalDesc:
-      'Recherchez cet ouvrage dans les catalogues puis sélectionnez la bonne édition pour l’ajouter à votre bibliothèque.',
+      'Saisissez un ISBN ou recherchez cet ouvrage dans les catalogues pour l’ajouter à votre bibliothèque.',
     importReportVerifiedToast: 'Informations en ligne validées pour la ligne #{row}.',
     importReportReplacedToast: 'Ouvrage remplacé et ligne #{row} validée.',
     importReportAddedToast: 'Ouvrage ajouté à votre bibliothèque et ligne #{row} résolue.',
+    importReportManualCreatedToast: 'Fiche créée manuellement et ligne #{row} résolue.',
     importReportEmptyBucket: 'Aucune ligne dans cette catégorie.',
     importReportEmptySearch: 'Aucune ligne ne correspond à votre filtre.',
     importUnmatchedTitle: 'Lignes non importées ({count}) — aucun ISBN trouvé',

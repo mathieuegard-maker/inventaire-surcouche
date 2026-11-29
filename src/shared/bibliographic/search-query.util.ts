@@ -302,6 +302,15 @@ function extractParentheticalHints(
         return ' ';
       }
 
+      // Annotations numériques de numérotation éditoriale alternative en fin de titre
+      // (ex. "Terreur sur le Kansas (27)", "La tribu fantôme (23)") : ne pas polluer la requête BnF
+      if (/^\d{1,3}$/.test(inner)) {
+        const outside = rawText.replace(fullMatch, '').trim();
+        if (outside.length >= 4) {
+          return ' ';
+        }
+      }
+
       return fullMatch;
     })
   );
