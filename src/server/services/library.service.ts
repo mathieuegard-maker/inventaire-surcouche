@@ -901,16 +901,13 @@ export class LibraryService {
           ? `${effectiveSeriesName} ${effectiveTitle}`
           : effectiveTitle;
 
-      const [draftRes, invEdRes, bnfRes, gbRes, itunesRes] = await Promise.allSettled([
+      const [draftRes, invEdRes, bnfRes, itunesRes] = await Promise.allSettled([
         editions.length > 0 ? this.comparisonService.collectAndArbitrate(editions[0].isbn13) : Promise.resolve(null),
         workUri && this.connectors?.inventaire.fetchWorkEditions
           ? this.connectors.inventaire.fetchWorkEditions(workUri)
           : Promise.resolve({ isbn13s: [], coverUrls: [] }),
         this.connectors?.bnf && bnfTitleQuery
           ? this.connectors.bnf.searchByTitleAndAuthor(bnfTitleQuery, firstAuthor, 10)
-          : Promise.resolve([]),
-        this.connectors?.googleBooks.searchByTitleAndAuthor && fullSearchTitle
-          ? this.connectors.googleBooks.searchByTitleAndAuthor(fullSearchTitle, firstAuthor, 5)
           : Promise.resolve([]),
         fullSearchTitle
           ? this.coverService.searchItunesCoverUrls(`${fullSearchTitle} ${firstAuthor ?? ''}`.trim(), 4)
@@ -988,9 +985,15 @@ export class LibraryService {
         }
       }
 
-      // 5. Google Books (si non rate-limité) & Apple Books / iTunes FR (sans métadonnée d'édition fiable -> edition: null)
-      if (gbRes.status === 'fulfilled') {
-        for (const hit of gbRes.value) {
+      // 5. Apple Books / iTunes FR (gratuit), puis Google Books uniquement en dernier recours si < 3 pistes trouvées
+      if (itunesRes.status === 'fulfilled') {
+        for (const u of itunesRes.value) enqueueExt(u, 'Apple Books', undefined, undefined, null);
+      }
+      if (rawExternalQueue.length < 3 && this.connectors?.googleBooks.searchByTitleAndAuthor && fullSearchTitle) {
+        const gbHits = await this.connectors.googleBooks
+          .searchByTitleAndAuthor(fullSearchTitle, firstAuthor, 5)
+          .catch(() => []);
+        for (const hit of gbHits) {
           if (hit.coverUrl) {
             const gbMeta = toEditionMeta({
               isbn13: hit.isbn13,
@@ -1006,9 +1009,6 @@ export class LibraryService {
             );
           }
         }
-      }
-      if (itunesRes.status === 'fulfilled') {
-        for (const u of itunesRes.value) enqueueExt(u, 'Apple Books', undefined, undefined, null);
       }
 
       // Vérification réelle + déduplication visuelle par empreinte perceptuelle dHash (consensus + meilleure résolution)

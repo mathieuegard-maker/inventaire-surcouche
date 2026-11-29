@@ -514,7 +514,9 @@ export class CollectionImportService {
       for (const t of targetTokens) {
         const ok = candTokens.some((ct) => {
           if (ct === t) return true;
-          if (t.length >= 5 && ct.length >= 5 && getLevenshteinDistance(t, ct) <= 2) return true;
+          // Distance 2 réservée aux mots longs (>= 7 car., ex. "daimant" <-> "diamant") pour ne pas confondre
+          // deux mots courts différents ("tigre" <-> "terre" ou "anges" <-> "angel").
+          if (t.length >= 7 && ct.length >= 7 && getLevenshteinDistance(t, ct) <= 2) return true;
           if (t.length >= 4 && ct.length >= 4 && getLevenshteinDistance(t, ct) <= 1) return true;
           return false;
         });
@@ -534,10 +536,15 @@ export class CollectionImportService {
     const isImportCandidateAcceptable = (row: ImportedBookRow, cand: ResolvedBookCandidate): boolean => {
       if (!cand.isbn13) return false;
 
-      // 1. Rejeter toute édition explicitement non francophone (ex. ISBN espagnol/anglais) lors d'une résolution texte FR
+      // 1. Rejeter toute édition non francophone (ex. ISBN espagnol 97884* ou anglais 9781* même sans champ language)
+      // lors d'une résolution texte FR, sauf si la notice déclare explicitement language=fr/fre/fra.
       const candLang = (cand.language ?? '').trim().toLowerCase();
       const isFrIsbn = cand.isbn13.startsWith('9782') || cand.isbn13.startsWith('97910');
-      if (candLang && candLang !== 'fr' && candLang !== 'fre' && candLang !== 'fra' && !isFrIsbn) {
+      const isExplicitFrLang = candLang === 'fr' || candLang === 'fre' || candLang === 'fra';
+      if (!isFrIsbn && !isExplicitFrLang) {
+        return false;
+      }
+      if (candLang && !isExplicitFrLang && !isFrIsbn) {
         return false;
       }
 
@@ -556,12 +563,34 @@ export class CollectionImportService {
 
       // 2. Si le fichier donne un titre distinctif d'album : exiger une concordance réelle de titre
       // (même si candVol === null ou candVol === reqVol — élimine L53, L111, L154, L191, L194-196, L294, L297)
+      // Exception propre : un titre purement générique "<Série> T<N>" (fréquent sur Google Books BD, ex. "L'Ange d'Yeu T1")
+      // est accepté UNIQUEMENT si Série + N° de tome + Auteur concordent tous.
       if (hasDistTitle) {
         const titleOk = titlesCompatibleForImport(rowTitle, rowSeries, candTitleFull);
         if (!titleOk) {
-          // Cas particulier : un titre d'album de série peut figurer dans cand.seriesName + cand.title
           const fullOk = titlesCompatibleForImport(rowTitle, rowSeries, candFullText);
-          if (!fullOk) return false;
+          if (!fullOk) {
+            const normCandT = normalizeTextKey(cand.title);
+            const candTitleVolMatch = normCandT.match(/\b(?:t|tome|vol|volume|n|numero)?\s*(\d{1,3})\s*$/);
+            const candExtractedVol = candVol || (candTitleVolMatch ? normalizeSeriesNumber(candTitleVolMatch[1]) : '');
+            const strippedCandTitle = normCandT
+              .replace(/\b(?:t|tome|vol|volume|n|numero)?\s*\d{1,3}\s*$/g, '')
+              .trim();
+            const isGenericSeriesTitle =
+              Boolean(rowSeries && strippedCandTitle) &&
+              (isCompatibleSeriesName(rowSeries, strippedCandTitle) ||
+                tokenOverlapRatio(strippedCandTitle, rowSeries) >= 0.8);
+            const rowAuthors = extractAuthorComparisonParts(row.author);
+            const authorMatchesGeneric =
+              rowAuthors.length === 0 ||
+              cand.authors.length === 0 ||
+              rowAuthors.some((ra) => cand.authors.some((ca) => matchesAuthorName(ca, ra)));
+            const acceptedGenericSeriesVol =
+              isGenericSeriesTitle &&
+              Boolean(reqVol && candExtractedVol && candExtractedVol === reqVol) &&
+              authorMatchesGeneric;
+            if (!acceptedGenericSeriesVol) return false;
+          }
         }
         // Si le numéro de tome existe des deux côtés et diverge, le titre doit être très solide
         if (reqVol && !row.isIntegral && !cand.isIntegral && candVol && candVol !== reqVol) {

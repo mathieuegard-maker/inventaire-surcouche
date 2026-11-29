@@ -682,16 +682,25 @@ export class TextBookResolverService {
             }
           }
         }
-        const [bnfRes, sudocRes, invRes, gbRes, olRes] = await Promise.allSettled([
+        // Sources gratuites/illimitées d'abord (BnF, SUDOC, Inventaire, Open Library) ;
+        // Google Books (quota journalier 1 000 req/j) uniquement en dernier recours si aucune des 4 n'a trouvé l'ISBN.
+        const [bnfRes, sudocRes, invRes, olRes] = await Promise.allSettled([
           this.connectors.bnf.lookupByIsbn(cleanIsbn),
           this.connectors.sudoc.lookupByIsbn(cleanIsbn),
           this.connectors.inventaire.lookupByIsbn(cleanIsbn),
-          this.connectors.googleBooks.lookupByIsbn(cleanIsbn),
           this.connectors.openLibrary.lookupByIsbn(cleanIsbn)
         ]);
-        for (const res of [bnfRes, sudocRes, invRes, gbRes, olRes]) {
+        for (const res of [bnfRes, sudocRes, invRes, olRes]) {
           if (res.status === 'fulfilled' && res.value) {
             pushOpt(toResolvedCandidate(res.value));
+          }
+        }
+        if (options.length === 0) {
+          try {
+            const gbRec = await this.connectors.googleBooks.lookupByIsbn(cleanIsbn);
+            if (gbRec) pushOpt(toResolvedCandidate(gbRec));
+          } catch {
+            // Google Books optionnel
           }
         }
         if (options.length > 0) {
@@ -1263,9 +1272,21 @@ export class TextBookResolverService {
     let relevantOptions = matchedByExplicitIsbn ? options : filterRelevant(options);
     let approximateMatch = false;
 
-    // Entonnoir de secours strict (F1-F3) déclenché UNIQUEMENT si 0 résultat pertinent
+    // Entonnoir de secours strict (F1-F3) déclenché uniquement si 0 résultat pertinent,
+    // OU si un titre distinctif d'album a été fourni et qu'aucun candidat retenu ne concorde encore avec ce titre
+    // (ex. BnF ne connaît que le T.2 de Castan alors que l'utilisateur cherche le T.4 "Le gambit du tigre").
     const omniboxRawSource = [query.series, query.title].filter(Boolean).join(' ').trim();
-    if (!matchedByExplicitIsbn && relevantOptions.length === 0 && omniboxRawSource.length >= 4) {
+    const missingDistinctiveTitleMatch =
+      hasDistinctiveTitle &&
+      relevantOptions.length > 0 &&
+      !relevantOptions.some((o) => {
+        const full = `${o.title} ${o.subtitle ?? ''}`.trim();
+        return (
+          tokenOverlapRatio(distinctiveTitleCore, full) >= 0.35 ||
+          normalizeTextKey(full).includes(distinctiveTitleCore)
+        );
+      });
+    if (!matchedByExplicitIsbn && (relevantOptions.length === 0 || missingDistinctiveTitleMatch) && omniboxRawSource.length >= 4) {
       const omniboxCandidates: ResolvedBookCandidate[] = [];
       const pushFallback = (opt: ResolvedBookCandidate | null) =>
         this.mergeOptionIntoAbstractList(omniboxCandidates, opt, mergePref, query.excludeIsbns);
@@ -1323,7 +1344,7 @@ export class TextBookResolverService {
         }
       }
 
-      // Secours F3 : API officielles Google Books + Open Library
+      // Secours F3 : Open Library (gratuit/illimité) d'abord, puis Google Books en strict DERNIER RECOURS (économie quota 1 000/j)
       if (omniboxCandidates.length === 0) {
         const officialQuery = [
           cleanFallbackTitle,
@@ -1337,9 +1358,12 @@ export class TextBookResolverService {
           for (const hit of hits) {
             const opt = toResolvedCandidate(hit);
             if (!opt) continue;
-            const titleCand = `${opt.seriesName ?? ''} ${opt.title}`.trim();
+            const titleCand = `${opt.seriesName ?? ''} ${opt.title} ${opt.subtitle ?? ''}`.trim();
             const fullCand = `${titleCand} ${opt.authors.join(' ')}`.trim();
-            const titleOverlap = tokenOverlapRatio(sigPrimaryQuery, titleCand);
+            const titleOverlap = Math.max(
+              tokenOverlapRatio(sigPrimaryQuery, titleCand),
+              hasDistinctiveTitle ? tokenOverlapRatio(distinctiveTitleCore, titleCand) : 0
+            );
             const fullOverlap = tokenOverlapRatio(sigPrimaryQuery, fullCand);
             const authorOk =
               intent.allAuthorParts.length === 0 || opt.authors.length === 0 || matchesAuthorParts(opt);
@@ -1349,24 +1373,32 @@ export class TextBookResolverService {
           }
         };
 
-        if (officialQuery && this.connectors.googleBooks.searchByText) {
-          const gbHits = await this.connectors.googleBooks.searchByText(officialQuery, 6).catch(() => []);
-          tryOfficialHits(gbHits);
-        } else if (this.connectors.googleBooks.searchByTitleAndAuthor && (relaxedCombined || combinedTitle)) {
-          const gbHits = await this.connectors.googleBooks
-            .searchByTitleAndAuthor(relaxedCombined || combinedTitle, cleanAuthor, 6)
-            .catch(() => []);
-          tryOfficialHits(gbHits);
-        }
-
-        if (omniboxCandidates.length === 0 && officialQuery && this.connectors.openLibrary.searchByText) {
+        if (officialQuery && this.connectors.openLibrary.searchByText) {
           const olHits = await this.connectors.openLibrary.searchByText(officialQuery, 6).catch(() => []);
           tryOfficialHits(olHits);
+        }
+
+        if (omniboxCandidates.length === 0) {
+          if (officialQuery && this.connectors.googleBooks.searchByText) {
+            const gbHits = await this.connectors.googleBooks.searchByText(officialQuery, 6).catch(() => []);
+            tryOfficialHits(gbHits);
+          } else if (this.connectors.googleBooks.searchByTitleAndAuthor && (relaxedCombined || combinedTitle)) {
+            const gbHits = await this.connectors.googleBooks
+              .searchByTitleAndAuthor(relaxedCombined || combinedTitle, cleanAuthor, 6)
+              .catch(() => []);
+            tryOfficialHits(gbHits);
+          }
         }
       }
 
       if (omniboxCandidates.length > 0) {
-        relevantOptions = omniboxCandidates;
+        if (missingDistinctiveTitleMatch) {
+          for (const cand of omniboxCandidates) {
+            this.mergeOptionIntoAbstractList(relevantOptions, cand, mergePref, query.excludeIsbns);
+          }
+        } else {
+          relevantOptions = omniboxCandidates;
+        }
       }
     }
 
@@ -1413,7 +1445,7 @@ export class TextBookResolverService {
               ...(await this.connectors.bnf.searchByTitleAndAuthor(relaxedKeywords, undefined, 8).catch(() => []))
             );
           }
-          if (hits.length === 0 && this.connectors.googleBooks.searchByText) {
+          if (hits.length === 0 && query.mode !== 'fast' && this.connectors.googleBooks.searchByText) {
             hits.push(...(await this.connectors.googleBooks.searchByText(relaxedKeywords, 6).catch(() => [])));
           }
           for (const hit of hits) {

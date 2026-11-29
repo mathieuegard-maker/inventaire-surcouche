@@ -1094,6 +1094,7 @@ describe('POST /api/me/import — Import CSV / JSON / Excel (.xlsx) à pivot ISB
     fs.mkdirSync(covers2, { recursive: true });
 
     try {
+      const gbIsbnSpy = { calls: 0 };
       const mock2: BibliographicConnectors = {
         bnf: {
           async lookupByIsbn(isbn13) {
@@ -1244,6 +1245,7 @@ describe('POST /api/me/import — Import CSV / JSON / Excel (.xlsx) à pivot ISB
         wikidata: { async lookupWorkByQid() { return null; }, async fetchSeriesWorksByQid() { return []; } },
         googleBooks: {
           async lookupByIsbn(isbn13) {
+            gbIsbnSpy.calls++;
             // ISBN absent de la BnF (ex. nouveauté Delcourt 9782413093336) mais connu de Google Books
             if (isbn13 === '9782413093336') {
               return {
@@ -1290,7 +1292,7 @@ describe('POST /api/me/import — Import CSV / JSON / Excel (.xlsx) à pivot ISB
       expect(reg.status).toBe(201);
       const cookie = extractCookie(reg);
 
-      // 1. POST /api/books/lookup par ISBN absent de BnF -> doit trouver via Google Books (multi-sources)
+      // 1. POST /api/books/lookup par ISBN absent de BnF -> doit trouver via Google Books (dernier recours)
       const lookupRes = await ctx2.app.request('/api/books/lookup', {
         method: 'POST',
         headers: { 'content-type': 'application/json', cookie },
@@ -1301,6 +1303,16 @@ describe('POST /api/me/import — Import CSV / JSON / Excel (.xlsx) à pivot ISB
       expect(lookupBody.options).toHaveLength(1);
       expect(lookupBody.options[0].isbn13).toBe('9782413093336');
       expect(lookupBody.options[0].title).toBe('Ailleurs - Tome 1');
+      expect(gbIsbnSpy.calls).toBe(1);
+
+      // 1b. Quota Google Books préservé : un ISBN trouvé par BnF ne consomme 0 requête Google Books !
+      const bnfLookupRes = await ctx2.app.request('/api/books/lookup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ isbn: '9782203251236' })
+      });
+      expect(bnfLookupRes.status).toBe(200);
+      expect(gbIsbnSpy.calls).toBe(1);
 
       // 2. FR-first local : livre avec édition anglaise + édition française -> POST /api/books/lookup renvoie l'ISBN FR
       const nowIso = new Date().toISOString();
@@ -1429,6 +1441,8 @@ describe('POST /api/me/import — Import CSV / JSON / Excel (.xlsx) à pivot ISB
       expect(detailBody.seriesContext?.seriesName).toBe('Alix');
       expect(detailBody.seriesContext?.ownedCount).toBe(2);
       expect(detailBody.seriesContext?.prevBookId).toBeTruthy();
+      // Les 3 ouvrages importés (trouvés par BnF) n'ont consommé AUCUN appel supplémentaire Google Books !
+      expect(gbIsbnSpy.calls).toBe(1);
       ctx2.worker.stop();
     } finally {
       db2.close();

@@ -123,21 +123,34 @@ export class ComparisonTableService {
   }
 
   /**
-   * Interroge les sources en parallèle pour construire le Tableau Comparatif, puis arbitre la fiche consolidée.
+   * Interroge les sources gratuites/illimitées en parallèle pour construire le Tableau Comparatif,
+   * puis n'interroge Google Books (quota journalier 1 000 req/j) qu'en strict dernier recours
+   * lorsque aucune des 4 sources principales n'a reconnu l'ISBN.
    */
   async collectAndArbitrate(isbn13: string): Promise<ConsolidatedBookDraft | null> {
-    const [bnfRes, sudocRes, invRes, gbRes, olRes] = await Promise.allSettled([
+    const [bnfRes, sudocRes, invRes, olRes] = await Promise.allSettled([
       this.connectors.bnf.lookupByIsbn(isbn13),
       this.connectors.sudoc.lookupByIsbn(isbn13),
       this.connectors.inventaire.lookupByIsbn(isbn13),
-      this.connectors.googleBooks.lookupByIsbn(isbn13),
       this.connectors.openLibrary.lookupByIsbn(isbn13)
     ]);
 
     const columns: SourceCandidateRecord[] = [];
-    for (const settled of [bnfRes, sudocRes, invRes, gbRes, olRes]) {
+    for (const settled of [bnfRes, sudocRes, invRes, olRes]) {
       if (settled.status === 'fulfilled' && settled.value && !settled.value.isNonBook) {
         columns.push(settled.value);
+      }
+    }
+
+    // Dernier recours strict Google Books : uniquement si BnF + SUDOC + Inventaire + Open Library n'ont rien trouvé
+    if (columns.length === 0) {
+      try {
+        const gbRecord = await this.connectors.googleBooks.lookupByIsbn(isbn13);
+        if (gbRecord && !gbRecord.isNonBook) {
+          columns.push(gbRecord);
+        }
+      } catch {
+        // Google Books optionnel
       }
     }
 
