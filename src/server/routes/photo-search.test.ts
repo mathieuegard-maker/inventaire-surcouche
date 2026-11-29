@@ -1544,4 +1544,287 @@ describe('Jalon 5 — Photo IA 100 % Serveur & Recherche Catalogue Exhaustive', 
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('v2.17.0 — Sélecteur unifié Série/Tomes : Recherche manuelle (pré-sélection ciblée + POST /api/search/series-commit) et Photo IA (seriesGroups + PATCH /series/:groupId + commit sans doublon)', async () => {
+    const dbUnified = new SqliteDatabaseAdapter(':memory:');
+    applySqlMigrations(dbUnified, path.resolve(process.cwd(), 'migrations'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-v217-unified-'));
+
+    try {
+      const thorgalRecords: Record<string, { isbn13: string; title: string; volumeNumber: string }> = {
+        '9782803603589': { isbn13: '9782803603589', title: 'La Magicienne trahie', volumeNumber: '1' },
+        '9782803603596': { isbn13: '9782803603596', title: 'L’Île des mers gelées', volumeNumber: '2' },
+        '9782803603602': { isbn13: '9782803603602', title: 'Les Trois Vieillards du pays d’Aran', volumeNumber: '3' }
+      };
+
+      const thorgalGraphWorks = Object.values(thorgalRecords).map((r) => ({
+        title: r.title,
+        volumeNumber: Number(r.volumeNumber),
+        volumeLabel: r.volumeNumber,
+        sortOrder: Number(r.volumeNumber),
+        authors: ['Jean Van Hamme', 'Grzegorz Rosinski'],
+        isbn13s: [r.isbn13],
+        publisher: 'Le Lombard',
+        pageCount: 48,
+        contentKind: 'illustrated' as const,
+        isIntegral: false,
+        source: 'bnf' as const
+      }));
+
+      const geminiUnified: GeminiConnector = {
+        isConfigured: () => true,
+        async extractBooksFromImage() {
+          return [
+            {
+              title: 'L’Île des mers gelées',
+              series: 'Thorgal',
+              volumeNumber: '2',
+              author: 'Van Hamme',
+              confidence: 'high'
+            }
+          ];
+        }
+      };
+
+      const connectorsUnified: BibliographicConnectors = {
+        bnf: {
+          async lookupByIsbn(isbn13) {
+            const hit = thorgalRecords[isbn13];
+            if (!hit) return null;
+            return {
+              source: 'bnf',
+              isbn13: hit.isbn13,
+              title: hit.title,
+              seriesName: 'Thorgal',
+              seriesLinkKind: 'marc_ensemble_460',
+              volumeNumber: hit.volumeNumber,
+              authors: ['Jean Van Hamme', 'Grzegorz Rosinski'],
+              scriptwriters: ['Jean Van Hamme'],
+              illustrators: ['Grzegorz Rosinski'],
+              publisher: 'Le Lombard',
+              pageCount: 48,
+              contentKind: 'illustrated',
+              rawSubjects: ['Bandes dessinées']
+            };
+          },
+          async searchByEnsembleId() {
+            return [];
+          },
+          async searchBySeriesName(name) {
+            if (name.toLowerCase().includes('thorgal')) {
+              return { works: thorgalGraphWorks, discoveredEnsembleIds: [] };
+            }
+            return { works: [], discoveredEnsembleIds: [] };
+          },
+          async searchSeriesVolume(seriesName, volNum) {
+            if (!seriesName.toLowerCase().includes('thorgal')) return [];
+            const found = thorgalGraphWorks.find((w) => w.volumeNumber === volNum);
+            return found ? [found] : [];
+          },
+          async sampleByCollectionName() {
+            return [];
+          },
+          async searchByTitleAndAuthor(title) {
+            const lower = title.toLowerCase();
+            const hits = Object.values(thorgalRecords).filter(
+              (r) =>
+                lower.includes('thorgal') ||
+                lower.includes(r.title.toLowerCase().split(' ')[0]) ||
+                lower.includes('gelées') ||
+                lower.includes('magicienne')
+            );
+            return hits.map((h) => ({
+              source: 'bnf' as const,
+              isbn13: h.isbn13,
+              title: h.title,
+              seriesName: 'Thorgal',
+              seriesLinkKind: 'marc_ensemble_460' as const,
+              volumeNumber: h.volumeNumber,
+              authors: ['Jean Van Hamme', 'Grzegorz Rosinski'],
+              scriptwriters: [],
+              illustrators: [],
+              publisher: 'Le Lombard',
+              rawSubjects: ['Bandes dessinées']
+            }));
+          }
+        },
+        sudoc: { async lookupByIsbn() { return null; } },
+        inventaire: { async lookupByIsbn() { return null; }, async fetchSeriesWorks() { return []; } },
+        wikidata: { async lookupWorkByQid() { return null; }, async fetchSeriesWorksByQid() { return []; } },
+        googleBooks: { async lookupByIsbn() { return null; } },
+        openLibrary: { async lookupByIsbn() { return null; } }
+      };
+
+      const ctx = createApp({
+        db: dbUnified,
+        config: loadServerConfig({ NODE_ENV: 'test', COVERS_DIR: tmpDir, CRON_ENABLED: 'false' }),
+        connectors: connectorsUnified,
+        geminiConnector: geminiUnified,
+        coverFetchImpl: (async () => new Response('', { status: 404 })) as typeof fetch
+      });
+
+      const reg = await ctx.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'UnifiedTester',
+          email: 'unified@biblio.test',
+          password: 'Password123',
+          gdprAccepted: true
+        })
+      });
+      const cookie = extractCookie(reg);
+
+      // 1A. Recherche d'un tome précis ("Thorgal" + tome 2) -> pré-sélectionne UNIQUEMENT le tome 2 parmi les 3 tomes
+      const searchSingleRes = await ctx.app.request('/api/search/catalog', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ series: 'Thorgal', volumeNumber: '2' })
+      });
+      expect(searchSingleRes.status).toBe(200);
+      const searchSingleBody = (await searchSingleRes.json()) as {
+        seriesDiscovery: {
+          options: Array<{
+            id: string;
+            canonicalName: string;
+            authors: string[];
+            publisher: string | null;
+            collectionName: string | null;
+            editionSignature: string;
+            mediaFamily: 'graphic' | 'prose' | 'neutral';
+            volumes: Array<{
+              volumeNumber: number | null;
+              volumeLabel: string;
+              title: string;
+              bookId: string | null;
+              isbn13: string | null;
+            }>;
+          }>;
+          preselectedVolumes: string[];
+        } | null;
+      };
+      expect(searchSingleBody.seriesDiscovery).not.toBeNull();
+      expect(searchSingleBody.seriesDiscovery!.options).toHaveLength(1);
+      expect(searchSingleBody.seriesDiscovery!.options[0].volumes).toHaveLength(3);
+      expect(searchSingleBody.seriesDiscovery!.preselectedVolumes).toEqual(['2']);
+
+      // 1B. Recherche de la série sans numéro de tome -> preselectedVolumes vide (libre choix / Tout cocher)
+      const searchAllRes = await ctx.app.request('/api/search/catalog', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ series: 'Thorgal' })
+      });
+      expect(searchAllRes.status).toBe(200);
+      const searchAllBody = (await searchAllRes.json()) as {
+        seriesDiscovery: { preselectedVolumes: string[]; options: Array<{ volumes: unknown[] }> } | null;
+      };
+      expect(searchAllBody.seriesDiscovery).not.toBeNull();
+      expect(searchAllBody.seriesDiscovery!.preselectedVolumes).toEqual([]);
+      expect(searchAllBody.seriesDiscovery!.options[0].volumes).toHaveLength(3);
+
+      // 1C. Commit via POST /api/search/series-commit des tomes 1 et 2 depuis la Recherche manuelle
+      const opt0 = searchSingleBody.seriesDiscovery!.options[0];
+      const commitSearchRes = await ctx.app.request('/api/search/series-commit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          seriesName: opt0.canonicalName,
+          authors: opt0.authors,
+          publisher: opt0.publisher,
+          collectionName: opt0.collectionName,
+          editionSignature: opt0.editionSignature,
+          mediaFamily: opt0.mediaFamily,
+          targetStatus: 'owned',
+          channel: 'text_search',
+          volumes: opt0.volumes.slice(0, 2).map((v) => ({
+            volumeNumber: v.volumeNumber,
+            volumeLabel: v.volumeLabel,
+            title: v.title,
+            bookId: v.bookId,
+            isbn13: v.isbn13
+          }))
+        })
+      });
+      expect(commitSearchRes.status).toBe(200);
+      const commitSearchBody = (await commitSearchRes.json()) as {
+        queued: boolean;
+        committedCount: number;
+        unresolvedLabels: string[];
+      };
+      expect(commitSearchBody.queued).toBe(false);
+      expect(commitSearchBody.committedCount).toBe(2);
+      expect(commitSearchBody.unresolvedLabels).toEqual([]);
+
+      // 2. Photo IA : détecte Thorgal T.2 -> expose un PhotoSeriesGroup avec T.1/T.2/T.3,
+      //    permet de cocher en plus le T.3 via PATCH /api/jobs/photo/:jobId/series/:groupId et committe sans doublon !
+      const dataUrl = await makeShelfPhotoDataUrl();
+      const photoRes = await ctx.app.request('/api/jobs/photo', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ mode: 'shelf', imageDataUrl: dataUrl, mimeType: 'image/png' })
+      });
+      expect(photoRes.status).toBe(201);
+      const photoJobId = ((await photoRes.json()) as { job: { id: string } }).job.id;
+
+      while (await ctx.worker.processNextJob()) {
+        // exécute photo_ocr + éventuel series_expand
+      }
+
+      const jobsAfterPhoto = (await (await ctx.app.request('/api/jobs', { headers: { cookie } })).json()) as {
+        jobs: Array<{
+          id: string;
+          status: string;
+          result: {
+            seriesGroups?: Array<{
+              id: string;
+              seriesName: string;
+              detectedVolumes: string[];
+              selectedVolumes: string[];
+              seriesOptions: Array<{ volumes: Array<{ volumeLabel: string; alreadyStatus: string }> }>;
+            }>;
+          };
+        }>;
+      };
+      const donePhoto = jobsAfterPhoto.jobs.find((j) => j.id === photoJobId)!;
+      expect(donePhoto.status).toBe('done');
+      expect(donePhoto.result.seriesGroups).toHaveLength(1);
+      const grp = donePhoto.result.seriesGroups![0];
+      expect(grp.seriesName).toBe('Thorgal');
+      expect(grp.detectedVolumes).toEqual(['2']);
+      // T.2 étant déjà possédé (ajouté en 1C), il n'est pas pré-coché inutilement
+      expect(grp.selectedVolumes).toEqual([]);
+
+      // L'utilisateur coche le Tome 3 directement sur la carte série Photo IA pour compléter sa série
+      const patchGroupRes = await ctx.app.request(`/api/jobs/photo/${photoJobId}/series/${grp.id}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ selectedVolumes: ['3'] })
+      });
+      expect(patchGroupRes.status).toBe(200);
+
+      const commitPhotoRes = await ctx.app.request(`/api/jobs/photo/${photoJobId}/commit`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ targetStatus: 'owned' })
+      });
+      expect(commitPhotoRes.status).toBe(200);
+      const commitPhotoBody = (await commitPhotoRes.json()) as { committedCount: number };
+      expect(commitPhotoBody.committedCount).toBe(1);
+
+      const pullRes = await ctx.app.request('/api/sync/pull', { headers: { cookie } });
+      const pullBody = (await pullRes.json()) as {
+        books: Array<{ title: string; volumeNumber: number | null; ownershipStatus: string }>;
+      };
+      const ownedVols = pullBody.books
+        .filter((b) => b.ownershipStatus === 'owned')
+        .map((b) => b.volumeNumber)
+        .sort((a, b) => (a ?? 0) - (b ?? 0));
+      expect(ownedVols).toEqual([1, 2, 3]);
+
+      ctx.worker.stop();
+    } finally {
+      dbUnified.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

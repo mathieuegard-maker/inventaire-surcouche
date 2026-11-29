@@ -1,21 +1,41 @@
 // src/server/services/search.service.ts
-// Recherche catalogue centrée "Œuvre abstraite" :
+// Recherche catalogue centrée "Œuvre abstraite" + découverte série unifiée (Étage 1B) :
 // 1. Court-circuit Catalogue Central SQLite d'abord (0 appel réseau si la série/l'œuvre est déjà en base),
-// 2. Délégation 100 % DRY à TextBookResolverService (Étage 1A unifié) pour la résolution externe.
+// 2. Délégation 100 % DRY à TextBookResolverService (Étage 1A) et SeriesDiscoveryService (Étage 1B),
+// 3. Ajout en lot des tomes cochés via SeriesVolumeCommitService (synchrone <= 4 tomes, job SSE au-delà).
 
+import crypto from 'node:crypto';
 import { annotateIntegralCoverage } from '../../shared/bibliographic/integral.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
+import { parseSearchIntent } from '../../shared/bibliographic/search-query.util';
 import {
   extractFranchiseBaseName,
+  isGenericVolumeTitle,
   normalizeSeriesNumber,
-  normalizeTextKey
+  normalizeTextKey,
+  tokenOverlapRatio
 } from '../../shared/bibliographic/text-normalize.util';
-import type { BookView, SeriesView } from '../../shared/types/domain.types';
+import type {
+  AcquisitionChannel,
+  BackgroundJobView,
+  BookView,
+  CatalogSearchSeriesDiscovery,
+  SeriesView,
+  VoiceSeriesOption
+} from '../../shared/types/domain.types';
 import type { BibliographicConnectors } from '../connectors/types';
 import type { CatalogRepository } from '../repositories/catalog.repo';
+import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
+import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
 import { BookIdentifierService } from './acquisition/book-identifier.service';
 import type { IngestionService } from './acquisition/ingestion.service';
+import type { SeriesDiscoveryService } from './acquisition/series-discovery.service';
+import type {
+  SeriesCommitContext,
+  SeriesCommitVolumeTarget,
+  SeriesVolumeCommitService
+} from './acquisition/series-volume-commit.service';
 import { TextBookResolverService } from './acquisition/text-book-resolver.service';
 
 export interface ExternalSearchHit {
@@ -38,6 +58,29 @@ export interface CatalogSearchResponse {
   series: SeriesView[];
   books: BookView[];
   externalBooks: ExternalSearchHit[];
+  seriesDiscovery?: CatalogSearchSeriesDiscovery | null;
+}
+
+export interface CommitSeriesVolumesInput {
+  userId: string;
+  libraryId: string;
+  seriesName: string;
+  authors: string[];
+  publisher?: string | null;
+  collectionName?: string | null;
+  editionSignature?: string | null;
+  mediaFamily: 'graphic' | 'prose' | 'neutral';
+  targetStatus: 'owned' | 'wish';
+  channel: AcquisitionChannel;
+  volumes: SeriesCommitVolumeTarget[];
+}
+
+export interface CommitSeriesVolumesResponse {
+  queued: boolean;
+  committedCount: number;
+  targetCount: number;
+  unresolvedLabels: string[];
+  commitJob?: BackgroundJobView;
 }
 
 function parseJsonArray(raw: string | null | undefined): string[] {
@@ -50,11 +93,90 @@ function parseJsonArray(raw: string | null | undefined): string[] {
   }
 }
 
+function computePreselectedSearchVolumes(
+  primaryOption: VoiceSeriesOption,
+  params: {
+    requestedVolStr: string;
+    cleanTitleIn: string;
+    seriesName: string;
+    wantsIntegral: boolean;
+    topMatchedBook?: { title: string; volumeNumber: string | number | null; isIntegral?: boolean } | null;
+  }
+): string[] {
+  const volumes = primaryOption.volumes;
+  if (volumes.length === 0) return [];
+
+  const normReqVol = normalizeSeriesNumber(params.requestedVolStr);
+
+  // 1. Numéro de tome explicitement demandé (champ Tome ou extrait de "Thorgal tome 3")
+  if (normReqVol) {
+    const exactVol = volumes.find(
+      (v) =>
+        Boolean(v.isIntegral) === params.wantsIntegral &&
+        normalizeSeriesNumber(v.volumeNumber ?? v.volumeLabel) === normReqVol
+    );
+    if (exactVol) return [exactVol.volumeLabel];
+
+    const anyVol = volumes.find(
+      (v) => normalizeSeriesNumber(v.volumeNumber ?? v.volumeLabel) === normReqVol
+    );
+    if (anyVol) return [anyVol.volumeLabel];
+  }
+
+  // 2. Titre d'album distinctif saisi (ex. "La Magicienne trahie" ou "Astérix chez les Bretons")
+  const cleanT = params.cleanTitleIn.trim();
+  const normT = normalizeTextKey(cleanT);
+  const normSeries = normalizeTextKey(params.seriesName);
+  const hasDistinctiveQueryTitle =
+    Boolean(cleanT) &&
+    normT.length >= 4 &&
+    normT !== normSeries &&
+    !isGenericVolumeTitle(cleanT, params.seriesName) &&
+    extractFranchiseBaseName(cleanT).normalizedKey !== extractFranchiseBaseName(params.seriesName).normalizedKey;
+
+  if (hasDistinctiveQueryTitle) {
+    let bestMatch: { label: string; score: number } | null = null;
+    for (const v of volumes) {
+      const normV = normalizeTextKey(v.title);
+      if (!normV) continue;
+      let score = 0;
+      if (normV === normT) score = 1;
+      else if (normV.includes(normT) || normT.includes(normV)) score = 0.85;
+      else score = Math.max(tokenOverlapRatio(cleanT, v.title), tokenOverlapRatio(v.title, cleanT));
+      if (score >= 0.65 && (!bestMatch || score > bestMatch.score)) {
+        bestMatch = { label: v.volumeLabel, score };
+      }
+    }
+    if (bestMatch) return [bestMatch.label];
+
+    // Repli sur le numéro de tome du meilleur livre résolu si le titre distinctif concorde avec ce livre
+    if (params.topMatchedBook && params.topMatchedBook.volumeNumber !== null && params.topMatchedBook.volumeNumber !== undefined) {
+      const topOverlap = Math.max(
+        tokenOverlapRatio(cleanT, params.topMatchedBook.title),
+        tokenOverlapRatio(params.topMatchedBook.title, cleanT)
+      );
+      if (topOverlap >= 0.6) {
+        const topVolNorm = normalizeSeriesNumber(String(params.topMatchedBook.volumeNumber));
+        const byTop = volumes.find((v) => normalizeSeriesNumber(v.volumeNumber ?? v.volumeLabel) === topVolNorm);
+        if (byTop) return [byTop.volumeLabel];
+      }
+    }
+  }
+
+  // 3. Recherche d'une série dans son ensemble (aucun tome spécifique saisi) -> aucun tome pré-coché
+  return [];
+}
+
 export class SearchService {
   private readonly catalogRepo: CatalogRepository;
   private readonly libraryRepo: LibraryRepository;
   private readonly ingestionService: IngestionService;
   private readonly textBookResolver: TextBookResolverService;
+  private readonly seriesDiscovery?: SeriesDiscoveryService;
+  private readonly seriesVolumeCommit?: SeriesVolumeCommitService;
+  private readonly jobRepo?: JobRepository;
+  private readonly onJobChanged?: (job: BackgroundJobRow) => void;
+  private readonly onJobEnqueued?: () => void;
 
   constructor(deps: {
     catalogRepo: CatalogRepository;
@@ -63,6 +185,11 @@ export class SearchService {
     ingestionService: IngestionService;
     bookIdentifier?: BookIdentifierService;
     textBookResolver?: TextBookResolverService;
+    seriesDiscovery?: SeriesDiscoveryService;
+    seriesVolumeCommit?: SeriesVolumeCommitService;
+    jobRepo?: JobRepository;
+    onJobChanged?: (job: BackgroundJobRow) => void;
+    onJobEnqueued?: () => void;
   }) {
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
@@ -75,6 +202,128 @@ export class SearchService {
         catalogRepo: deps.catalogRepo,
         bookIdentifier
       });
+    this.seriesDiscovery = deps.seriesDiscovery;
+    this.seriesVolumeCommit = deps.seriesVolumeCommit;
+    this.jobRepo = deps.jobRepo;
+    this.onJobChanged = deps.onJobChanged;
+    this.onJobEnqueued = deps.onJobEnqueued;
+  }
+
+  private async buildSeriesDiscoveryForSearch(params: {
+    libraryId: string;
+    inputSeries: string;
+    inputTitle: string;
+    inputVolume: string;
+    inputAuthor: string;
+    inputPublisher: string;
+    inputCollection: string;
+    localSeries: SeriesView[];
+    localBooks: BookView[];
+    externalBooks: ExternalSearchHit[];
+  }): Promise<CatalogSearchSeriesDiscovery | null> {
+    if (!this.seriesDiscovery) return null;
+
+    const intent = parseSearchIntent({
+      title: params.inputTitle || undefined,
+      series: params.inputSeries || undefined,
+      volumeNumber: params.inputVolume || undefined,
+      author: params.inputAuthor || undefined,
+      publisher: params.inputPublisher || undefined
+    });
+
+    const effectiveVolStr = normalizeSeriesNumber(params.inputVolume) || intent.volumeNumber || '';
+    const mediaFamily: 'graphic' | 'prose' | 'neutral' =
+      intent.requestedMedia === 'Roman' ? 'prose' : intent.requestedMedia ? 'graphic' : 'neutral';
+
+    // Identifier le nom de série cible (champ Série explicite, série locale trouvée, ou série du meilleur ouvrage résolu)
+    let targetSeriesName = intent.cleanSeries || params.inputSeries;
+    let topMatchedBook: { title: string; volumeNumber: string | number | null; isIntegral?: boolean } | null = null;
+
+    if (!targetSeriesName) {
+      const topLocalBook = params.localBooks.find((b) => Boolean(b.seriesName)) ?? null;
+      const topExtBook = params.externalBooks.find((b) => Boolean(b.seriesName)) ?? null;
+      if (params.localSeries.length > 0) {
+        const cleanQuery = intent.cleanTitle || params.inputTitle;
+        const matchedLocalSer =
+          params.localSeries.find(
+            (s) =>
+              extractFranchiseBaseName(s.canonicalName).normalizedKey ===
+              extractFranchiseBaseName(cleanQuery).normalizedKey
+          ) ?? params.localSeries[0];
+        targetSeriesName = matchedLocalSer.canonicalName;
+        if (topLocalBook) {
+          topMatchedBook = {
+            title: topLocalBook.title,
+            volumeNumber: topLocalBook.volumeNumber,
+            isIntegral: topLocalBook.isIntegral
+          };
+        }
+      } else if (topLocalBook?.seriesName) {
+        targetSeriesName = topLocalBook.seriesName;
+        topMatchedBook = {
+          title: topLocalBook.title,
+          volumeNumber: topLocalBook.volumeNumber,
+          isIntegral: topLocalBook.isIntegral
+        };
+      } else if (topExtBook?.seriesName) {
+        targetSeriesName = topExtBook.seriesName;
+        topMatchedBook = {
+          title: topExtBook.title,
+          volumeNumber: topExtBook.volumeNumber,
+          isIntegral: topExtBook.isIntegral
+        };
+      } else if (effectiveVolStr && intent.cleanTitle.length >= 2) {
+        targetSeriesName = intent.cleanTitle;
+      }
+    } else {
+      const matchedBook =
+        params.localBooks.find((b) => b.seriesName) ?? params.externalBooks.find((b) => b.seriesName) ?? null;
+      if (matchedBook) {
+        topMatchedBook = {
+          title: matchedBook.title,
+          volumeNumber: matchedBook.volumeNumber,
+          isIntegral: matchedBook.isIntegral
+        };
+      }
+    }
+
+    if (!targetSeriesName || targetSeriesName.trim().length < 2) return null;
+
+    try {
+      const discovery = await this.seriesDiscovery.discoverSeries({
+        seriesName: targetSeriesName,
+        author: intent.cleanAuthor || params.inputAuthor || undefined,
+        publisher: intent.effectivePublisher || params.inputPublisher || undefined,
+        collection: params.inputCollection || undefined,
+        mediaFamily,
+        wantsIntegral: intent.wantsIntegral,
+        libraryId: params.libraryId,
+        limit: 6
+      });
+
+      // N'exposer le sélecteur de série unifié que lorsqu'un vrai découpage multi-tomes (>= 2 tomes) est trouvé
+      const hasMultiVolumeCut = discovery.options.some((o) => o.volumes.length >= 2);
+      if (!hasMultiVolumeCut) return null;
+
+      const primary = discovery.options[0];
+      const preselectedVolumes = computePreselectedSearchVolumes(primary, {
+        requestedVolStr: effectiveVolStr,
+        cleanTitleIn: intent.cleanTitle || params.inputTitle,
+        seriesName: primary.canonicalName || targetSeriesName,
+        wantsIntegral: intent.wantsIntegral,
+        topMatchedBook
+      });
+
+      return {
+        querySeriesName: targetSeriesName,
+        options: discovery.options,
+        selectedOptionId: primary.id,
+        preselectedVolumes,
+        warningMessage: discovery.warningMessage
+      };
+    } catch {
+      return null;
+    }
   }
 
   async searchCatalog(input: {
@@ -103,7 +352,8 @@ export class SearchService {
         return {
           series: [],
           books: book ? [book] : [],
-          externalBooks: []
+          externalBooks: [],
+          seriesDiscovery: null
         };
       }
     }
@@ -200,10 +450,23 @@ export class SearchService {
       hasLocalSeriesOnlyMatch ||
       hasLocalExactTitleMatch
     ) {
+      const seriesDiscovery = await this.buildSeriesDiscoveryForSearch({
+        libraryId: input.libraryId,
+        inputSeries: cleanSeriesIn,
+        inputTitle: cleanTitleIn,
+        inputVolume: volStr,
+        inputAuthor: cleanAuthorIn,
+        inputPublisher: input.publisher?.trim() || '',
+        inputCollection: input.collection?.trim() || '',
+        localSeries,
+        localBooks,
+        externalBooks: []
+      });
       return {
         series: localSeries,
         books: localBooks,
-        externalBooks: []
+        externalBooks: [],
+        seriesDiscovery
       };
     }
 
@@ -215,7 +478,7 @@ export class SearchService {
 
     const hasTextCriteria = Boolean(cleanTitleIn || cleanSeriesIn || cleanAuthorIn);
     if (!hasTextCriteria) {
-      return { series: localSeries, books: localBooks, externalBooks: [] };
+      return { series: localSeries, books: localBooks, externalBooks: [], seriesDiscovery: null };
     }
 
     const resolved = await this.textBookResolver.resolve({
@@ -265,10 +528,136 @@ export class SearchService {
       return rank(a) - rank(b);
     });
 
+    const slicedExternal = externalBooks.slice(0, 20);
+    const seriesDiscovery = await this.buildSeriesDiscoveryForSearch({
+      libraryId: input.libraryId,
+      inputSeries: cleanSeriesIn,
+      inputTitle: cleanTitleIn,
+      inputVolume: volStr,
+      inputAuthor: cleanAuthorIn,
+      inputPublisher: input.publisher?.trim() || '',
+      inputCollection: input.collection?.trim() || '',
+      localSeries,
+      localBooks,
+      externalBooks: slicedExternal
+    });
+
     return {
       series: localSeries,
       books: localBooks,
-      externalBooks: externalBooks.slice(0, 20)
+      externalBooks: slicedExternal,
+      seriesDiscovery
+    };
+  }
+
+  /**
+   * Ajoute en collection ou wishlist les tomes sélectionnés depuis le sélecteur de série unifié en Recherche textuelle.
+   * Synchrone si <= 4 tomes (~1 s), ou délégué à `series_batch_commit` en tâche de fond SSE au-delà.
+   */
+  async commitSeriesVolumes(input: CommitSeriesVolumesInput): Promise<CommitSeriesVolumesResponse> {
+    const targetCount = input.volumes.length;
+    if (targetCount === 0 || !this.seriesVolumeCommit) {
+      return { queued: false, committedCount: 0, targetCount: 0, unresolvedLabels: [] };
+    }
+
+    const seriesCtx: SeriesCommitContext = {
+      canonicalName: input.seriesName,
+      authors: input.authors,
+      publisher: input.publisher ?? null,
+      collectionName: input.collectionName ?? null,
+      editionSignature: input.editionSignature ?? null,
+      mediaFamily: input.mediaFamily
+    };
+
+    if (targetCount > 4 && this.jobRepo) {
+      const now = new Date().toISOString();
+      const jobRow = this.jobRepo.createJob({
+        id: `scom_${crypto.randomBytes(6).toString('hex')}`,
+        type: 'series_batch_commit',
+        userId: input.userId,
+        libraryId: input.libraryId,
+        payload: {
+          series: seriesCtx,
+          volumes: input.volumes,
+          targetStatus: input.targetStatus,
+          channel: input.channel
+        },
+        progressTotal: targetCount,
+        now
+      });
+      this.onJobChanged?.(jobRow);
+      this.onJobEnqueued?.();
+      return {
+        queued: true,
+        committedCount: 0,
+        targetCount,
+        unresolvedLabels: [],
+        commitJob: mapJobRowToView(jobRow)
+      };
+    }
+
+    const outcome = await this.seriesVolumeCommit.commitVolumes({
+      userId: input.userId,
+      libraryId: input.libraryId,
+      channel: input.channel,
+      targetStatus: input.targetStatus,
+      series: seriesCtx,
+      volumes: input.volumes
+    });
+
+    return {
+      queued: false,
+      committedCount: outcome.committedCount,
+      targetCount,
+      unresolvedLabels: outcome.unresolvedLabels
+    };
+  }
+
+  /**
+   * Handler BackgroundWorker pour `series_batch_commit` (suivi temps réel SSE dans le bandeau d'activité).
+   */
+  async executeSeriesBatchCommitJob(
+    ctx: JobHandlerContext
+  ): Promise<{ result: { seriesName: string; committedCount: number; unresolvedLabels: string[] }; total: number }> {
+    const series = ctx.payload.series as SeriesCommitContext | undefined;
+    const volumes = Array.isArray(ctx.payload.volumes)
+      ? (ctx.payload.volumes as SeriesCommitVolumeTarget[])
+      : [];
+    const targetStatus: 'owned' | 'wish' = ctx.payload.targetStatus === 'wish' ? 'wish' : 'owned';
+    const channel: AcquisitionChannel = ctx.payload.channel === 'photo_ai' ? 'photo_ai' : 'text_search';
+    const userId = ctx.job.user_id ?? '';
+    const libraryId = ctx.job.library_id ?? '';
+
+    if (!series || volumes.length === 0 || !this.seriesVolumeCommit) {
+      return {
+        result: { seriesName: series?.canonicalName ?? '', committedCount: 0, unresolvedLabels: [] },
+        total: 0
+      };
+    }
+
+    const total = volumes.length;
+    ctx.reportProgress(0, total, { seriesName: series.canonicalName, committedCount: 0, unresolvedLabels: [] });
+
+    const outcome = await this.seriesVolumeCommit.commitVolumes({
+      userId,
+      libraryId,
+      channel,
+      targetStatus,
+      series,
+      volumes,
+      isCancelled: () => ctx.isCancelled(),
+      onProgress: (done, tot, committed) => {
+        ctx.reportProgress(done, tot, { seriesName: series.canonicalName, committedCount: committed });
+      }
+    });
+
+    return {
+      result: {
+        seriesName: series.canonicalName,
+        committedCount: outcome.committedCount,
+        unresolvedLabels: outcome.unresolvedLabels
+      },
+      total
     };
   }
 }

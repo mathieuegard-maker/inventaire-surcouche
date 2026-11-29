@@ -64,7 +64,7 @@ const activeBanner = computed<BannerItem | null>(() => {
   }
 
   if (authStore.isAuthenticated) {
-    // 1. Ajout Photo IA en cours
+    // 1. Ajout Photo IA ou lot série en cours
     const commitJob = jobsStore.activePhotoCommitJob;
     if (commitJob) {
       return {
@@ -75,6 +75,20 @@ const activeBanner = computed<BannerItem | null>(() => {
         text: t('scan.photoCommitRunning', {
           done: commitJob.progressDone,
           total: Math.max(1, commitJob.progressTotal)
+        })
+      };
+    }
+
+    const batchSeriesJob = jobsStore.activeSeriesBatchCommitJob;
+    if (batchSeriesJob) {
+      return {
+        kind: 'job',
+        tone: 'success',
+        spinning: true,
+        to: '/scan?tab=search',
+        text: t('scan.searchSeriesBatchRunningBanner', {
+          done: batchSeriesJob.progressDone,
+          total: Math.max(1, batchSeriesJob.progressTotal)
         })
       };
     }

@@ -5,7 +5,15 @@ import { defineStore } from 'pinia';
 import { ref } from 'vue';
 import { apiRequest } from '../api/client';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
-import type { BackgroundJobView, BookView, OwnershipStatus, SeriesView } from '../../shared/types/domain.types';
+import { normalizeSeriesNumber } from '../../shared/bibliographic/text-normalize.util';
+import type {
+  BackgroundJobView,
+  BookView,
+  CatalogSearchSeriesDiscovery,
+  OwnershipStatus,
+  PhotoSeriesGroup,
+  SeriesView
+} from '../../shared/types/domain.types';
 import { useJobsStore } from './jobs.store';
 import { useLibraryStore } from './library.store';
 import { useAuthStore } from './auth.store';
@@ -80,6 +88,7 @@ export interface PhotoJobResultPayload {
   notifyOnComplete?: boolean;
   committedAt?: string | null;
   items: PhotoJobItem[];
+  seriesGroups?: PhotoSeriesGroup[];
 }
 
 export interface BurstScannedItem {
@@ -137,6 +146,10 @@ export const useScanStore = defineStore('scan', () => {
   const searchSeries = ref<SeriesView[]>([]);
   const searchBooks = ref<BookView[]>([]);
   const searchExternalBooks = ref<ExternalSearchHit[]>([]);
+  const searchSeriesDiscovery = ref<CatalogSearchSeriesDiscovery | null>(null);
+  const searchSelectedSeriesOptionId = ref<string | null>(null);
+  const searchSelectedVolumes = ref<string[]>([]);
+  const searchCommitting = ref(false);
 
   // ==================== PHOTO IA (100 % SERVEUR) ====================
 
@@ -187,6 +200,26 @@ export const useScanStore = defineStore('scan', () => {
   ): Promise<BackgroundJobView> {
     const res = await apiRequest<{ ok: true; job: BackgroundJobView }>(
       `/api/jobs/photo/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PATCH',
+        body: patch
+      }
+    );
+    useJobsStore().upsertJob(res.job);
+    return res.job;
+  }
+
+  async function updatePhotoSeriesGroup(
+    jobId: string,
+    groupId: string,
+    patch: {
+      selectedSeriesOptionId?: string | null;
+      selectedVolumes?: string[];
+      ignored?: boolean;
+    }
+  ): Promise<BackgroundJobView> {
+    const res = await apiRequest<{ ok: true; job: BackgroundJobView }>(
+      `/api/jobs/photo/${encodeURIComponent(jobId)}/series/${encodeURIComponent(groupId)}`,
       {
         method: 'PATCH',
         body: patch
@@ -395,6 +428,7 @@ export const useScanStore = defineStore('scan', () => {
         series: SeriesView[];
         books: BookView[];
         externalBooks: ExternalSearchHit[];
+        seriesDiscovery?: CatalogSearchSeriesDiscovery | null;
       }>('/api/search/catalog', {
         method: 'POST',
         body: {
@@ -411,8 +445,119 @@ export const useScanStore = defineStore('scan', () => {
       searchSeries.value = res.series;
       searchBooks.value = res.books;
       searchExternalBooks.value = res.externalBooks;
+      searchSeriesDiscovery.value = res.seriesDiscovery ?? null;
+      searchSelectedSeriesOptionId.value =
+        res.seriesDiscovery?.selectedOptionId ?? res.seriesDiscovery?.options[0]?.id ?? null;
+      searchSelectedVolumes.value = [...(res.seriesDiscovery?.preselectedVolumes ?? [])];
     } finally {
       searchLoading.value = false;
+    }
+  }
+
+  function selectSearchSeriesOption(optionId: string): void {
+    const disc = searchSeriesDiscovery.value;
+    if (!disc) return;
+    const nextOption = disc.options.find((o) => o.id === optionId);
+    if (!nextOption) return;
+
+    const prevOption =
+      disc.options.find((o) => o.id === searchSelectedSeriesOptionId.value) ?? disc.options[0] ?? null;
+    const prevSelectedNorms = new Set<string>();
+    const prevSelectedLabels = new Set(searchSelectedVolumes.value);
+    for (const label of searchSelectedVolumes.value) {
+      const prevVol = prevOption?.volumes.find((v) => v.volumeLabel === label);
+      const norm = normalizeSeriesNumber(prevVol?.volumeNumber ?? label);
+      if (norm) prevSelectedNorms.add(norm);
+    }
+
+    const mapped: string[] = [];
+    for (const vol of nextOption.volumes) {
+      const norm = normalizeSeriesNumber(vol.volumeNumber ?? vol.volumeLabel);
+      if (prevSelectedLabels.has(vol.volumeLabel) || (norm && prevSelectedNorms.has(norm))) {
+        mapped.push(vol.volumeLabel);
+      }
+    }
+
+    searchSelectedSeriesOptionId.value = optionId;
+    searchSelectedVolumes.value = mapped;
+  }
+
+  function setSearchSelectedVolumes(volumes: string[]): void {
+    searchSelectedVolumes.value = [...volumes];
+  }
+
+  async function commitSearchSeriesSelection(targetStatus: 'owned' | 'wish'): Promise<{
+    queued: boolean;
+    committedCount: number;
+    targetCount: number;
+    unresolvedLabels: string[];
+  }> {
+    const disc = searchSeriesDiscovery.value;
+    const activeOption =
+      disc?.options.find((o) => o.id === searchSelectedSeriesOptionId.value) ?? disc?.options[0] ?? null;
+    if (!activeOption || searchSelectedVolumes.value.length === 0) {
+      return { queued: false, committedCount: 0, targetCount: 0, unresolvedLabels: [] };
+    }
+
+    const selectedSet = new Set(searchSelectedVolumes.value);
+    const selectedVols = activeOption.volumes.filter((v) => selectedSet.has(v.volumeLabel));
+    if (selectedVols.length === 0) {
+      return { queued: false, committedCount: 0, targetCount: 0, unresolvedLabels: [] };
+    }
+
+    searchCommitting.value = true;
+    try {
+      const res = await apiRequest<{
+        ok: true;
+        queued: boolean;
+        committedCount: number;
+        targetCount: number;
+        unresolvedLabels: string[];
+        commitJob?: BackgroundJobView;
+      }>('/api/search/series-commit', {
+        method: 'POST',
+        body: {
+          seriesName: activeOption.canonicalName,
+          authors: activeOption.authors,
+          publisher: activeOption.publisher,
+          collectionName: activeOption.collectionName,
+          editionSignature: activeOption.editionSignature,
+          mediaFamily: activeOption.mediaFamily,
+          targetStatus,
+          channel: 'text_search',
+          volumes: selectedVols.map((v) => ({
+            volumeNumber: v.volumeNumber,
+            volumeLabel: v.volumeLabel,
+            title: v.title,
+            bookId: v.bookId,
+            isbn13: v.isbn13
+          }))
+        },
+        timeoutMs: 45000
+      });
+
+      if (res.commitJob) {
+        useJobsStore().upsertJob(res.commitJob);
+      }
+
+      if (!res.queued) {
+        const unresolvedSet = new Set(res.unresolvedLabels);
+        for (const vol of activeOption.volumes) {
+          if (selectedSet.has(vol.volumeLabel) && !unresolvedSet.has(vol.volumeLabel)) {
+            vol.alreadyStatus = targetStatus;
+          }
+        }
+        await useLibraryStore().syncNow();
+      }
+
+      return {
+        queued: Boolean(res.queued),
+        committedCount: res.committedCount,
+        targetCount: res.targetCount,
+        unresolvedLabels: res.unresolvedLabels ?? []
+      };
+    } finally {
+      searchCommitting.value = false;
     }
   }
 
@@ -430,6 +575,9 @@ export const useScanStore = defineStore('scan', () => {
     searchSeries.value = [];
     searchBooks.value = [];
     searchExternalBooks.value = [];
+    searchSeriesDiscovery.value = null;
+    searchSelectedSeriesOptionId.value = null;
+    searchSelectedVolumes.value = [];
   }
 
   return {
@@ -442,8 +590,13 @@ export const useScanStore = defineStore('scan', () => {
     searchSeries,
     searchBooks,
     searchExternalBooks,
+    searchSeriesDiscovery,
+    searchSelectedSeriesOptionId,
+    searchSelectedVolumes,
+    searchCommitting,
     submitPhotoJob,
     updatePhotoItem,
+    updatePhotoSeriesGroup,
     fetchPhotoItemCovers,
     retryPhotoItemBnf,
     retryPhotoJobFailed,
@@ -457,6 +610,9 @@ export const useScanStore = defineStore('scan', () => {
     removeBurstItem,
     clearBurstItems,
     runCatalogSearch,
+    selectSearchSeriesOption,
+    setSearchSelectedVolumes,
+    commitSearchSeriesSelection,
     clearSearchForm
   };
 });

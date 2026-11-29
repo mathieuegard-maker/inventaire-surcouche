@@ -32,6 +32,7 @@ import LendModal from '../components/modals/LendModal.vue';
 import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
 import CollectionImportPanel from '../components/import/CollectionImportPanel.vue';
 import VoiceDictationPanel from '../components/scan/VoiceDictationPanel.vue';
+import SeriesVolumePicker, { type SeriesPickerBadge } from '../components/acquisition/SeriesVolumePicker.vue';
 import { useScanStore, type PhotoJobItem, type PhotoJobResultPayload, type ScanTab } from '../stores/scan.store';
 import { useJobsStore } from '../stores/jobs.store';
 import { useLibraryStore } from '../stores/library.store';
@@ -40,7 +41,7 @@ import { useUiStore } from '../stores/ui.store';
 import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
 import { apiRequest, ApiClientError } from '../api/client';
-import type { BackgroundJobView } from '../../shared/types/domain.types';
+import type { BackgroundJobView, PhotoSeriesGroup } from '../../shared/types/domain.types';
 import { t } from '../../shared/locales';
 
 const route = useRoute();
@@ -155,25 +156,113 @@ function parsePhotoResult(job: BackgroundJobView | null): PhotoJobResultPayload 
       (obj.previewCoverKey ? `/api/jobs/photo/${encodeURIComponent(job.id)}/preview` : null),
     notifyOnComplete: obj.notifyOnComplete,
     committedAt: obj.committedAt ?? null,
-    items: Array.isArray(obj.items) ? obj.items : []
+    items: Array.isArray(obj.items) ? obj.items : [],
+    seriesGroups: Array.isArray(obj.seriesGroups) ? obj.seriesGroups : []
   };
 }
 
 const photoResult = computed<PhotoJobResultPayload | null>(() => parsePhotoResult(displayedPhotoJob.value));
 
+const photoSeriesGroups = computed<PhotoSeriesGroup[]>(() => photoResult.value?.seriesGroups ?? []);
+
+const seriesCoveredItemIds = computed<Set<string>>(() => {
+  const ids = new Set<string>();
+  for (const g of photoSeriesGroups.value) {
+    for (const id of g.sourceItemIds) ids.add(id);
+  }
+  return ids;
+});
+
 const identifiedItems = computed(() =>
-  (photoResult.value?.items ?? []).filter((it) => it.status === 'identified')
+  (photoResult.value?.items ?? []).filter(
+    (it) => it.status === 'identified' && !seriesCoveredItemIds.value.has(it.id)
+  )
 );
 const doubtItems = computed(() =>
-  (photoResult.value?.items ?? []).filter((it) => it.status === 'doubt')
+  (photoResult.value?.items ?? []).filter(
+    (it) => it.status === 'doubt' && !seriesCoveredItemIds.value.has(it.id)
+  )
 );
 const unresolvedItems = computed(() =>
   (photoResult.value?.items ?? []).filter((it) => it.status === 'unresolved')
 );
 
-const selectedPhotoCount = computed(() =>
-  (photoResult.value?.items ?? []).filter((it) => it.selected && !it.ignored && Boolean(it.selectedOptionIsbn13)).length
-);
+const selectedPhotoCount = computed(() => {
+  const covered = seriesCoveredItemIds.value;
+  let count = (photoResult.value?.items ?? []).filter(
+    (it) => !covered.has(it.id) && it.selected && !it.ignored && Boolean(it.selectedOptionIsbn13)
+  ).length;
+  for (const g of photoSeriesGroups.value) {
+    if (!g.ignored && g.selectedSeriesOptionId) {
+      count += g.selectedVolumes.length;
+    }
+  }
+  return count;
+});
+
+function buildPhotoSeriesBadges(group: PhotoSeriesGroup): SeriesPickerBadge[] {
+  return [
+    {
+      label: t('scan.photoSeriesDetectedBadge', { count: group.sourceItemIds.length }),
+      variant: 'accent'
+    }
+  ];
+}
+
+function getPhotoGroupSourceItems(group: PhotoSeriesGroup): PhotoJobItem[] {
+  const byId = new Map((photoResult.value?.items ?? []).map((it) => [it.id, it]));
+  return group.sourceItemIds
+    .map((id) => byId.get(id))
+    .filter((it): it is PhotoJobItem => Boolean(it));
+}
+
+async function handlePhotoSeriesOptionSelect(group: PhotoSeriesGroup, optionId: string): Promise<void> {
+  if (!displayedPhotoJob.value) return;
+  try {
+    await scanStore.updatePhotoSeriesGroup(displayedPhotoJob.value.id, group.id, {
+      selectedSeriesOptionId: optionId
+    });
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  }
+}
+
+async function handlePhotoSeriesVolumesUpdate(group: PhotoSeriesGroup, volumes: string[]): Promise<void> {
+  if (!displayedPhotoJob.value) return;
+  try {
+    await scanStore.updatePhotoSeriesGroup(displayedPhotoJob.value.id, group.id, {
+      selectedVolumes: volumes
+    });
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  }
+}
+
+async function handlePhotoSeriesToggleIgnore(group: PhotoSeriesGroup): Promise<void> {
+  if (!displayedPhotoJob.value) return;
+  try {
+    await scanStore.updatePhotoSeriesGroup(displayedPhotoJob.value.id, group.id, {
+      ignored: !group.ignored
+    });
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  }
+}
+
+async function clearAllPhotoSelection(): Promise<void> {
+  if (!displayedPhotoJob.value || !photoResult.value) return;
+  const covered = seriesCoveredItemIds.value;
+  for (const it of photoResult.value.items) {
+    if (!covered.has(it.id) && it.selected) {
+      await togglePhotoItemSelected(it);
+    }
+  }
+  for (const group of photoSeriesGroups.value) {
+    if (!group.ignored && group.selectedVolumes.length > 0) {
+      await handlePhotoSeriesVolumesUpdate(group, []);
+    }
+  }
+}
 
 const activePhotoItem = computed<PhotoJobItem | null>(() => {
   if (!activePhotoItemId.value || !photoResult.value) return null;
@@ -678,6 +767,52 @@ function openSearchBook(bookId: string): void {
 // ==================== ONGLET 4 : RECHERCHE TEXTUELLE ====================
 const importingExternalIsbn = ref<string | null>(null);
 
+const activeSearchSeriesOption = computed(() => {
+  const disc = scanStore.searchSeriesDiscovery;
+  if (!disc || disc.options.length === 0) return null;
+  return disc.options.find((o) => o.id === scanStore.searchSelectedSeriesOptionId) ?? disc.options[0] ?? null;
+});
+
+const searchSeriesHint = computed(() => {
+  const disc = scanStore.searchSeriesDiscovery;
+  if (!disc) return null;
+  return disc.preselectedVolumes.length > 0
+    ? t('scan.searchSeriesPickerHintSingle')
+    : t('scan.searchSeriesPickerHintAll');
+});
+
+const searchOtherSeries = computed(() => {
+  const pickerIds = new Set(
+    (scanStore.searchSeriesDiscovery?.options ?? [])
+      .map((o) => o.seriesId)
+      .filter((id): id is string => Boolean(id))
+  );
+  if (pickerIds.size === 0) return scanStore.searchSeries;
+  return scanStore.searchSeries.filter((s) => !pickerIds.has(s.id));
+});
+
+async function handleCommitSearchSeries(targetStatus: 'owned' | 'wish'): Promise<void> {
+  if (scanStore.searchSelectedVolumes.length === 0 || scanStore.searchCommitting) return;
+  try {
+    const outcome = await scanStore.commitSearchSeriesSelection(targetStatus);
+    if (outcome.queued) {
+      uiStore.pushToast(t('scan.searchSeriesCommitQueuedToast', { count: outcome.targetCount }), 'info');
+    } else if (outcome.unresolvedLabels.length > 0) {
+      uiStore.pushToast(
+        t('scan.searchSeriesCommitPartialToast', {
+          count: outcome.committedCount,
+          missing: outcome.unresolvedLabels.length
+        }),
+        'warning'
+      );
+    } else {
+      uiStore.pushToast(t('scan.searchSeriesCommitDoneToast', { count: outcome.committedCount }), 'success');
+    }
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  }
+}
+
 async function importExternalAndOpen(isbn13: string): Promise<void> {
   importingExternalIsbn.value = isbn13;
   try {
@@ -976,6 +1111,57 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
           </button>
         </div>
 
+        <!-- Séries détectées sur la photo (sélecteur unifié : découpages + grille visuelle de couvertures) -->
+        <div v-if="photoSeriesGroups.length > 0" class="ds-stack">
+          <h2 class="scan-section-heading">
+            {{ t('scan.photoSeriesSectionTitle', { count: photoSeriesGroups.length }) }}
+          </h2>
+
+          <SeriesVolumePicker
+            v-for="group in photoSeriesGroups"
+            :key="group.id"
+            :id-prefix="`photo-${group.id}`"
+            :title-fallback="group.seriesName"
+            :series-options="group.seriesOptions"
+            :selected-option-id="group.selectedSeriesOptionId"
+            :selected-volumes="group.selectedVolumes"
+            :detected-volumes="group.detectedVolumes"
+            :badges="buildPhotoSeriesBadges(group)"
+            :subtitle-hint="t('scan.photoSeriesHint')"
+            :ignored="group.ignored"
+            can-ignore
+            :disabled="photoCommitting || Boolean(jobsStore.activePhotoCommitJob)"
+            @select-option="(optId) => handlePhotoSeriesOptionSelect(group, optId)"
+            @update:selected-volumes="(vols) => handlePhotoSeriesVolumesUpdate(group, vols)"
+            @toggle-ignore="handlePhotoSeriesToggleIgnore(group)"
+          >
+            <template #footer>
+              <details v-if="getPhotoGroupSourceItems(group).length > 0" class="photo-series-spines">
+                <summary class="photo-series-spines__summary">
+                  {{ t('scan.photoSeriesSpinesSummary', { count: getPhotoGroupSourceItems(group).length }) }}
+                </summary>
+                <div class="photo-series-spines__list">
+                  <button
+                    v-for="srcItem in getPhotoGroupSourceItems(group)"
+                    :key="srcItem.id"
+                    type="button"
+                    class="ds-btn ds-btn--ghost ds-btn--sm photo-series-spines__chip"
+                    @click="activePhotoItemId = srcItem.id"
+                  >
+                    <span>{{ getPhotoItemDisplayTitle(srcItem) }}</span>
+                    <span
+                      v-if="findSelectedPhotoOption(srcItem)?.volumeNumber || srcItem.hint.volumeNumber"
+                      class="ds-text-muted"
+                    >
+                      · T.{{ findSelectedPhotoOption(srcItem)?.volumeNumber || srcItem.hint.volumeNumber }}
+                    </span>
+                  </button>
+                </div>
+              </details>
+            </template>
+          </SeriesVolumePicker>
+        </div>
+
         <!-- Identifiés -->
         <div v-if="identifiedItems.length > 0" class="ds-card ds-stack">
           <h2>{{ t('scan.identifiedSection', { count: identifiedItems.length }) }}</h2>
@@ -1118,11 +1304,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
         <!-- Barre d'action flottante pour valider la sélection Photo IA (accessible même en scrollant) -->
         <BatchActionBar
           :custom-count="selectedPhotoCount"
-          @clear="
-            photoResult?.items.forEach((it) => {
-              if (it.selected) void togglePhotoItemSelected(it);
-            })
-          "
+          @clear="clearAllPhotoSelection"
         >
           <template #actions>
             <button
@@ -1430,8 +1612,18 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
       </form>
 
       <template v-if="scanStore.hasSearched && !scanStore.searchLoading">
+        <div v-if="jobsStore.activeSeriesBatchCommitJob" class="ds-banner ds-banner--info" role="status">
+          {{
+            t('scan.searchSeriesBatchRunningBanner', {
+              done: jobsStore.activeSeriesBatchCommitJob.progressDone,
+              total: Math.max(1, jobsStore.activeSeriesBatchCommitJob.progressTotal)
+            })
+          }}
+        </div>
+
         <p
           v-if="
+            !scanStore.searchSeriesDiscovery?.options.length &&
             scanStore.searchSeries.length === 0 &&
             scanStore.searchBooks.length === 0 &&
             scanStore.searchExternalBooks.length === 0
@@ -1441,11 +1633,77 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
           {{ t('scan.searchEmpty') }}
         </p>
 
-        <div v-if="scanStore.searchSeries.length > 0" class="ds-stack">
-          <h2>{{ t('scan.searchSeriesHeader', { count: scanStore.searchSeries.length }) }}</h2>
+        <!-- Sélecteur unifié de série & tomes (même ergonomie que Dictée IA & Photo IA) -->
+        <div
+          v-if="scanStore.searchSeriesDiscovery && scanStore.searchSeriesDiscovery.options.length > 0"
+          class="ds-stack"
+        >
+          <h2 class="scan-section-heading">{{ t('scan.searchSeriesPickerTitle') }}</h2>
+
+          <SeriesVolumePicker
+            id-prefix="search-series"
+            :title-fallback="scanStore.searchSeriesDiscovery.querySeriesName"
+            :series-options="scanStore.searchSeriesDiscovery.options"
+            :selected-option-id="scanStore.searchSelectedSeriesOptionId"
+            :selected-volumes="scanStore.searchSelectedVolumes"
+            :subtitle-hint="searchSeriesHint"
+            :requested-edition-hint="
+              Boolean(scanStore.searchForm.publisher.trim() || scanStore.searchForm.collection.trim())
+            "
+            :disabled="scanStore.searchCommitting || Boolean(jobsStore.activeSeriesBatchCommitJob)"
+            @select-option="(optId) => scanStore.selectSearchSeriesOption(optId)"
+            @update:selected-volumes="(vols) => scanStore.setSearchSelectedVolumes(vols)"
+          >
+            <template v-if="activeSearchSeriesOption?.seriesId" #header-actions>
+              <router-link
+                :to="`/series/${encodeURIComponent(activeSearchSeriesOption.seriesId)}`"
+                class="ds-btn ds-btn--ghost ds-btn--sm"
+              >
+                {{ t('scan.searchSeriesOpenLocalBtn') }}
+              </router-link>
+            </template>
+
+            <template #footer>
+              <div class="search-series-commit-bar">
+                <span class="search-series-commit-summary">
+                  {{ t('scan.voice.selectedCountSummary', { count: scanStore.searchSelectedVolumes.length }) }}
+                </span>
+                <div class="ds-row search-series-commit-actions">
+                  <button
+                    type="button"
+                    class="ds-btn ds-btn--primary"
+                    :disabled="
+                      scanStore.searchCommitting ||
+                      Boolean(jobsStore.activeSeriesBatchCommitJob) ||
+                      scanStore.searchSelectedVolumes.length === 0
+                    "
+                    @click="handleCommitSearchSeries('owned')"
+                  >
+                    {{ t('scan.voice.commitOwnedBtn', { count: scanStore.searchSelectedVolumes.length }) }}
+                  </button>
+                  <button
+                    type="button"
+                    class="ds-btn"
+                    :disabled="
+                      scanStore.searchCommitting ||
+                      Boolean(jobsStore.activeSeriesBatchCommitJob) ||
+                      scanStore.searchSelectedVolumes.length === 0
+                    "
+                    @click="handleCommitSearchSeries('wish')"
+                  >
+                    {{ t('scan.voice.commitWishBtn', { count: scanStore.searchSelectedVolumes.length }) }}
+                  </button>
+                </div>
+              </div>
+            </template>
+          </SeriesVolumePicker>
+        </div>
+
+        <div v-if="searchOtherSeries.length > 0" class="ds-stack">
+          <h2>{{ t('scan.searchSeriesHeader', { count: searchOtherSeries.length }) }}</h2>
           <div class="ds-media-grid">
             <SeriesCard
-              v-for="ser in scanStore.searchSeries"
+              v-for="ser in searchOtherSeries"
               :key="ser.id"
               :series="ser"
               @open="(id) => router.push(`/series/${encodeURIComponent(id)}`)"
@@ -1834,5 +2092,53 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
 
 .photo-history-card__summary {
   font-size: 0.82rem;
+}
+
+.scan-section-heading {
+  margin: 0;
+  font-size: var(--text-h3);
+  color: var(--text-primary);
+}
+
+.photo-series-spines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.photo-series-spines__summary {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.photo-series-spines__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.photo-series-spines__chip {
+  font-size: 0.8rem;
+}
+
+.search-series-commit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.search-series-commit-summary {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.search-series-commit-actions {
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 </style>

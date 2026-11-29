@@ -120,7 +120,12 @@ describe('Non-régression Séries & Étage 2/3 (Invariants universels)', () => {
     jobRepo = new JobRepository(db);
     logRepo = new LogRepository(db);
     userRepo = new UserRepository(db);
-    coverService = new CoverService({ coversDir: tmpCoversDir, catalogRepo, libraryRepo });
+    coverService = new CoverService({
+      coversDir: tmpCoversDir,
+      catalogRepo,
+      libraryRepo,
+      fetchImpl: (async () => new Response('', { status: 404 })) as typeof fetch
+    });
 
     const now = new Date().toISOString();
     userRepo.createUser({

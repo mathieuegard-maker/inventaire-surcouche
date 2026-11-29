@@ -6,11 +6,18 @@ import { hammingDistanceHex } from '../../shared/bibliographic/cover-dhash.util'
 import { parseIncludedVolumeNumbers } from '../../shared/bibliographic/integral.util';
 import { stripGenericRelevanceWords } from '../../shared/bibliographic/search-query.util';
 import {
+  extractFranchiseBaseName,
   normalizeSeriesNumber,
   normalizeTextKey,
   tokenOverlapRatio
 } from '../../shared/bibliographic/text-normalize.util';
-import type { BackgroundJobView, OwnershipStatus } from '../../shared/types/domain.types';
+import type {
+  BackgroundJobView,
+  OwnershipStatus,
+  PhotoSeriesGroup,
+  VoiceSeriesOption,
+  VoiceSeriesVolumeOption
+} from '../../shared/types/domain.types';
 import type { ServerConfig } from '../config';
 import type { BibliographicConnectors } from '../connectors/types';
 import type { GeminiConnector, GeminiExtractedBookHint } from '../connectors/gemini.connector';
@@ -19,6 +26,12 @@ import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import type { UserRepository } from '../repositories/user.repo';
 import { BookIdentifierService } from './acquisition/book-identifier.service';
+import type { SeriesDiscoveryService } from './acquisition/series-discovery.service';
+import {
+  seriesOptionToCommitContext,
+  volumeOptionToCommitTarget,
+  type SeriesVolumeCommitService
+} from './acquisition/series-volume-commit.service';
 import {
   TextBookResolverService,
   type ResolvedBookCandidate,
@@ -68,6 +81,7 @@ export interface PhotoJobResultPayload {
   notifyOnComplete?: boolean;
   committedAt?: string | null;
   items: PhotoJobItem[];
+  seriesGroups?: PhotoSeriesGroup[];
 }
 
 function currentMonthKey(): string {
@@ -99,6 +113,8 @@ export class PhotoAiService {
   private readonly libraryService: LibraryService;
   private readonly bookIdentifier: BookIdentifierService;
   private readonly textBookResolver: TextBookResolverService;
+  private readonly seriesDiscovery?: SeriesDiscoveryService;
+  private readonly seriesVolumeCommit?: SeriesVolumeCommitService;
   private readonly onJobChanged?: (job: BackgroundJobRow) => void;
   private readonly onNotifyUser?: (params: { userId: string; title: string; body: string; url?: string }) => Promise<void> | void;
   private readonly onCreateSeparateIntegral?: (input: {
@@ -136,6 +152,8 @@ export class PhotoAiService {
     libraryService: LibraryService;
     bookIdentifier?: BookIdentifierService;
     textBookResolver?: TextBookResolverService;
+    seriesDiscovery?: SeriesDiscoveryService;
+    seriesVolumeCommit?: SeriesVolumeCommitService;
     onJobChanged?: (job: BackgroundJobRow) => void;
     onNotifyUser?: (params: { userId: string; title: string; body: string; url?: string }) => Promise<void> | void;
     onCreateSeparateIntegral?: (input: {
@@ -178,6 +196,8 @@ export class PhotoAiService {
         coverService: deps.coverService,
         bookIdentifier: this.bookIdentifier
       });
+    this.seriesDiscovery = deps.seriesDiscovery;
+    this.seriesVolumeCommit = deps.seriesVolumeCommit;
     this.onJobChanged = deps.onJobChanged;
     this.onNotifyUser = deps.onNotifyUser;
     this.onCreateSeparateIntegral = deps.onCreateSeparateIntegral;
@@ -209,13 +229,22 @@ export class PhotoAiService {
             : (parsed.previewUrl ?? null),
           notifyOnComplete: Boolean(parsed.notifyOnComplete),
           committedAt: parsed.committedAt ?? null,
-          items: Array.isArray(parsed.items) ? parsed.items : []
+          items: Array.isArray(parsed.items) ? parsed.items : [],
+          seriesGroups: Array.isArray(parsed.seriesGroups) ? parsed.seriesGroups : []
         };
       } catch {
         // fallback below
       }
     }
-    return { mode: 'auto', previewCoverKey: null, previewUrl: null, notifyOnComplete: false, committedAt: null, items: [] };
+    return {
+      mode: 'auto',
+      previewCoverKey: null,
+      previewUrl: null,
+      notifyOnComplete: false,
+      committedAt: null,
+      items: [],
+      seriesGroups: []
+    };
   }
 
   private lookupFoyerOwnershipByIsbn(libraryId: string, isbn13: string): OwnershipStatus {
@@ -502,19 +531,25 @@ export class PhotoAiService {
     const hints = await this.gemini.extractBooksFromImage({ imageDataUrl, mimeType, mode });
     const total = Math.max(1, hints.length);
     const items: PhotoJobItem[] = [];
+    let seriesGroups: PhotoSeriesGroup[] = [];
 
     const mergeSavedArbitrations = () => {
       const latestRow = this.jobRepo.findJobById(ctx.job.id);
       if (!latestRow?.result_json) return;
-      const savedItems = this.parseResult(latestRow).items;
-      if (savedItems.length === 0) return;
-      const savedById = new Map(savedItems.map((it) => [it.id, it]));
-      for (let idx = 0; idx < items.length; idx++) {
-        const persisted = savedById.get(items[idx].id);
-        if (persisted) {
-          // Conserve les choix déjà enregistrés par l'utilisateur pendant l'analyse en cours (édition choisie, sélection, relance BnF, intégrale)
-          items[idx] = { ...items[idx], ...persisted };
+      const savedParsed = this.parseResult(latestRow);
+      const savedItems = savedParsed.items;
+      if (savedItems.length > 0) {
+        const savedById = new Map(savedItems.map((it) => [it.id, it]));
+        for (let idx = 0; idx < items.length; idx++) {
+          const persisted = savedById.get(items[idx].id);
+          if (persisted) {
+            // Conserve les choix déjà enregistrés par l'utilisateur pendant l'analyse en cours (édition choisie, sélection, relance BnF, intégrale)
+            items[idx] = { ...items[idx], ...persisted };
+          }
         }
+      }
+      if (seriesGroups.length === 0 && savedParsed.seriesGroups && savedParsed.seriesGroups.length > 0) {
+        seriesGroups = savedParsed.seriesGroups;
       }
     };
 
@@ -526,7 +561,8 @@ export class PhotoAiService {
         previewUrl: previewCoverKey ? `/api/jobs/photo/${encodeURIComponent(ctx.job.id)}/preview` : null,
         notifyOnComplete,
         committedAt: null,
-        items: [...items]
+        items: [...items],
+        seriesGroups: [...seriesGroups]
       };
     };
 
@@ -604,6 +640,11 @@ export class PhotoAiService {
       ctx.reportProgress(i + 1, total, buildPayload());
     }
 
+    // Regroupement par série unifié (Étage 1B) : permet de choisir le découpage si plusieurs existent
+    // et de pré-sélectionner uniquement les tomes vus sur la photo tout en laissant cocher les autres tomes de la série !
+    mergeSavedArbitrations();
+    seriesGroups = await this.buildSeriesGroupsForItems(items, libraryId);
+
     const finalResult = buildPayload();
 
     if (notifyOnComplete && ctx.job.user_id && this.onNotifyUser) {
@@ -626,6 +667,275 @@ export class PhotoAiService {
     }
 
     return { result: finalResult, total };
+  }
+
+  private matchPhotoItemToSeriesVolume(
+    item: PhotoJobItem,
+    option: VoiceSeriesOption
+  ): VoiceSeriesVolumeOption | null {
+    const chosenOpt =
+      item.options.find(
+        (o) =>
+          o.isbn13 === item.selectedOptionIsbn13 ||
+          (item.selectedOptionIsbn13 ? (o.siblingIsbns ?? []).includes(item.selectedOptionIsbn13) : false)
+      ) ?? item.options[0];
+    if (!chosenOpt) return null;
+
+    // 1. Correspondance directe par bookId ou isbn13
+    const byIdOrIsbn = option.volumes.find(
+      (v) =>
+        (chosenOpt.bookId && v.bookId === chosenOpt.bookId) ||
+        (chosenOpt.isbn13 && v.isbn13 === chosenOpt.isbn13) ||
+        (item.selectedOptionIsbn13 && v.isbn13 === item.selectedOptionIsbn13)
+    );
+    if (byIdOrIsbn) return byIdOrIsbn;
+
+    // 2. Correspondance par numéro de tome unitaire
+    const targetVol = normalizeSeriesNumber(chosenOpt.volumeNumber || item.hint.volumeNumber);
+    if (targetVol) {
+      const byVol = option.volumes.find(
+        (v) => !v.isIntegral && normalizeSeriesNumber(v.volumeNumber ?? v.volumeLabel) === targetVol
+      );
+      if (byVol) return byVol;
+    }
+
+    // 3. Correspondance par titre distinctif
+    const targetTitle = chosenOpt.title || item.hint.title || '';
+    const normTarget = normalizeTextKey(targetTitle);
+    const normSeries = normalizeTextKey(option.canonicalName);
+    if (normTarget.length >= 4 && normTarget !== normSeries) {
+      let best: { vol: VoiceSeriesVolumeOption; score: number } | null = null;
+      for (const v of option.volumes) {
+        if (v.isIntegral) continue;
+        const normV = normalizeTextKey(v.title);
+        if (!normV) continue;
+        const score =
+          normV === normTarget
+            ? 1
+            : normV.includes(normTarget) || normTarget.includes(normV)
+              ? 0.85
+              : Math.max(tokenOverlapRatio(targetTitle, v.title), tokenOverlapRatio(v.title, targetTitle));
+        if (score >= 0.65 && (!best || score > best.score)) {
+          best = { vol: v, score };
+        }
+      }
+      if (best) return best.vol;
+    }
+
+    return null;
+  }
+
+  private async buildSeriesGroupsForItems(
+    items: PhotoJobItem[],
+    libraryId: string
+  ): Promise<PhotoSeriesGroup[]> {
+    if (!this.seriesDiscovery) return [];
+
+    // Regrouper par franchise normalisée tous les items non ignorés, non intégrales, ayant une série résolue
+    const buckets = new Map<
+      string,
+      {
+        seriesName: string;
+        author?: string;
+        publisher?: string;
+        mediaFamily: 'graphic' | 'prose' | 'neutral';
+        items: PhotoJobItem[];
+      }
+    >();
+
+    for (const item of items) {
+      if (item.ignored || item.status === 'unresolved' || item.isIntegral) continue;
+      const chosen =
+        item.options.find(
+          (o) =>
+            o.isbn13 === item.selectedOptionIsbn13 ||
+            (item.selectedOptionIsbn13 ? (o.siblingIsbns ?? []).includes(item.selectedOptionIsbn13) : false)
+        ) ?? item.options[0];
+      const rawSeries = chosen?.seriesName?.trim() || '';
+      if (!rawSeries) continue;
+
+      const franchise = extractFranchiseBaseName(rawSeries);
+      if (!franchise.normalizedKey) continue;
+
+      const cat = chosen?.mainCategory;
+      const mediaFamily: 'graphic' | 'prose' | 'neutral' =
+        cat === 'BD' || cat === 'Manga' || cat === 'Comics'
+          ? 'graphic'
+          : cat === 'Roman' || cat === 'Jeunesse' || cat === 'Essai' || cat === 'Poésie / Théâtre'
+            ? 'prose'
+            : 'neutral';
+
+      const existing = buckets.get(franchise.normalizedKey);
+      if (existing) {
+        existing.items.push(item);
+        if (!existing.author && chosen.authors[0]) existing.author = chosen.authors[0];
+        if (!existing.publisher && chosen.publisher) existing.publisher = chosen.publisher;
+      } else {
+        buckets.set(franchise.normalizedKey, {
+          seriesName: franchise.baseName || rawSeries,
+          author: chosen.authors[0] || item.hint.author,
+          publisher: chosen.publisher || item.hint.publisher,
+          mediaFamily,
+          items: [item]
+        });
+      }
+    }
+
+    const entries = Array.from(buckets.values()).slice(0, 6);
+    const groups: PhotoSeriesGroup[] = [];
+
+    for (let idx = 0; idx < entries.length; idx += 2) {
+      const slice = entries.slice(idx, idx + 2);
+      const settled = await Promise.all(
+        slice.map(async (bucket): Promise<PhotoSeriesGroup | null> => {
+          try {
+            const discovery = await this.seriesDiscovery!.discoverSeries({
+              seriesName: bucket.seriesName,
+              author: bucket.author,
+              mediaFamily: bucket.mediaFamily,
+              libraryId,
+              limit: 6
+            });
+            if (!discovery.options.some((o) => o.volumes.length >= 2)) {
+              return null;
+            }
+            const primary = discovery.options[0];
+            const sourceItemIds: string[] = [];
+            const detectedLabels: string[] = [];
+            const selectedLabels: string[] = [];
+            const seenLabels = new Set<string>();
+
+            for (const item of bucket.items) {
+              const matchedVol = this.matchPhotoItemToSeriesVolume(item, primary);
+              if (!matchedVol) continue;
+              sourceItemIds.push(item.id);
+              if (!seenLabels.has(matchedVol.volumeLabel)) {
+                seenLabels.add(matchedVol.volumeLabel);
+                detectedLabels.push(matchedVol.volumeLabel);
+                if (matchedVol.alreadyStatus === 'none' && item.alreadyStatus === 'none') {
+                  selectedLabels.push(matchedVol.volumeLabel);
+                }
+              }
+            }
+
+            if (sourceItemIds.length === 0) return null;
+
+            return {
+              id: generateId('psg'),
+              seriesName: primary.canonicalName || bucket.seriesName,
+              sourceItemIds,
+              detectedVolumes: detectedLabels,
+              seriesOptions: discovery.options,
+              selectedSeriesOptionId: primary.id,
+              selectedVolumes: selectedLabels,
+              ignored: false,
+              warningMessage: discovery.warningMessage
+            };
+          } catch {
+            return null;
+          }
+        })
+      );
+      for (const g of settled) {
+        if (g) groups.push(g);
+      }
+    }
+
+    return groups;
+  }
+
+  /**
+   * Persiste l'arbitrage d'un groupe série Photo IA (changement de découpage, tomes cochés, ignorer).
+   */
+  updateSeriesGroupArbitration(input: {
+    userId: string;
+    libraryId: string;
+    jobId: string;
+    groupId: string;
+    patch: {
+      selectedSeriesOptionId?: string | null;
+      selectedVolumes?: string[];
+      ignored?: boolean;
+    };
+  }): BackgroundJobView {
+    const row = this.assertOwnedJob(input.jobId, input.userId, input.libraryId);
+    const result = this.parseResult(row);
+    const group = (result.seriesGroups ?? []).find((g) => g.id === input.groupId);
+    if (!group) {
+      throw new AppError(404, 'PHOTO_SERIES_GROUP_NOT_FOUND', 'Série Photo IA introuvable.');
+    }
+
+    if (input.patch.ignored !== undefined) {
+      group.ignored = input.patch.ignored;
+    }
+
+    if (
+      input.patch.selectedSeriesOptionId !== undefined &&
+      input.patch.selectedSeriesOptionId !== group.selectedSeriesOptionId
+    ) {
+      const nextOpt = group.seriesOptions.find((o) => o.id === input.patch.selectedSeriesOptionId) ?? null;
+      if (nextOpt) {
+        group.selectedSeriesOptionId = nextOpt.id;
+        group.seriesName = nextOpt.canonicalName;
+        const sourceItems = result.items.filter((it) => group.sourceItemIds.includes(it.id));
+        const nextDetected: string[] = [];
+        const nextSelected: string[] = [];
+        const seen = new Set<string>();
+        for (const it of sourceItems) {
+          const mv = this.matchPhotoItemToSeriesVolume(it, nextOpt);
+          if (mv && !seen.has(mv.volumeLabel)) {
+            seen.add(mv.volumeLabel);
+            nextDetected.push(mv.volumeLabel);
+            if (mv.alreadyStatus === 'none') nextSelected.push(mv.volumeLabel);
+          }
+        }
+        group.detectedVolumes = nextDetected;
+        if (input.patch.selectedVolumes === undefined) {
+          group.selectedVolumes = nextSelected;
+        }
+      }
+    }
+
+    if (input.patch.selectedVolumes !== undefined) {
+      const activeOpt =
+        group.seriesOptions.find((o) => o.id === group.selectedSeriesOptionId) ?? group.seriesOptions[0] ?? null;
+      const validSet = new Set((activeOpt?.volumes ?? []).map((v) => v.volumeLabel));
+      group.selectedVolumes = Array.from(new Set(input.patch.selectedVolumes.filter((v) => validSet.has(v))));
+    }
+
+    const now = new Date().toISOString();
+    this.jobRepo.updateJobProgress(row.id, row.progress_done, row.progress_total, now, result);
+    const updated = this.jobRepo.findJobById(row.id)!;
+    this.onJobChanged?.(updated);
+    return mapJobRowToView(updated);
+  }
+
+
+  private detachItemFromSeriesGroups(result: PhotoJobResultPayload, itemId: string): void {
+    if (!result.seriesGroups || result.seriesGroups.length === 0) return;
+    const item = result.items.find((it) => it.id === itemId);
+    const remaining: PhotoSeriesGroup[] = [];
+    for (const group of result.seriesGroups) {
+      if (!group.sourceItemIds.includes(itemId)) {
+        remaining.push(group);
+        continue;
+      }
+      group.sourceItemIds = group.sourceItemIds.filter((id) => id !== itemId);
+      if (group.sourceItemIds.length === 0) {
+        continue;
+      }
+      const activeOpt =
+        group.seriesOptions.find((o) => o.id === group.selectedSeriesOptionId) ?? group.seriesOptions[0] ?? null;
+      if (item && activeOpt) {
+        const matchedVol = this.matchPhotoItemToSeriesVolume(item, activeOpt);
+        if (matchedVol) {
+          group.detectedVolumes = group.detectedVolumes.filter((v) => v !== matchedVol.volumeLabel);
+          group.selectedVolumes = group.selectedVolumes.filter((v) => v !== matchedVol.volumeLabel);
+        }
+      }
+      remaining.push(group);
+    }
+    result.seriesGroups = remaining;
   }
 
   /**
@@ -919,12 +1229,25 @@ export class PhotoAiService {
       item.includedVolumes = parseIncludedVolumeNumbers(input.patch.includedVolumes);
     }
 
+    // Si l'utilisateur personnalise finement cet item (intégrale, couverture Couche 3, édition précise ou ignoré),
+    // le détacher d'un éventuel groupe série afin que sa surcharge fine prime au commit sans doublon.
+    if (
+      item.isIntegral ||
+      item.ignored ||
+      input.patch.selectedOptionIsbn13 !== undefined ||
+      input.patch.selectedCoverKey !== undefined ||
+      input.patch.selectedCoverUrl !== undefined
+    ) {
+      this.detachItemFromSeriesGroups(result, item.id);
+    }
+
     const now = new Date().toISOString();
     this.jobRepo.updateJobProgress(row.id, row.progress_done, row.progress_total, now, result);
     const updated = this.jobRepo.findJobById(row.id)!;
     this.onJobChanged?.(updated);
     return mapJobRowToView(updated);
   }
+
 
   /**
    * Relance BnF ciblée 100 % côté serveur à partir des 6 champs manuels de la sous-modale Photo IA.
@@ -966,6 +1289,7 @@ export class PhotoAiService {
     item.isIntegral = Boolean(bestOpt?.isIntegral);
     item.integralMode = bestOpt?.isIntegral ? 'convert_self' : undefined;
     item.includedVolumes = bestOpt?.isIntegral ? [...(bestOpt.includedVolumes ?? [])] : [];
+    this.detachItemFromSeriesGroups(result, item.id);
 
     const now = new Date().toISOString();
     this.jobRepo.updateJobProgress(row.id, row.progress_done, row.progress_total, now, result);
@@ -1006,6 +1330,7 @@ export class PhotoAiService {
     return mapJobRowToView(updated);
   }
 
+
   /**
    * Recherche publique réutilisable (utilisée par Photo IA et par "Ce n'est pas le bon livre" sur une fiche).
    */
@@ -1021,9 +1346,65 @@ export class PhotoAiService {
     return this.resolveHintOptions(hints);
   }
 
+  private collectCommitPlan(
+    result: PhotoJobResultPayload,
+    explicitItemIds?: string[]
+  ): {
+    standaloneTargets: PhotoJobItem[];
+    seriesGroupTasks: Array<{
+      group: PhotoSeriesGroup;
+      option: VoiceSeriesOption;
+      volumes: VoiceSeriesVolumeOption[];
+    }>;
+    totalCount: number;
+  } {
+    const hasExplicitIds = Boolean(explicitItemIds && explicitItemIds.length > 0);
+    const seriesGroups = result.seriesGroups ?? [];
+    const coveredItemIds = new Set<string>();
+    if (!hasExplicitIds) {
+      for (const g of seriesGroups) {
+        for (const id of g.sourceItemIds) coveredItemIds.add(id);
+      }
+    }
+
+    const standaloneTargets = result.items.filter((it) => {
+      if (it.ignored || !it.selectedOptionIsbn13) return false;
+      if (hasExplicitIds) return explicitItemIds!.includes(it.id);
+      if (coveredItemIds.has(it.id)) return false;
+      return it.selected;
+    });
+
+    const seriesGroupTasks: Array<{
+      group: PhotoSeriesGroup;
+      option: VoiceSeriesOption;
+      volumes: VoiceSeriesVolumeOption[];
+    }> = [];
+
+    if (!hasExplicitIds) {
+      for (const g of seriesGroups) {
+        if (g.ignored || g.selectedVolumes.length === 0) continue;
+        const opt = g.seriesOptions.find((o) => o.id === g.selectedSeriesOptionId) ?? g.seriesOptions[0];
+        if (!opt) continue;
+        const selSet = new Set(g.selectedVolumes);
+        const vols = opt.volumes.filter((v) => selSet.has(v.volumeLabel));
+        if (vols.length > 0) {
+          seriesGroupTasks.push({ group: g, option: opt, volumes: vols });
+        }
+      }
+    }
+
+    const seriesCount = seriesGroupTasks.reduce((acc, t) => acc + t.volumes.length, 0);
+    return {
+      standaloneTargets,
+      seriesGroupTasks,
+      totalCount: standaloneTargets.length + seriesCount
+    };
+  }
+
   /**
-   * Valide les items cochés du lot Photo IA vers la Collection (`owned`) ou la Wishlist (`wish`).
-   * Exécution parallélisée par lots de 4 (rapide), ou en tâche de fond `photo_commit` pour les gros lots (> 3 livres ou async=true).
+   * Valide les items cochés (livres isolés + tomes sélectionnés des séries détectées) du lot Photo IA
+   * vers la Collection (`owned`) ou la Wishlist (`wish`).
+   * Exécution parallélisée rapide, ou en tâche de fond `photo_commit` pour les gros lots (> 3 livres ou async=true).
    */
   async commitJobItems(input: {
     userId: string;
@@ -1044,14 +1425,10 @@ export class PhotoAiService {
     const result = this.parseResult(row);
     const shouldArchive = input.archiveAfterCommit !== false;
 
-    const targets = result.items.filter((it) => {
-      if (it.ignored || !it.selectedOptionIsbn13) return false;
-      if (input.itemIds && input.itemIds.length > 0) return input.itemIds.includes(it.id);
-      return it.selected;
-    });
+    const plan = this.collectCommitPlan(result, input.itemIds);
 
     // Pour les lots > 3 livres (ou demande explicite async), confier au BackgroundWorker existant -> réponse immédiate (< 50 ms, zéro timeout)
-    if (targets.length > 0 && (input.async || targets.length > 3)) {
+    if (plan.totalCount > 0 && (input.async || plan.totalCount > 3)) {
       const now = new Date().toISOString();
       let updatedPhotoRow = row;
       if (shouldArchive) {
@@ -1068,17 +1445,17 @@ export class PhotoAiService {
         payload: {
           photoJobId: row.id,
           targetStatus: input.targetStatus,
-          itemIds: targets.map((t) => t.id),
+          itemIds: input.itemIds && input.itemIds.length > 0 ? input.itemIds : undefined,
           archiveAfterCommit: shouldArchive
         },
-        progressTotal: targets.length,
+        progressTotal: plan.totalCount,
         now
       });
       this.onJobChanged?.(commitRow);
       return {
         committedCount: 0,
         queued: true,
-        targetCount: targets.length,
+        targetCount: plan.totalCount,
         commitJob: mapJobRowToView(commitRow),
         job: mapJobRowToView(updatedPhotoRow)
       };
@@ -1087,7 +1464,8 @@ export class PhotoAiService {
     const { committedCount, updatedJob } = await this.commitTargetsWithConcurrency({
       row,
       result,
-      targets,
+      targets: plan.standaloneTargets,
+      seriesGroupTasks: plan.seriesGroupTasks,
       userId: input.userId,
       libraryId: input.libraryId,
       targetStatus: input.targetStatus,
@@ -1097,7 +1475,7 @@ export class PhotoAiService {
     return {
       committedCount,
       queued: false,
-      targetCount: targets.length,
+      targetCount: plan.totalCount,
       job: updatedJob
     };
   }
@@ -1117,23 +1495,21 @@ export class PhotoAiService {
 
     const row = this.assertOwnedJob(photoJobId, userId, libraryId);
     const result = this.parseResult(row);
-    const targets = result.items.filter((it) => {
-      if (it.ignored || !it.selectedOptionIsbn13) return false;
-      if (itemIds.length > 0) return itemIds.includes(it.id);
-      return it.selected;
-    });
+    const plan = this.collectCommitPlan(result, itemIds.length > 0 ? itemIds : undefined);
 
-    const total = Math.max(1, targets.length);
+    const total = Math.max(1, plan.totalCount);
     ctx.reportProgress(0, total, { photoJobId, committedCount: 0 });
 
     const { committedCount } = await this.commitTargetsWithConcurrency({
       row,
       result,
-      targets,
+      targets: plan.standaloneTargets,
+      seriesGroupTasks: plan.seriesGroupTasks,
       userId,
       libraryId,
       targetStatus,
       archiveAfterCommit,
+      isCancelled: () => ctx.isCancelled(),
       onItemDone: (done, committed) => {
         ctx.reportProgress(done, total, { photoJobId, committedCount: committed });
       }
@@ -1149,10 +1525,16 @@ export class PhotoAiService {
     row: BackgroundJobRow;
     result: PhotoJobResultPayload;
     targets: PhotoJobItem[];
+    seriesGroupTasks?: Array<{
+      group: PhotoSeriesGroup;
+      option: VoiceSeriesOption;
+      volumes: VoiceSeriesVolumeOption[];
+    }>;
     userId: string;
     libraryId: string;
     targetStatus: 'owned' | 'wish';
     archiveAfterCommit?: boolean;
+    isCancelled?: () => boolean;
     onItemDone?: (doneCount: number, committedCount: number) => void;
   }): Promise<{ committedCount: number; updatedJob: BackgroundJobView }> {
     let committedCount = 0;
@@ -1306,6 +1688,57 @@ export class PhotoAiService {
           }
         })
       );
+    }
+
+    // Commit des tomes sélectionnés au sein des groupes séries Photo IA (via SeriesVolumeCommitService partagé)
+    if (this.seriesVolumeCommit && params.seriesGroupTasks && params.seriesGroupTasks.length > 0) {
+      for (const task of params.seriesGroupTasks) {
+        if (params.isCancelled?.()) break;
+        const baseDone = doneCount;
+        const baseCommitted = committedCount;
+        const outcome = await this.seriesVolumeCommit.commitVolumes({
+          userId: params.userId,
+          libraryId: params.libraryId,
+          channel: 'photo_ai',
+          targetStatus: params.targetStatus,
+          series: seriesOptionToCommitContext(task.option),
+          volumes: task.volumes.map(volumeOptionToCommitTarget),
+          isCancelled: params.isCancelled,
+          onProgress: (subDone, _subTotal, subCommitted) => {
+            doneCount = baseDone + subDone;
+            committedCount = baseCommitted + subCommitted;
+            params.onItemDone?.(doneCount, committedCount);
+          }
+        });
+        doneCount = baseDone + task.volumes.length;
+        committedCount = baseCommitted + outcome.committedCount;
+
+        const committedLabels = new Set(Object.keys(outcome.resolvedByVolumeLabel));
+        for (const v of task.option.volumes) {
+          const info = outcome.resolvedByVolumeLabel[v.volumeLabel];
+          if (!info) continue;
+          v.bookId = info.bookId;
+          if (info.isbn13) v.isbn13 = info.isbn13;
+          if (info.coverUrl && !v.coverUrl) v.coverUrl = info.coverUrl;
+          v.alreadyStatus = params.targetStatus;
+        }
+        task.group.selectedVolumes = task.group.selectedVolumes.filter((lbl) => !committedLabels.has(lbl));
+        task.group.committedCount = (task.group.committedCount ?? 0) + outcome.committedCount;
+
+        // Synchroniser l'état des tranches sources (pour un historique 30 j exact)
+        for (const srcId of task.group.sourceItemIds) {
+          const srcItem = params.result.items.find((it) => it.id === srcId);
+          if (!srcItem) continue;
+          const matchedVol = this.matchPhotoItemToSeriesVolume(srcItem, task.option);
+          if (matchedVol && outcome.resolvedByVolumeLabel[matchedVol.volumeLabel]) {
+            const info = outcome.resolvedByVolumeLabel[matchedVol.volumeLabel];
+            srcItem.committedBookId = info.bookId;
+            srcItem.committedAction = params.targetStatus;
+            srcItem.alreadyStatus = params.targetStatus;
+            srcItem.selected = false;
+          }
+        }
+      }
     }
 
     const now = new Date().toISOString();

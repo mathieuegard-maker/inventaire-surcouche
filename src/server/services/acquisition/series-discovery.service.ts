@@ -1096,7 +1096,7 @@ export class SeriesDiscoveryService {
     // Dédupliquer si une option externe unitaire est strictement redondante avec une option locale déjà présente (même nb tomes, même collection)
     const dedupedOptions = finalOptions.filter((opt, idx) => {
       if (opt.source === 'local') return true;
-      const redundantLocal = finalOptions.some(
+      const redundantLocal = finalOptions.find(
         (other, otherIdx) =>
           otherIdx !== idx &&
           other.source === 'local' &&
@@ -1109,7 +1109,22 @@ export class SeriesDiscoveryService {
               (c) => normalizeTextKey(c) === normalizeTextKey(opt.collectionName || '')
             ))
       );
-      return !redundantLocal;
+      if (redundantLocal) {
+        for (const cv of opt.volumes) {
+          const match = redundantLocal.volumes.find(
+            (kv) =>
+              Boolean(kv.isHorsSerie) === Boolean(cv.isHorsSerie) &&
+              normalizeVolumeKey(kv.volumeNumber ?? kv.volumeLabel) ===
+                normalizeVolumeKey(cv.volumeNumber ?? cv.volumeLabel)
+          );
+          if (match) {
+            if (!match.isbn13 && cv.isbn13) match.isbn13 = cv.isbn13;
+            if (!match.coverUrl && cv.coverUrl) match.coverUrl = cv.coverUrl;
+          }
+        }
+        return false;
+      }
+      return true;
     });
 
     const requestedClub = Boolean(
@@ -1155,7 +1170,117 @@ export class SeriesDiscoveryService {
       return b.volumes.length - a.volumes.length;
     });
 
-    const top = dedupedOptions.slice(0, maxLimit);
+    // 4B. Collapse algorithmique des doublons de MÊME découpage éditorial lorsque aucun éditeur/collection précis
+    // n'est demandé (ex. réédition club France Loisirs ou tirage secondaire au découpage strictement identique).
+    // Conserve systématiquement les vrais redécoupages (tags Nomad/Perfect/Deluxe, pagination divergente, médias distincts, intégrales).
+    const collapsedOptions: VoiceSeriesOption[] = [];
+    for (const candidate of dedupedOptions) {
+      if (hasExplicitEditionPref || candidate.isIntegralGroup) {
+        collapsedOptions.push(candidate);
+        continue;
+      }
+
+      const candTags = extractRecutTagsFromStrings([
+        candidate.canonicalName,
+        candidate.collectionName,
+        candidate.editionSignature,
+        ...(candidate.collectionNames ?? [])
+      ]);
+      const candWorksForCut: GraphSeriesWork[] = candidate.volumes.map((v) => ({
+        title: v.title,
+        volumeNumber: v.volumeNumber,
+        volumeLabel: v.volumeLabel,
+        authors: candidate.authors,
+        isbn13s: v.isbn13 ? [v.isbn13] : [],
+        pageCount: candidate.medianPageCount ?? null,
+        isIntegral: Boolean(v.isIntegral),
+        isHorsSerie: Boolean(v.isHorsSerie),
+        source: candidate.source === 'wikidata' ? 'wikidata' : 'bnf'
+      }));
+
+      const equivalentExisting = collapsedOptions.find((kept) => {
+        if (kept.isIntegralGroup) return false;
+        if (kept.mediaFamily !== 'neutral' && candidate.mediaFamily !== 'neutral' && kept.mediaFamily !== candidate.mediaFamily) {
+          return false;
+        }
+        // Séries à noms canoniques distincts (ex. "Alix" vs "Alix Senator") : jamais fusionnées
+        if (
+          extractFranchiseBaseName(kept.canonicalName).normalizedKey !==
+          extractFranchiseBaseName(candidate.canonicalName).normalizedKey
+        ) {
+          return false;
+        }
+        const keptTags = extractRecutTagsFromStrings([
+          kept.canonicalName,
+          kept.collectionName,
+          kept.editionSignature,
+          ...(kept.collectionNames ?? [])
+        ]);
+        const hasDiffTag =
+          Array.from(candTags).some((t) => !keptTags.has(t)) ||
+          Array.from(keptTags).some((t) => !candTags.has(t));
+        if (hasDiffTag) return false;
+
+        // Écart fort de pagination médiane (>= 35 %) -> vrai redécoupage (ex. 256 p. vs 416 p. Urban Nomad)
+        if (
+          kept.medianPageCount &&
+          candidate.medianPageCount &&
+          kept.medianPageCount > 0 &&
+          candidate.medianPageCount > 0
+        ) {
+          const ratio =
+            Math.max(kept.medianPageCount, candidate.medianPageCount) /
+            Math.min(kept.medianPageCount, candidate.medianPageCount);
+          if (ratio >= 1.35) return false;
+        }
+
+        const keptWorksForCut: GraphSeriesWork[] = kept.volumes.map((v) => ({
+          title: v.title,
+          volumeNumber: v.volumeNumber,
+          volumeLabel: v.volumeLabel,
+          authors: kept.authors,
+          isbn13s: v.isbn13 ? [v.isbn13] : [],
+          pageCount: kept.medianPageCount ?? null,
+          isIntegral: Boolean(v.isIntegral),
+          isHorsSerie: Boolean(v.isHorsSerie),
+          source: kept.source === 'wikidata' ? 'wikidata' : 'bnf'
+        }));
+
+        const cutCheck = assessSeriesCutCompatibility(keptWorksForCut, candWorksForCut, {
+          seriesName: cleanSeriesName,
+          mediaFamily: kept.mediaFamily !== 'neutral' ? kept.mediaFamily : candidate.mediaFamily
+        });
+        if (!cutCheck.compatible) return false;
+
+        // Si le candidat couvre plus de tomes numérotés que l'option déjà retenue (ex. 7 vs 6), garder séparé
+        const keptMax = Math.max(0, ...kept.volumes.map((v) => v.volumeNumber ?? 0));
+        const candMax = Math.max(0, ...candidate.volumes.map((v) => v.volumeNumber ?? 0));
+        if (candMax > keptMax && keptMax > 0) return false;
+
+        return true;
+      });
+
+      if (equivalentExisting) {
+        // Récupère les ISBN/couvertures manquants des tomes équivalents sans dupliquer le découpage
+        for (const cv of candidate.volumes) {
+          const match = equivalentExisting.volumes.find(
+            (kv) =>
+              Boolean(kv.isHorsSerie) === Boolean(cv.isHorsSerie) &&
+              normalizeVolumeKey(kv.volumeNumber ?? kv.volumeLabel) ===
+                normalizeVolumeKey(cv.volumeNumber ?? cv.volumeLabel)
+          );
+          if (match) {
+            if (!match.isbn13 && cv.isbn13) match.isbn13 = cv.isbn13;
+            if (!match.coverUrl && cv.coverUrl) match.coverUrl = cv.coverUrl;
+          }
+        }
+        continue;
+      }
+
+      collapsedOptions.push(candidate);
+    }
+
+    const top = collapsedOptions.slice(0, maxLimit);
     if (top.length === 0) {
       return {
         options: [],

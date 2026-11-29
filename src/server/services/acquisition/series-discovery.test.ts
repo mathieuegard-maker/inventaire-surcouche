@@ -501,4 +501,100 @@ describe('Étage 1B — SeriesDiscoveryService (Tableau Comparatif inversé mult
       db.close();
     }
   });
+
+  it('étape 4B : replie en 1 seul choix les rééditions au découpage strictement identique (ex. Le Lombard vs France Loisirs) sans demande d’éditeur', async () => {
+    const { db, catalogRepo } = setupDb();
+    try {
+      const now = new Date().toISOString();
+      const s1 = catalogRepo.createSeries({
+        id: 'ser_thorgal_lombard',
+        franchiseId: null,
+        canonicalName: 'Thorgal',
+        normalizedKey: 'thorgal',
+        editionSignature: '',
+        aliases: [],
+        primaryAuthors: ['Jean Van Hamme', 'Grzegorz Rosinski'],
+        wikidataQid: null,
+        bnfEnsembleIds: [],
+        now
+      });
+      // Série locale non encore complètement étendue -> BnF est interrogé et renvoie aussi la réédition club au découpage identique
+      catalogRepo.mergeSeriesMetadataAutomatic(s1.id, { isCompleteExpanded: false, now });
+
+      const titles = ['La Magicienne trahie', 'L’Île des mers gelées', 'Les Trois Vieillards du pays d’Aran'];
+      for (let i = 0; i < titles.length; i++) {
+        catalogRepo.upsertBookAutomatic({
+          id: `bk_th_${i + 1}`,
+          workCanonicalId: `w_th_${i + 1}`,
+          title: titles[i],
+          normalizedTitle: titles[i].toLowerCase(),
+          seriesId: s1.id,
+          volumeNumber: i + 1,
+          volumeLabel: String(i + 1),
+          sortOrder: i + 1,
+          isHorsSerie: false,
+          isIntegral: false,
+          includedVolumes: [],
+          authors: ['Jean Van Hamme', 'Grzegorz Rosinski'],
+          scriptwriters: ['Jean Van Hamme'],
+          illustrators: ['Grzegorz Rosinski'],
+          colorists: [],
+          publisher: 'Le Lombard',
+          collectionName: null,
+          publishYear: '1980',
+          pageCount: 48,
+          description: null,
+          language: 'fr',
+          mainCategory: 'BD',
+          subgenres: [],
+          wikidataQid: null,
+          inventaireUri: null,
+          coverKey: null,
+          sourceOrigin: 'auto',
+          now
+        });
+      }
+
+      // Deuxième découpage strictement identique chez un club (France Loisirs, collection Club, 48 p., mêmes 3 tomes)
+      const clubWorks: GraphSeriesWork[] = titles.map((t, idx) => ({
+        title: t,
+        volumeNumber: idx + 1,
+        volumeLabel: String(idx + 1),
+        sortOrder: idx + 1,
+        authors: ['Jean Van Hamme', 'Grzegorz Rosinski'],
+        isbn13s: [`97827242000${idx + 1}1`],
+        publisher: 'France Loisirs',
+        collectionName: 'Club France Loisirs',
+        pageCount: 48,
+        contentKind: 'illustrated',
+        isIntegral: false,
+        source: 'bnf'
+      }));
+
+      const connectors = makeEmptyConnectors({
+        bnf: {
+          ...makeEmptyConnectors().bnf,
+          async searchBySeriesName() {
+            return { works: clubWorks, discoveredEnsembleIds: [] };
+          }
+        }
+      });
+
+      const discovery = new SeriesDiscoveryService({ connectors, catalogRepo });
+      const res = await discovery.discoverSeries({
+        seriesName: 'Thorgal',
+        mediaFamily: 'graphic'
+      });
+
+      // Même découpage éditorial -> 1 seule option (pas de sélecteur d'édition superflu en UI)
+      expect(res.options).toHaveLength(1);
+      expect(res.verdict).toBe('unambiguous');
+      expect(res.options[0].publisher).toBe('Le Lombard');
+      expect(res.options[0].volumes).toHaveLength(3);
+      // Les ISBN manquants ont bien été enrichis depuis le doublon fusionné
+      expect(res.options[0].volumes[0].isbn13).toBe('9782724200011');
+    } finally {
+      db.close();
+    }
+  });
 });

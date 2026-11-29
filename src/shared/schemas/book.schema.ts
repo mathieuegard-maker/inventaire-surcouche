@@ -65,6 +65,29 @@ export const catalogSearchSchema = z.object({
   isbn: z.string().trim().max(25).optional()
 });
 
+export const commitSeriesVolumesSchema = z.object({
+  seriesName: z.string().trim().min(1).max(200),
+  authors: z.array(z.string().trim().max(120)).max(12).default([]),
+  publisher: z.string().trim().max(150).nullable().optional(),
+  collectionName: z.string().trim().max(150).nullable().optional(),
+  editionSignature: z.string().trim().max(150).nullable().optional(),
+  mediaFamily: z.enum(['graphic', 'prose', 'neutral']).default('neutral'),
+  targetStatus: z.enum(['owned', 'wish']).default('owned'),
+  channel: z.enum(['text_search', 'photo_ai']).default('text_search'),
+  volumes: z
+    .array(
+      z.object({
+        volumeNumber: z.number().int().positive().nullable().optional(),
+        volumeLabel: z.string().trim().min(1).max(40),
+        title: z.string().trim().min(1).max(300),
+        bookId: z.string().trim().max(80).nullable().optional(),
+        isbn13: z.string().trim().max(20).nullable().optional()
+      })
+    )
+    .min(1)
+    .max(250)
+});
+
 export const readingStateUpsertSchema = z.object({
   status: readingStatusSchema,
   rating: z.number().int().min(0).max(5),

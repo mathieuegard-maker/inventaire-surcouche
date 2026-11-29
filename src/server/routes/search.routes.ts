@@ -3,7 +3,7 @@
 
 import { Hono, type MiddlewareHandler } from 'hono';
 import { zValidator } from '@hono/zod-validator';
-import { catalogSearchSchema } from '../../shared/schemas';
+import { catalogSearchSchema, commitSeriesVolumesSchema } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
 import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
 import type { SearchService } from '../services/search.service';
@@ -47,6 +47,31 @@ export function createSearchRoutes(deps: {
       ...criteria
     });
     return c.json({ ok: true, ...result });
+  });
+
+  router.post('/series-commit', searchLimiter, zValidator('json', commitSeriesVolumesSchema), async (c) => {
+    const auth = c.get('auth')!;
+    const body = c.req.valid('json');
+    const outcome = await deps.searchService.commitSeriesVolumes({
+      userId: auth.userId,
+      libraryId: auth.libraryId,
+      seriesName: body.seriesName,
+      authors: body.authors,
+      publisher: body.publisher ?? null,
+      collectionName: body.collectionName ?? null,
+      editionSignature: body.editionSignature ?? null,
+      mediaFamily: body.mediaFamily,
+      targetStatus: body.targetStatus,
+      channel: body.channel,
+      volumes: body.volumes.map((v) => ({
+        volumeNumber: v.volumeNumber ?? null,
+        volumeLabel: v.volumeLabel,
+        title: v.title,
+        bookId: v.bookId ?? null,
+        isbn13: v.isbn13 ?? null
+      }))
+    });
+    return c.json({ ok: true, ...outcome });
   });
 
   return router;

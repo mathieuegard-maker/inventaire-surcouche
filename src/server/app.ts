@@ -33,6 +33,7 @@ import { CoverService } from './services/cover.service';
 import { CollectionGuardService } from './services/acquisition/collection-guard.service';
 import { BookIdentifierService } from './services/acquisition/book-identifier.service';
 import { SeriesDiscoveryService } from './services/acquisition/series-discovery.service';
+import { SeriesVolumeCommitService } from './services/acquisition/series-volume-commit.service';
 import { TextBookResolverService } from './services/acquisition/text-book-resolver.service';
 import { ComparisonTableService } from './services/acquisition/comparison-table.service';
 import { SeriesGraphService } from './services/acquisition/series-graph.service';
@@ -341,6 +342,14 @@ export function createApp(options: CreateAppOptions) {
     onJobChanged: (row) => worker.notifyJobRow(row)
   });
 
+  const seriesVolumeCommit = new SeriesVolumeCommitService({
+    connectors,
+    bookIdentifier,
+    textBookResolver,
+    ingestionService,
+    libraryService
+  });
+
   const photoAiService = new PhotoAiService({
     config: options.config,
     gemini,
@@ -354,6 +363,8 @@ export function createApp(options: CreateAppOptions) {
     libraryService,
     bookIdentifier,
     textBookResolver,
+    seriesDiscovery,
+    seriesVolumeCommit,
     onJobChanged: (row) => worker.notifyJobRow(row),
     onNotifyUser: async ({ userId, title, body, url }) => {
       await notificationService.sendDirectPushToUser(userId, { title, body, url });
@@ -390,7 +401,12 @@ export function createApp(options: CreateAppOptions) {
     connectors,
     ingestionService,
     bookIdentifier,
-    textBookResolver
+    textBookResolver,
+    seriesDiscovery,
+    seriesVolumeCommit,
+    jobRepo,
+    onJobChanged: (row) => worker.notifyJobRow(row),
+    onJobEnqueued: () => worker.nudge()
   });
 
   const voiceAiService = new VoiceAiService({
@@ -499,6 +515,9 @@ export function createApp(options: CreateAppOptions) {
   });
   worker.registerHandler('voice_commit', async (ctx) => {
     return voiceAiService.executeVoiceCommitJob(ctx);
+  });
+  worker.registerHandler('series_batch_commit', async (ctx) => {
+    return searchService.executeSeriesBatchCommitJob(ctx);
   });
   worker.registerHandler('collection_import', async (ctx) => {
     return collectionImportService.executeCollectionImportJob(ctx);

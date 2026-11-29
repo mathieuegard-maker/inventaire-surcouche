@@ -76,7 +76,8 @@ export const INTERACTIVE_LANE_TYPES: BackgroundJobType[] = [
   'photo_retry_item',
   'photo_commit',
   'voice_ai',
-  'voice_commit'
+  'voice_commit',
+  'series_batch_commit'
 ];
 
 export const IMPORT_LANE_TYPES: BackgroundJobType[] = [

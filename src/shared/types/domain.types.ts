@@ -35,6 +35,7 @@ export type BackgroundJobType =
   | 'photo_commit'
   | 'voice_ai'
   | 'voice_commit'
+  | 'series_batch_commit'
   | 'series_expand'
   | 'series_enrich_volumes'
   | 'series_apply_edition_covers'
@@ -734,4 +735,31 @@ export interface VoiceJobResultPayload {
   committedAt?: string | null;
   committedCount?: number;
   unresolvedLabels?: string[];
+}
+
+// ==================== SÉLECTEUR DE SÉRIE UNIFIÉ (RECHERCHE TEXTE / PHOTO IA / DICTÉE) ====================
+
+export interface CatalogSearchSeriesDiscovery {
+  querySeriesName: string;
+  options: VoiceSeriesOption[];
+  selectedOptionId: string | null;
+  /** Numéros/labels pré-sélectionnés (ex. uniquement le tome demandé dans une recherche ciblée). */
+  preselectedVolumes: string[];
+  warningMessage: string | null;
+}
+
+export interface PhotoSeriesGroup {
+  id: string;
+  seriesName: string;
+  /** IDs des PhotoJobItem de la photo rattachés à ce groupe série. */
+  sourceItemIds: string[];
+  /** Labels de tomes effectivement détectés sur la photo. */
+  detectedVolumes: string[];
+  seriesOptions: VoiceSeriesOption[];
+  selectedSeriesOptionId: string | null;
+  /** Labels de tomes actuellement cochés par l'utilisateur (détectés + ajouts complémentaires). */
+  selectedVolumes: string[];
+  ignored: boolean;
+  warningMessage?: string | null;
+  committedCount?: number;
 }
