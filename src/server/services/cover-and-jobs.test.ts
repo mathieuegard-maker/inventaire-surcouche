@@ -200,6 +200,29 @@ describe('Jalon 2 — Couvertures WebP disque, Jobs Serveur & Routes Acquisition
     expect(fs.existsSync(path.join(tmpCoversDir, `${covOrphan.coverKey}.webp`))).toBe(false);
     expect(fs.existsSync(path.join(tmpCoversDir, `${body1.coverKey}.webp`))).toBe(true);
     expect(fs.existsSync(path.join(tmpCoversDir, `${covOverride.coverKey}.webp`))).toBe(true);
+
+    // 5. GET /api/covers/preview/:isbn13 : exige auth (401), rejette ISBN invalide (400), sert WebP local (200)
+    const unauthPreview = await appCtx.app.request('/api/covers/preview/9782203001015');
+    expect(unauthPreview.status).toBe(401);
+
+    const invalidPreview = await appCtx.app.request('/api/covers/preview/not-an-isbn', { headers: { cookie } });
+    expect(invalidPreview.status).toBe(400);
+
+    appCtx.repos.catalogRepo.upsertBookEdition({
+      isbn13: '9782203001015',
+      bookId: 'bk_cov_1',
+      publisher: 'Casterman',
+      collectionName: null,
+      publishYear: '1946',
+      pageCount: 62,
+      coverKey: body1.coverKey,
+      source: 'bnf',
+      now
+    });
+    const okPreview = await appCtx.app.request('/api/covers/preview/9782203001015', { headers: { cookie } });
+    expect(okPreview.status).toBe(200);
+    expect(okPreview.headers.get('content-type')).toBe('image/webp');
+    expect(okPreview.headers.get('cache-control')).toContain('private');
   });
 
   it('résout un ISBN via POST /api/books/resolve-isbn, crée un job series_expand et le dépile proprement via BackgroundWorker', async () => {

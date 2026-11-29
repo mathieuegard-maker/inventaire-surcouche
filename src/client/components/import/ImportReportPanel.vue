@@ -11,9 +11,11 @@ import {
   ExternalLink,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   XCircle
 } from '@lucide/vue';
 import BookLookupModal, { type BookLookupHints } from '../modals/BookLookupModal.vue';
+import ImportCompareModal from './ImportCompareModal.vue';
 import PaginationBar from '../base/PaginationBar.vue';
 import { apiDownloadFile, apiRequest, ApiClientError } from '../../api/client';
 import { useLibraryStore } from '../../stores/library.store';
@@ -26,7 +28,8 @@ import type {
   ImportHistoryEntry,
   ImportReportBucket,
   ImportReportItemView,
-  ImportReportPayload
+  ImportReportPayload,
+  LibraryBookOverrides
 } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
 
@@ -48,11 +51,16 @@ const loading = ref(false);
 const report = ref<ImportReportPayload | null>(null);
 const busyRowNumber = ref<number | null>(null);
 
-// Modale DRY BookLookupModal pour "Remplacer" (sur Doute) ou "Rechercher & ajouter" (sur Échec)
+// Modale DRY BookLookupModal pour "Ce n'est pas le bon livre" (sur Doute) ou "Rechercher & ajouter" (sur Échec)
 const lookupOpen = ref(false);
 const lookupActionMode = ref<'replace' | 'add'>('replace');
 const lookupTargetItem = ref<ImportReportItemView | null>(null);
 const lookupSubmitting = ref(false);
+
+// Modale de comparaison champ par champ (Votre fichier vs Catalogue en ligne)
+const compareOpen = ref(false);
+const compareTargetItem = ref<ImportReportItemView | null>(null);
+const compareSubmitting = ref(false);
 
 const totalPages = computed(() =>
   report.value ? Math.max(1, Math.ceil(report.value.totalFiltered / report.value.pageSize)) : 1
@@ -240,6 +248,46 @@ async function handleVerifyRow(item: ImportReportItemView): Promise<void> {
     uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
   } finally {
     busyRowNumber.value = null;
+  }
+}
+
+function openCompareForItem(item: ImportReportItemView): void {
+  compareTargetItem.value = item;
+  compareOpen.value = true;
+}
+
+async function handleSaveCompareChoices(payload: {
+  overrides: LibraryBookOverrides;
+  hasOverrides: boolean;
+}): Promise<void> {
+  const item = compareTargetItem.value;
+  if (!item || !item.resolvedBookId || !selectedJobId.value) return;
+
+  compareSubmitting.value = true;
+  try {
+    if (payload.hasOverrides) {
+      await apiRequest(`/api/library/books/${encodeURIComponent(item.resolvedBookId)}`, {
+        method: 'PATCH',
+        body: payload.overrides
+      });
+    }
+
+    await apiRequest(`/api/me/imports/${encodeURIComponent(selectedJobId.value)}/report/action`, {
+      method: 'POST',
+      body: { rowNumber: item.rowNumber, action: 'verify' }
+    });
+
+    compareOpen.value = false;
+    compareTargetItem.value = null;
+    if (payload.hasOverrides) {
+      void libraryStore.syncNow();
+    }
+    uiStore.pushToast(t('profile.importCompareSavedToast', { row: item.rowNumber }), 'success');
+    await fetchReport(false);
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    compareSubmitting.value = false;
   }
 }
 
@@ -441,7 +489,7 @@ onMounted(() => {
       <article v-for="item in report.items" :key="item.rowNumber" class="ds-panel import-report__card">
         <div class="ds-row ds-row--between import-report__card-head">
           <div class="ds-row import-report__badges">
-            <span class="ds-badge">{{ t('profile.importReportRowLabel', { row: item.rowNumber }) }}</span>
+            <span class="import-report__row-pill">{{ t('profile.importReportRowLabel', { row: item.rowNumber }) }}</span>
             <span v-if="item.verified" class="ds-badge ds-badge--accent">
               {{ t('profile.importReportVerifiedBadge') }}
             </span>
@@ -450,23 +498,27 @@ onMounted(() => {
               :key="reason"
               class="import-report__reason-badge"
             >
-              {{ doubtReasonLabel(reason) }}
+              <AlertTriangle :size="12" aria-hidden="true" />
+              <span>{{ doubtReasonLabel(reason) }}</span>
             </span>
             <span v-if="item.missingCover" class="ds-badge">
               {{ t('profile.importReportMissingCoverBadge') }}
             </span>
             <span v-if="item.bucket === 'failed'" class="import-report__fail-badge">
-              {{
-                item.unmatchedReason === 'catalog_not_found'
-                  ? t('profile.importReportFail_catalog_not_found')
-                  : t('profile.importReportFail_isbn_not_found')
-              }}
+              <XCircle :size="12" aria-hidden="true" />
+              <span>
+                {{
+                  item.unmatchedReason === 'catalog_not_found'
+                    ? t('profile.importReportFail_catalog_not_found')
+                    : t('profile.importReportFail_isbn_not_found')
+                }}
+              </span>
             </span>
           </div>
 
           <div class="ds-row import-report__actions">
             <router-link
-              v-if="item.resolvedBookId && item.bucket !== 'failed'"
+              v-if="item.resolvedBookId && item.bucket === 'certain'"
               :to="`/book/${encodeURIComponent(item.resolvedBookId)}`"
               class="ds-btn ds-btn--ghost ds-btn--sm"
             >
@@ -475,25 +527,36 @@ onMounted(() => {
             </router-link>
 
             <button
-              v-if="item.bucket === 'doubt' && item.resolvedBookId"
+              v-if="item.bucket === 'doubt' && item.resolvedBookId && item.matched"
               type="button"
-              class="ds-btn ds-btn--sm"
+              class="ds-btn ds-btn--primary ds-btn--sm"
               :disabled="busyRowNumber === item.rowNumber"
-              @click="openLookupForItem(item, 'replace')"
+              @click="openCompareForItem(item)"
             >
-              <RefreshCw :size="14" aria-hidden="true" />
-              <span>{{ t('profile.importReportActionReplace') }}</span>
+              <SlidersHorizontal :size="14" aria-hidden="true" />
+              <span>{{ t('profile.importReportActionCompareEdit') }}</span>
             </button>
 
             <button
               v-if="item.bucket === 'doubt'"
               type="button"
-              class="ds-btn ds-btn--primary ds-btn--sm"
+              class="ds-btn ds-btn--sm"
               :disabled="busyRowNumber === item.rowNumber"
               @click="handleVerifyRow(item)"
             >
               <Check :size="14" aria-hidden="true" />
               <span>{{ t('profile.importReportActionVerify') }}</span>
+            </button>
+
+            <button
+              v-if="item.bucket === 'doubt' && item.resolvedBookId"
+              type="button"
+              class="ds-btn ds-btn--ghost ds-btn--sm"
+              :disabled="busyRowNumber === item.rowNumber"
+              @click="openLookupForItem(item, 'replace')"
+            >
+              <RefreshCw :size="14" aria-hidden="true" />
+              <span>{{ t('profile.importReportActionReplace') }}</span>
             </button>
 
             <button
@@ -539,6 +602,14 @@ onMounted(() => {
       :total-items="report.totalFiltered"
       @update:page="handlePageChange"
       @update:page-size="handlePageSizeChange"
+    />
+
+    <ImportCompareModal
+      :open="compareOpen"
+      :item="compareTargetItem"
+      :busy="compareSubmitting"
+      @close="compareOpen = false"
+      @save="handleSaveCompareChoices"
     />
 
     <BookLookupModal
@@ -671,10 +742,23 @@ onMounted(() => {
   gap: var(--space-1);
 }
 
+.import-report__row-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 0.78rem;
+  font-weight: 800;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+}
+
 .import-report__reason-badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  gap: 4px;
+  padding: 2px 9px;
   border-radius: var(--radius-pill);
   font-size: 0.76rem;
   font-weight: 700;
@@ -685,7 +769,8 @@ onMounted(() => {
 .import-report__fail-badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  gap: 4px;
+  padding: 2px 9px;
   border-radius: var(--radius-pill);
   font-size: 0.76rem;
   font-weight: 700;

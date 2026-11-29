@@ -91,4 +91,50 @@ describe('import-report.util (Succès certains / Doutes / Échecs & export CSV)'
     const allCsv = buildImportReportCsv([ok, doubt, failed], 'all');
     expect(allCsv).toContain('2;Succès certain;');
   });
+
+  it('supprime les faux doutes series_mismatch quand titre et tome concordent et qu’un nom de série est contenu dans l’autre', () => {
+    const base = makeItem();
+    const adeleItem = makeItem({
+      rowNumber: 4,
+      input: {
+        ...base.input,
+        series: 'Adèle Blanc-sec',
+        volumeNumber: '1',
+        title: 'Adèle et la bête',
+        author: 'Tardi'
+      },
+      snapshot: {
+        ...base.snapshot!,
+        seriesName: "Les Aventures Extraordinaires d'Adèle Blanc-Sec",
+        volumeNumber: 1,
+        title: 'Adèle et la Bête',
+        authors: ['Jacques Tardi']
+      }
+    });
+    const res = classifyImportReportItem(adeleItem, adeleItem.snapshot);
+    expect(res.bucket).toBe('certain');
+    expect(res.doubtReasons).toEqual([]);
+
+    // En revanche, si le numéro de tome est inversé (ex. T.5 vs T.6), le doute volume_mismatch reste bien levé !
+    const invertedVol = makeItem({
+      rowNumber: 18,
+      input: {
+        ...base.input,
+        series: 'Aigles décapitées (les)',
+        volumeNumber: '5',
+        title: 'Alix',
+        author: 'Kraehn, Pierret'
+      },
+      snapshot: {
+        ...base.snapshot!,
+        seriesName: 'Les Aigles décapitées',
+        volumeNumber: 6,
+        title: 'Alix',
+        authors: ['Jean-Charles Kraehn', 'Michel Pierret']
+      }
+    });
+    const resInv = classifyImportReportItem(invertedVol, invertedVol.snapshot);
+    expect(resInv.bucket).toBe('doubt');
+    expect(resInv.doubtReasons).toContain('volume_mismatch');
+  });
 });

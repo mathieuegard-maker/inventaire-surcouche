@@ -57,6 +57,9 @@ const NON_BOOK_VOLUME_RE =
 const EXPLICIT_RECUT_TAG_RE =
   /\b(?:full\s*color|perfect(?:\s+[ée]dition)?|deluxe|kanzenban|nomad|urban\s+nomad|edition\s+double|double|prestige|collector|ultimate|absolute|compendium|bunko)\b/i;
 
+const CLUB_PUBLISHER_RE =
+  /\b(?:france\s+loisirs|le\s+grand\s+livre\s+du\s+mois|s[ée]lection\s+du\s+reader|books\s+on\s+demand|bod\b)\b/i;
+
 const CYCLE_PREFIX_RE = /^(?:le\s+|la\s+|les\s+)?(?:cycle|s[ée]rie|saga|trilogie|chroniques?)\s+(?:de\s+la\s+|de\s+l['’]|des\s+|du\s+|d['’]|de\s+)/i;
 
 function parseJsonStringArray(raw: string | null | undefined): string[] {
@@ -1109,11 +1112,22 @@ export class SeriesDiscoveryService {
       return !redundantLocal;
     });
 
+    const requestedClub = Boolean(
+      (requestedPub && CLUB_PUBLISHER_RE.test(requestedPub)) ||
+        (requestedCol && CLUB_PUBLISHER_RE.test(requestedCol))
+    );
+
     dedupedOptions.sort((a, b) => {
       // 0. Ne jamais classer un micro-cluster unitaire isolé (1 seul tome) devant de vraies séries multi-tomes (>= 2)
       const isUnitaryStub = (o: VoiceSeriesOption): boolean => !o.isIntegralGroup && o.volumes.length < 2;
       if (isUnitaryStub(a) !== isUnitaryStub(b)) {
         return isUnitaryStub(a) ? 1 : -1;
+      }
+      // 0-bis. Reléguer les rééditions club (ex. France Loisirs) sauf si explicitement demandées
+      if (!requestedClub) {
+        const aClub = Boolean(a.publisher && CLUB_PUBLISHER_RE.test(a.publisher));
+        const bClub = Boolean(b.publisher && CLUB_PUBLISHER_RE.test(b.publisher));
+        if (aClub !== bClub) return aClub ? 1 : -1;
       }
       // 1. Respect strict de l'édition / collection demandée
       if (hasExplicitEditionPref) {

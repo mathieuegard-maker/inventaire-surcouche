@@ -633,6 +633,7 @@ export function createApp(options: CreateAppOptions) {
     config: options.config,
     authService,
     coverService,
+    catalogRepo,
     ingestionService,
     textBookResolver,
     syncService,

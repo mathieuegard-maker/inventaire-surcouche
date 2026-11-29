@@ -4,11 +4,14 @@
 
 import { escapeCsvCell } from '../utils/sanitize.util';
 import {
+  cleanSeriesName,
+  extractFranchiseBaseName,
   isCompatibleSeriesName,
   isGenericVolumeTitle,
   matchesAuthorName,
   normalizeSeriesNumber,
   normalizeTextKey,
+  stripLeadingArticles,
   tokenOverlapRatio
 } from './text-normalize.util';
 import type {
@@ -46,6 +49,7 @@ export function computeImportComparisonWarnings(
     warnings.push('missing_cover');
   }
 
+  let hasVolumeMismatch = false;
   if (input.volumeNumber) {
     const normalizedExpected = normalizeSeriesNumber(input.volumeNumber);
     const parsedExpected = /^\d+$/.test(normalizedExpected) ? parseInt(normalizedExpected, 10) : null;
@@ -53,17 +57,14 @@ export function computeImportComparisonWarnings(
       const coveredByIntegral =
         effective.isIntegral && effective.includedVolumes.includes(String(parsedExpected));
       if (!coveredByIntegral && (effective.volumeNumber === null || effective.volumeNumber !== parsedExpected)) {
+        hasVolumeMismatch = true;
         warnings.push('volume_mismatch');
       }
     }
   }
 
-  if (input.series) {
-    if (!effective.seriesName || !isCompatibleSeriesName(effective.seriesName, input.series)) {
-      warnings.push('series_mismatch');
-    }
-  }
-
+  let hasTitleMismatch = false;
+  let titleMatchedDistinctively = false;
   if (input.title) {
     const refSeries = input.series || effective.seriesName || '';
     const inputIsGenericOrSeriesOnly =
@@ -84,8 +85,29 @@ export function computeImportComparisonWarnings(
         tokenOverlapRatio(input.title, fullOut)
       );
       if (!directSubstr && overlap < 0.45) {
+        hasTitleMismatch = true;
         warnings.push('title_mismatch');
+      } else {
+        titleMatchedDistinctively = true;
       }
+    }
+  }
+
+  if (input.series) {
+    let seriesOk = Boolean(effective.seriesName && isCompatibleSeriesName(effective.seriesName, input.series));
+    // Évite les faux doutes purement cosmétiques quand le tome ET le titre concordent et qu'un nom de série est contenu dans l'autre
+    // (ex. "Adèle Blanc-sec" ⊂ "Les Aventures Extraordinaires d'Adèle Blanc-Sec", "Boule et bill" ⊂ "Gags de Boule et Bill")
+    if (!seriesOk && effective.seriesName && !hasVolumeMismatch && !hasTitleMismatch && titleMatchedDistinctively) {
+      const baseIn = normalizeTextKey(stripLeadingArticles(cleanSeriesName(input.series)).replace(/\s*&\s*/g, ' et '));
+      const baseOut = normalizeTextKey(
+        stripLeadingArticles(extractFranchiseBaseName(effective.seriesName).baseName).replace(/\s*&\s*/g, ' et ')
+      );
+      if (baseIn.length >= 4 && baseOut.length >= 4 && (baseOut.includes(baseIn) || baseIn.includes(baseOut))) {
+        seriesOk = true;
+      }
+    }
+    if (!seriesOk) {
+      warnings.push('series_mismatch');
     }
   }
 

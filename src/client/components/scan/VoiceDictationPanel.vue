@@ -31,7 +31,8 @@ import type {
   VoiceJobResultPayload,
   VoiceResolvedBookItem,
   VoiceResolvedSeriesItem,
-  VoiceSeriesOption
+  VoiceSeriesOption,
+  VoiceSeriesVolumeOption
 } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
 
@@ -57,6 +58,7 @@ const recorderError = ref('');
 const analyzingSubmit = ref(false);
 const committing = ref(false);
 const activeVolumeHint = ref<Record<string, string>>({});
+const failedCoverUrls = ref<Record<string, boolean>>({});
 
 const waveCanvasRef = ref<HTMLCanvasElement | null>(null);
 const transcriptTextareaRef = ref<HTMLTextAreaElement | null>(null);
@@ -667,20 +669,47 @@ function formatSeriesOptionMeta(opt: VoiceSeriesOption): string {
   return parts.join(' · ');
 }
 
-function shouldShowPillTitle(option: VoiceSeriesOption | null): boolean {
-  if (!option || option.volumes.length === 0 || option.volumes.length > 12) return false;
-  const normSeries = option.canonicalName.trim().toLowerCase();
-  let distinctiveCount = 0;
-  for (const v of option.volumes) {
-    const cleanT = v.title.trim().toLowerCase();
-    if (!cleanT) continue;
-    if (cleanT === normSeries) continue;
-    if (new RegExp(`^${normSeries.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*(?:[-–—:,]|tome|vol\\.?|t\\.?)?\\s*\\d*$`, 'i').test(cleanT)) {
-      continue;
-    }
-    distinctiveCount++;
+function resolveVolumeCoverSrc(vol: VoiceSeriesVolumeOption): string | null {
+  if (vol.coverUrl?.startsWith('/api/covers/')) return vol.coverUrl;
+  if (vol.isbn13) return `/api/covers/preview/${encodeURIComponent(vol.isbn13)}`;
+  return vol.coverUrl ?? null;
+}
+
+function resolveSeriesOptionCoverSrc(opt: VoiceSeriesOption | null): string | null {
+  if (!opt) return null;
+  if (opt.coverUrl?.startsWith('/api/covers/')) return opt.coverUrl;
+  const repLocal = opt.volumes.find((v) => !v.isHorsSerie && v.coverUrl?.startsWith('/api/covers/'));
+  if (repLocal?.coverUrl) return repLocal.coverUrl;
+  const repIsbn =
+    opt.volumes.find((v) => !v.isHorsSerie && Boolean(v.isbn13))?.isbn13 ??
+    opt.volumes.find((v) => Boolean(v.isbn13))?.isbn13 ??
+    null;
+  if (repIsbn) return `/api/covers/preview/${encodeURIComponent(repIsbn)}`;
+  return opt.coverUrl ?? null;
+}
+
+function isCoverVisible(url: string | null): boolean {
+  return Boolean(url && !failedCoverUrls.value[url]);
+}
+
+function markCoverFailed(url: string | null): void {
+  if (!url || failedCoverUrls.value[url]) return;
+  failedCoverUrls.value = { ...failedCoverUrls.value, [url]: true };
+}
+
+function isDistinctiveVolTitle(vol: VoiceSeriesVolumeOption, seriesName: string): boolean {
+  const cleanT = vol.title.trim().toLowerCase();
+  const normSeries = seriesName.trim().toLowerCase();
+  if (!cleanT || cleanT === normSeries) return false;
+  if (
+    normSeries &&
+    new RegExp(`^${normSeries.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*(?:[-–—:,]|tome|vol\\.?|t\\.?)?\\s*\\d*$`, 'i').test(
+      cleanT
+    )
+  ) {
+    return false;
   }
-  return distinctiveCount >= 2;
+  return !/^(?:tome|vol\.?|volume|t\.?|n°|#)?\s*\d+$/i.test(cleanT);
 }
 
 function changeBookCandidate(item: VoiceResolvedBookItem, ev: Event): void {
@@ -733,6 +762,7 @@ async function startFreshDictation(): Promise<void> {
   textInputOpen.value = false;
   recorderError.value = '';
   activeVolumeHint.value = {};
+  failedCoverUrls.value = {};
 }
 
 // Notifie l'utilisateur dès que `voice_commit` se termine
@@ -1042,24 +1072,48 @@ onBeforeUnmount(() => {
           :class="{ 'voice-item-card--ignored': item.ignored }"
         >
           <div class="ds-row ds-row--between voice-item-head">
-            <div class="voice-item-title-block">
-              <div class="ds-row">
-                <strong>{{ getActiveSeriesOption(item)?.canonicalName || item.rawIntent.series }}</strong>
-                <span class="ds-badge">{{ seriesModeBadge(item.rawIntent.selectionMode) }}</span>
-                <span v-if="item.rawIntent.mediaHint" class="ds-badge ds-badge--accent">
-                  {{ item.rawIntent.mediaHint }}
+            <div class="voice-item-head-left">
+              <div v-if="item.seriesOptions.length === 1" class="voice-series-head-cover">
+                <img
+                  v-if="isCoverVisible(resolveSeriesOptionCoverSrc(getActiveSeriesOption(item)))"
+                  :src="resolveSeriesOptionCoverSrc(getActiveSeriesOption(item))!"
+                  :alt="t('scan.voice.seriesCoverAlt', { title: getActiveSeriesOption(item)?.canonicalName || item.rawIntent.series })"
+                  width="48"
+                  height="68"
+                  loading="lazy"
+                  class="voice-series-head-cover-img"
+                  @error="markCoverFailed(resolveSeriesOptionCoverSrc(getActiveSeriesOption(item)))"
+                />
+                <span v-else class="voice-series-head-cover-fallback" aria-hidden="true">
+                  <BookOpen :size="18" />
                 </span>
-                <span
-                  v-if="item.rawIntent.publisher || item.rawIntent.collection"
-                  class="ds-badge"
-                >
-                  {{ item.rawIntent.publisher || item.rawIntent.collection }}
-                </span>
-                <span v-if="item.ignored" class="ds-badge">{{ t('scan.voice.ignoredBadge') }}</span>
               </div>
-              <p v-if="getActiveSeriesOption(item)?.authors.length" class="ds-text-muted voice-item-meta">
-                {{ getActiveSeriesOption(item)?.authors.join(', ') }}
-              </p>
+
+              <div class="voice-item-title-block">
+                <div class="ds-row voice-item-badges-row">
+                  <strong>{{ getActiveSeriesOption(item)?.canonicalName || item.rawIntent.series }}</strong>
+                  <span class="ds-badge">{{ seriesModeBadge(item.rawIntent.selectionMode) }}</span>
+                  <span v-if="item.rawIntent.mediaHint" class="ds-badge ds-badge--accent">
+                    {{ item.rawIntent.mediaHint }}
+                  </span>
+                  <span
+                    v-if="item.rawIntent.publisher || item.rawIntent.collection"
+                    class="ds-badge"
+                  >
+                    {{ item.rawIntent.publisher || item.rawIntent.collection }}
+                  </span>
+                  <span v-if="item.ignored" class="ds-badge">{{ t('scan.voice.ignoredBadge') }}</span>
+                </div>
+                <p v-if="getActiveSeriesOption(item)?.authors.length" class="ds-text-muted voice-item-meta">
+                  {{ getActiveSeriesOption(item)?.authors.join(', ') }}
+                </p>
+                <p
+                  v-if="item.seriesOptions.length === 1 && getActiveSeriesOption(item)"
+                  class="ds-text-muted voice-item-meta"
+                >
+                  {{ formatSeriesOptionMeta(getActiveSeriesOption(item)!) }}
+                </p>
+              </div>
             </div>
 
             <button
@@ -1083,7 +1137,7 @@ onBeforeUnmount(() => {
                 <span>{{ item.warningMessage }}</span>
               </p>
 
-              <!-- Sélecteur comparatif multi-éditions / multi-découpages (radios natifs accessibles) -->
+              <!-- Sélecteur comparatif multi-éditions / multi-découpages (radios natifs + couverture + liste complète dépliable) -->
               <fieldset v-if="item.seriesOptions.length > 1" class="voice-edition-fieldset">
                 <legend class="voice-edition-legend">
                   {{ t('scan.voice.seriesMultiEditionLegend') }}
@@ -1095,37 +1149,88 @@ onBeforeUnmount(() => {
                     class="voice-edition-card"
                     :class="{ 'is-selected': item.selectedSeriesOptionId === opt.id }"
                   >
-                    <input
-                      :id="`series-opt-${item.id}-${opt.id}`"
-                      type="radio"
-                      class="voice-edition-radio"
-                      :name="`series-opt-${item.id}`"
-                      :value="opt.id"
-                      :checked="item.selectedSeriesOptionId === opt.id"
-                      @change="selectSeriesOption(item, opt.id)"
-                    />
-                    <label :for="`series-opt-${item.id}-${opt.id}`" class="voice-edition-label">
-                      <span class="voice-edition-head">
-                        <strong class="voice-edition-name">{{ opt.canonicalName }}</strong>
-                        <span v-if="opt.mediaLabel" class="ds-badge">{{ opt.mediaLabel }}</span>
-                        <span v-if="opt.isIntegralGroup" class="ds-badge ds-badge--accent">
-                          {{ t('scan.voice.seriesEditionIntegralBadge') }}
+                    <div class="voice-edition-main">
+                      <input
+                        :id="`series-opt-${item.id}-${opt.id}`"
+                        type="radio"
+                        class="voice-edition-radio"
+                        :name="`series-opt-${item.id}`"
+                        :value="opt.id"
+                        :checked="item.selectedSeriesOptionId === opt.id"
+                        @change="selectSeriesOption(item, opt.id)"
+                      />
+                      <label :for="`series-opt-${item.id}-${opt.id}`" class="voice-edition-label">
+                        <span class="voice-edition-thumb-wrap">
+                          <img
+                            v-if="isCoverVisible(resolveSeriesOptionCoverSrc(opt))"
+                            :src="resolveSeriesOptionCoverSrc(opt)!"
+                            :alt="t('scan.voice.seriesCoverAlt', { title: opt.canonicalName })"
+                            width="52"
+                            height="74"
+                            loading="lazy"
+                            class="voice-edition-thumb"
+                            @error="markCoverFailed(resolveSeriesOptionCoverSrc(opt))"
+                          />
+                          <span v-else class="voice-edition-thumb-fallback" aria-hidden="true">
+                            <BookOpen :size="18" />
+                          </span>
                         </span>
-                        <span
-                          v-if="opt.matchesRequestedEdition && (item.rawIntent.publisher || item.rawIntent.collection)"
-                          class="ds-badge ds-badge--owned"
-                        >
-                          {{ t('scan.voice.seriesEditionMatchBadge') }}
+
+                        <span class="voice-edition-body">
+                          <span class="voice-edition-head">
+                            <strong class="voice-edition-name">{{ opt.canonicalName }}</strong>
+                            <span v-if="opt.mediaLabel" class="ds-badge">{{ opt.mediaLabel }}</span>
+                            <span v-if="opt.isIntegralGroup" class="ds-badge ds-badge--accent">
+                              {{ t('scan.voice.seriesEditionIntegralBadge') }}
+                            </span>
+                            <span
+                              v-if="opt.matchesRequestedEdition && (item.rawIntent.publisher || item.rawIntent.collection)"
+                              class="ds-badge ds-badge--owned"
+                            >
+                              {{ t('scan.voice.seriesEditionMatchBadge') }}
+                            </span>
+                          </span>
+                          <span class="voice-edition-meta">{{ formatSeriesOptionMeta(opt) }}</span>
+                          <span v-if="opt.sampleTitles && opt.sampleTitles.length > 0" class="voice-edition-samples">
+                            {{ opt.sampleTitles.join(' · ') }}
+                          </span>
                         </span>
-                      </span>
-                      <span class="voice-edition-meta">{{ formatSeriesOptionMeta(opt) }}</span>
-                      <span v-if="opt.sampleTitles && opt.sampleTitles.length > 0" class="voice-edition-samples">
-                        {{ opt.sampleTitles.join(' · ') }}
-                      </span>
-                    </label>
+                      </label>
+                    </div>
+
+                    <details v-if="opt.volumes.length > 0" class="voice-edition-volumes">
+                      <summary class="voice-edition-volumes-summary">
+                        {{ t('scan.voice.seriesExpandVolumesBtn', { count: opt.volumes.length }) }}
+                      </summary>
+                      <ol class="voice-edition-volumes-list">
+                        <li v-for="v in opt.volumes" :key="`${opt.id}-list-${v.volumeLabel}`">
+                          <span class="voice-edition-volumes-num">{{ v.volumeLabel }}</span>
+                          <span class="voice-edition-volumes-title">{{ v.title }}</span>
+                        </li>
+                      </ol>
+                    </details>
                   </div>
                 </div>
               </fieldset>
+
+              <!-- Liste complète dépliable même lorsqu'une seule édition est détectée -->
+              <details
+                v-else-if="getActiveSeriesOption(item) && getActiveSeriesOption(item)!.volumes.length > 0"
+                class="voice-edition-volumes voice-edition-volumes--standalone"
+              >
+                <summary class="voice-edition-volumes-summary">
+                  {{ t('scan.voice.seriesExpandVolumesBtn', { count: getActiveSeriesOption(item)!.volumes.length }) }}
+                </summary>
+                <ol class="voice-edition-volumes-list">
+                  <li
+                    v-for="v in getActiveSeriesOption(item)!.volumes"
+                    :key="`${item.id}-single-list-${v.volumeLabel}`"
+                  >
+                    <span class="voice-edition-volumes-num">{{ v.volumeLabel }}</span>
+                    <span class="voice-edition-volumes-title">{{ v.title }}</span>
+                  </li>
+                </ol>
+              </details>
 
               <!-- Barre rapide Tout cocher / Tout décocher + compteur -->
               <div class="ds-row ds-row--between voice-pills-toolbar">
@@ -1155,31 +1260,63 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <!-- Grille de pastilles numérotées (titres visibles sur les petites séries de <= 12 tomes aux titres distinctifs) -->
-              <div class="voice-volume-grid" role="group" :aria-label="getActiveSeriesOption(item)?.canonicalName">
+              <!-- Grille de miniatures couvertures par tome : couleur nette si sélectionné, grisé si désélectionné -->
+              <div
+                class="voice-volume-cover-grid"
+                role="group"
+                :aria-label="getActiveSeriesOption(item)?.canonicalName"
+              >
                 <button
                   v-for="vol in getActiveSeriesOption(item)?.volumes ?? []"
                   :key="`${item.id}-${vol.volumeLabel}`"
                   type="button"
-                  class="voice-vol-pill"
+                  class="voice-vol-card"
                   :class="{
-                    'voice-vol-pill--selected': item.selectedVolumes.includes(vol.volumeLabel),
-                    'voice-vol-pill--owned': vol.alreadyStatus === 'owned',
-                    'voice-vol-pill--titled': shouldShowPillTitle(getActiveSeriesOption(item))
+                    'voice-vol-card--selected': item.selectedVolumes.includes(vol.volumeLabel),
+                    'voice-vol-card--owned': vol.alreadyStatus === 'owned'
                   }"
                   :aria-pressed="item.selectedVolumes.includes(vol.volumeLabel)"
                   :title="t('scan.voice.volumeTooltip', { vol: vol.volumeLabel, title: vol.title })"
                   @click="toggleSeriesVolume(item, vol.volumeLabel, vol.title)"
                 >
-                  <Check
-                    v-if="item.selectedVolumes.includes(vol.volumeLabel)"
-                    :size="13"
-                    aria-hidden="true"
-                  />
-                  <span v-if="shouldShowPillTitle(getActiveSeriesOption(item))" class="voice-vol-pill-text">
-                    {{ vol.volumeLabel }} · {{ vol.title }}
+                  <span class="voice-vol-cover-frame">
+                    <img
+                      v-if="isCoverVisible(resolveVolumeCoverSrc(vol))"
+                      :src="resolveVolumeCoverSrc(vol)!"
+                      :alt="t('scan.voice.volumeCoverAlt', { vol: vol.volumeLabel, title: vol.title })"
+                      width="80"
+                      height="120"
+                      loading="lazy"
+                      class="voice-vol-cover-img"
+                      @error="markCoverFailed(resolveVolumeCoverSrc(vol))"
+                    />
+                    <span v-else class="voice-vol-cover-fallback" aria-hidden="true">
+                      <BookOpen :size="18" />
+                      <span class="voice-vol-cover-fallback-title">
+                        {{
+                          isDistinctiveVolTitle(vol, getActiveSeriesOption(item)?.canonicalName || '')
+                            ? vol.title
+                            : getActiveSeriesOption(item)?.canonicalName || ''
+                        }}
+                      </span>
+                    </span>
+
+                    <span class="voice-vol-num-badge">{{ vol.volumeLabel }}</span>
+                    <span
+                      v-if="item.selectedVolumes.includes(vol.volumeLabel)"
+                      class="voice-vol-check-badge"
+                      aria-hidden="true"
+                    >
+                      <Check :size="12" :stroke-width="2.6" />
+                    </span>
                   </span>
-                  <span v-else>{{ vol.volumeLabel }}</span>
+
+                  <span
+                    v-if="isDistinctiveVolTitle(vol, getActiveSeriesOption(item)?.canonicalName || '')"
+                    class="voice-vol-card-caption"
+                  >
+                    {{ vol.title }}
+                  </span>
                 </button>
               </div>
 
@@ -1636,10 +1773,48 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
+.voice-item-head-left {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-width: 0;
+  flex: 1;
+}
+
+.voice-item-badges-row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.voice-series-head-cover {
+  flex-shrink: 0;
+}
+
+.voice-series-head-cover-img,
+.voice-series-head-cover-fallback {
+  width: 48px;
+  height: 68px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.voice-series-head-cover-img {
+  object-fit: cover;
+}
+
+.voice-series-head-cover-fallback {
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+}
+
 .voice-item-title-block {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
 .voice-item-meta {
@@ -1685,7 +1860,7 @@ onBeforeUnmount(() => {
 
 .voice-edition-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: var(--space-2);
 }
 
@@ -1694,7 +1869,7 @@ onBeforeUnmount(() => {
   --ed-border: var(--border-strong);
   position: relative;
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
@@ -1720,6 +1895,12 @@ onBeforeUnmount(() => {
   outline-offset: 2px;
 }
 
+.voice-edition-main {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
 .voice-edition-radio {
   margin-top: 3px;
   accent-color: var(--accent);
@@ -1731,11 +1912,44 @@ onBeforeUnmount(() => {
 
 .voice-edition-label {
   display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.voice-edition-thumb-wrap {
+  flex-shrink: 0;
+}
+
+.voice-edition-thumb,
+.voice-edition-thumb-fallback {
+  width: 52px;
+  height: 74px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.voice-edition-thumb {
+  object-fit: cover;
+  display: block;
+}
+
+.voice-edition-thumb-fallback {
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+}
+
+.voice-edition-body {
+  display: flex;
   flex-direction: column;
   gap: 3px;
   flex: 1;
   min-width: 0;
-  cursor: pointer;
 }
 
 .voice-edition-head {
@@ -1763,17 +1977,93 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.voice-vol-pill--titled {
-  max-inline-size: 100%;
-  padding: 4px 12px;
-  text-align: left;
+/* Liste complète des tomes d'une édition (<details> natif accessible avec animation progressive) */
+.voice-edition-volumes {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 6px;
 }
 
-.voice-vol-pill-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-inline-size: 26ch;
+.voice-edition-volumes--standalone {
+  border-top: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.voice-edition-volumes-summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+  user-select: none;
+}
+
+.voice-edition-volumes-summary::-webkit-details-marker {
+  display: none;
+}
+
+.voice-edition-volumes-summary::before {
+  content: '▸';
+  display: inline-block;
+  font-size: 0.76rem;
+}
+
+.voice-edition-volumes[open] > .voice-edition-volumes-summary::before {
+  rotate: 90deg;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .voice-edition-volumes-summary::before {
+    transition: rotate 0.16s ease;
+  }
+
+  .voice-edition-volumes::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+    transition: block-size 0.22s ease, content-visibility 0.22s ease;
+    transition-behavior: allow-discrete;
+  }
+
+  .voice-edition-volumes:not([open])::details-content {
+    block-size: 0;
+  }
+}
+
+.voice-edition-volumes-list {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.voice-edition-volumes-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.voice-edition-volumes-num {
+  font-weight: 700;
+  color: var(--text-primary);
+  min-width: 24px;
+  flex-shrink: 0;
+}
+
+.voice-edition-volumes-title {
+  min-width: 0;
+  word-break: break-word;
 }
 
 .voice-small-label {
@@ -1793,49 +2083,161 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
-.voice-volume-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+/* Grille de miniatures couvertures par tome : couleur nette si sélectionné, grisé si désélectionné */
+.voice-volume-cover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: var(--space-2);
 }
 
-.voice-vol-pill {
-  display: inline-flex;
+@media (min-width: 640px) {
+  .voice-volume-cover-grid {
+    grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+  }
+}
+
+.voice-vol-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  transition: opacity 0.14s ease, filter 0.14s ease, transform 0.12s ease;
+}
+
+.voice-vol-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+/* Non sélectionné : miniature grisée et atténuée */
+.voice-vol-card:not(.voice-vol-card--selected) {
+  filter: grayscale(100%);
+  opacity: 0.42;
+}
+
+.voice-vol-card:not(.voice-vol-card--selected):hover {
+  opacity: 0.78;
+}
+
+/* Sélectionné : couverture normale en couleur + bordure active */
+.voice-vol-card--selected {
+  filter: none;
+  opacity: 1;
+}
+
+.voice-vol-cover-frame {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  border: 2px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.voice-vol-card--selected .voice-vol-cover-frame {
+  border-color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.voice-vol-card--owned:not(.voice-vol-card--selected) .voice-vol-cover-frame {
+  border-color: var(--status-owned-text);
+}
+
+.voice-vol-cover-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.voice-vol-cover-fallback {
+  width: 100%;
+  height: 100%;
+  padding: 26px 6px 8px;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-inline-size: 42px;
-  min-block-size: var(--target-size);
-  padding: 0 10px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-subtle);
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.voice-vol-cover-fallback-title {
+  font-size: 0.68rem;
+  line-height: 1.2;
   color: var(--text-secondary);
-  font-size: 0.84rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
 }
 
-.voice-vol-pill:hover {
-  border-color: var(--accent);
+.voice-vol-num-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  max-width: calc(100% - 28px);
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 0.72rem;
+  font-weight: 800;
+  line-height: 1.15;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
 }
 
-.voice-vol-pill--selected {
+.voice-vol-card--selected .voice-vol-num-badge {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-contrast);
 }
 
-.voice-vol-pill--owned:not(.voice-vol-pill--selected) {
-  background: var(--status-owned-bg);
-  border-color: var(--status-owned-text);
-  color: var(--status-owned-text);
+.voice-vol-check-badge {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow-sm);
 }
 
-.voice-vol-pill:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+.voice-vol-card-caption {
+  font-size: 0.72rem;
+  line-height: 1.25;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.voice-vol-card--selected .voice-vol-card-caption {
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .voice-vol-caption {

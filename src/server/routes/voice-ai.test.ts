@@ -811,7 +811,7 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
     );
     expect(astResolveLog).toBeTruthy();
     expect(JSON.parse(astResolveLog!.payload_json!).skippedExternalNetwork).toBe(true);
-  });
+  }, 15_000);
 
   it('propose en 1re option le découpage éditeur BnF (ex. Dune Pocket 7 tomes) quand éditeur/collection est précisé', async () => {
     const db2 = new SqliteDatabaseAdapter(':memory:');

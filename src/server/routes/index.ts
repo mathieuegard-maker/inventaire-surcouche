@@ -6,6 +6,7 @@ import { APP_VERSION } from '../../shared/version';
 import type { ServerConfig } from '../config';
 import type { AuthService } from '../services/auth.service';
 import type { CoverService } from '../services/cover.service';
+import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { IngestionService } from '../services/acquisition/ingestion.service';
 import type { TextBookResolverService } from '../services/acquisition/text-book-resolver.service';
 import type { JobRepository } from '../repositories/job.repo';
@@ -53,6 +54,7 @@ export interface ApiRouterDeps {
   config: ServerConfig;
   authService: AuthService;
   coverService: CoverService;
+  catalogRepo?: CatalogRepository;
   ingestionService: IngestionService;
   textBookResolver: TextBookResolverService;
   syncService: SyncService;
@@ -119,6 +121,8 @@ export function createApiRouter(deps: ApiRouterDeps) {
     '/covers',
     createCoversRoutes({
       coverService: deps.coverService,
+      catalogRepo: deps.catalogRepo,
+      jobRepo: deps.jobRepo,
       requireAuth,
       securityMonitor: deps.securityMonitor,
       rateLimitEnabled: deps.rateLimitEnabled
