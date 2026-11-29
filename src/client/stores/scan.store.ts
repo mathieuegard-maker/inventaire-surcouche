@@ -518,7 +518,7 @@ export const useScanStore = defineStore('scan', () => {
         method: 'POST',
         body: {
           seriesName: activeOption.canonicalName,
-          authors: activeOption.authors,
+          authors: activeOption.authors.slice(0, 12),
           publisher: activeOption.publisher,
           collectionName: activeOption.collectionName,
           editionSignature: activeOption.editionSignature,

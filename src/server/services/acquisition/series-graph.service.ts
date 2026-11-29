@@ -532,10 +532,11 @@ export class SeriesGraphService {
         }
       }
 
-      // Cycles littéraires en prose (ex. La Comédie humaine, Voyages extraordinaires) :
-      // les éditions poche/classique (Folio, Livre de poche, GF...) ne créent JAMAIS de découpages séparés —
-      // tout roman du cycle se rattache à la série canonique prose de la franchise.
-      if (incomingMedia === 'prose' && cutMedia !== 'graphic' && cut.edition_signature === '') {
+      // Cycles littéraires en prose (ex. La Comédie humaine, Harry Bosch, Voyages extraordinaires) :
+      // les rééditions grand format / poche / club (Seuil, France loisirs, Grand livre du mois, Folio, GF...)
+      // ne créent JAMAIS de découpages séparés par éditeur — tout roman du cycle se rattache à la série
+      // prose de la franchise (la séparation média BD/Manga vs Roman reste assurée au-dessus via cutMedia).
+      if (incomingMedia === 'prose' && cutMedia !== 'graphic') {
         const merged = this.catalogRepo.mergeSeriesMetadataAutomatic(cut.id, {
           franchiseId: franchise.id,
           alias: input.seriesName !== cut.canonical_name ? input.seriesName : undefined,
@@ -667,16 +668,20 @@ export class SeriesGraphService {
   }
 
   private getSeriesMediaFamily(books: BookRow[]): MediaFamily {
-    let graphicCount = 0;
-    let proseCount = 0;
+    let graphicWeight = 0;
+    let proseWeight = 0;
     for (const b of books) {
       const catFam = getCategoryMediaFamily(b.main_category);
       const hasIllustrators = this.parseJsonArray(b.illustrators_json).length > 0;
-      if (catFam === 'graphic' || hasIllustrators) graphicCount++;
-      else if (catFam === 'prose') proseCount++;
+      // Les ouvrages réellement qualifiés (éditeur, pagination ou résumé connus) pèsent 3x plus que des
+      // squelettes Wikidata vides afin qu'un lot de squelettes par défaut ne bascule jamais une série Roman en BD.
+      const isQualified = Boolean(b.publisher?.trim() || (b.page_count && b.page_count > 0) || b.description?.trim());
+      const weight = isQualified ? 3 : 1;
+      if (catFam === 'graphic' || hasIllustrators) graphicWeight += weight;
+      else if (catFam === 'prose') proseWeight += weight;
     }
-    if (graphicCount > 0 && graphicCount >= proseCount) return 'graphic';
-    if (proseCount > 0 && proseCount > graphicCount) return 'prose';
+    if (graphicWeight > 0 && graphicWeight >= proseWeight) return 'graphic';
+    if (proseWeight > 0 && proseWeight > graphicWeight) return 'prose';
     return 'neutral';
   }
 
@@ -684,7 +689,12 @@ export class SeriesGraphService {
     const weights = new Map<BookMainCategory, number>();
     for (const b of books) {
       if (!b.main_category || b.main_category === 'Autre') continue;
-      const hasRichSignals = Boolean(b.description?.trim()) || this.parseJsonArray(b.subgenres_json).length > 0;
+      const hasRichSignals = Boolean(
+        b.description?.trim() ||
+          b.publisher?.trim() ||
+          (b.page_count && b.page_count > 0) ||
+          this.parseJsonArray(b.subgenres_json).length > 0
+      );
       const weight = hasRichSignals ? 3 : 1;
       weights.set(b.main_category, (weights.get(b.main_category) ?? 0) + weight);
     }

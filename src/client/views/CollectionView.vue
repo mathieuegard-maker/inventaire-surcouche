@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { GitMerge } from '@lucide/vue';
 import BookCard from '../components/books/BookCard.vue';
 import SeriesCard from '../components/books/SeriesCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
@@ -10,6 +11,7 @@ import PaginationBar from '../components/base/PaginationBar.vue';
 import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
 import LendModal from '../components/modals/LendModal.vue';
 import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
+import SeriesMergeModal from '../components/modals/SeriesMergeModal.vue';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
@@ -32,9 +34,11 @@ const uiStore = useUiStore();
 
 const state = libraryStore.collectionState;
 const selectedIds = ref<Set<string>>(new Set());
+const selectedSeriesIds = ref<Set<string>>(new Set());
 const deleteModalOpen = ref(false);
 const lendModalOpen = ref(false);
 const genreModalOpen = ref(false);
+const mergeSeriesModalOpen = ref(false);
 const modalBusy = ref(false);
 
 const sortOptions = computed(() => [
@@ -163,11 +167,27 @@ const selectedBooks = computed(() =>
   filteredBooks.value.filter((b) => selectedIds.value.has(b.id))
 );
 
+// Sélection de séries persistante entre pages et filtres afin de pouvoir fusionner 2 séries éloignées
+const selectedSeries = computed(() =>
+  libraryStore.series.filter((s) => s.ownedCount > 0 && selectedSeriesIds.value.has(s.id))
+);
+
 function toggleSelect(bookId: string): void {
   const next = new Set(selectedIds.value);
   if (next.has(bookId)) next.delete(bookId);
   else next.add(bookId);
   selectedIds.value = next;
+}
+
+function toggleSelectSeries(seriesId: string): void {
+  const next = new Set(selectedSeriesIds.value);
+  if (next.has(seriesId)) next.delete(seriesId);
+  else next.add(seriesId);
+  selectedSeriesIds.value = next;
+}
+
+function clearSeriesSelection(): void {
+  selectedSeriesIds.value = new Set();
 }
 
 function toggleSelectAllPage(): void {
@@ -349,6 +369,9 @@ onBeforeUnmount(() => {
           v-for="ser in paginatedSeries"
           :key="ser.id"
           :series="ser"
+          selectable
+          :selected="selectedSeriesIds.has(ser.id)"
+          @toggle-select="toggleSelectSeries"
           @open="(id) => router.push(`/series/${encodeURIComponent(id)}`)"
         />
       </div>
@@ -382,10 +405,39 @@ onBeforeUnmount(() => {
     />
 
     <BatchActionBar
+      v-if="state.tab === 'series'"
+      :custom-count="selectedSeries.length"
+      @clear="clearSeriesSelection"
+    >
+      <template #actions>
+        <span v-if="selectedSeries.length < 2" class="ds-text-muted collection-merge-hint">
+          {{ t('series.mergeSelectMoreHint') }}
+        </span>
+        <button
+          v-else
+          type="button"
+          class="ds-btn ds-btn--primary ds-btn--sm"
+          @click="mergeSeriesModalOpen = true"
+        >
+          <GitMerge :size="15" aria-hidden="true" />
+          <span>{{ t('series.mergeSelectedBtn', { count: selectedSeries.length }) }}</span>
+        </button>
+      </template>
+    </BatchActionBar>
+
+    <BatchActionBar
+      v-else
       :selected-books="selectedBooks"
       @action="handleBatchAction"
       @open-genres="genreModalOpen = true"
       @clear="clearSelection"
+    />
+
+    <SeriesMergeModal
+      :open="mergeSeriesModalOpen"
+      :series-list="selectedSeries"
+      @close="mergeSeriesModalOpen = false"
+      @merged="clearSeriesSelection"
     />
 
     <ConfirmDeleteModal
@@ -416,3 +468,10 @@ onBeforeUnmount(() => {
     />
   </section>
 </template>
+
+<style scoped>
+.collection-merge-hint {
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+</style>

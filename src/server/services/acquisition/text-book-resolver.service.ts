@@ -53,6 +53,7 @@ export interface ResolvedBookCandidate {
   siblingIsbns?: string[];
   editionCount?: number;
   title: string;
+  subtitle?: string | null;
   seriesName: string | null;
   volumeNumber: string | null;
   authors: string[];
@@ -202,6 +203,7 @@ function toResolvedCandidate(rec: SourceCandidateRecord): ResolvedBookCandidate 
     siblingIsbns: [rec.isbn13],
     editionCount: 1,
     title: rec.title,
+    subtitle: rec.subtitle ?? null,
     seriesName: rec.seriesName ?? null,
     volumeNumber: rec.volumeNumber ?? null,
     authors: rec.authors,
@@ -682,7 +684,8 @@ export class TextBookResolverService {
     );
     const hasStrongDistinctiveTitleMatch = (opt: ResolvedBookCandidate): boolean => {
       if (!hasDistinctiveTitle || distinctiveTitleCore.length < 5) return false;
-      const tOverlap = tokenOverlapRatio(distinctiveTitleCore, opt.title);
+      const optTitleFull = `${opt.title} ${opt.subtitle ?? ''}`.trim();
+      const tOverlap = tokenOverlapRatio(distinctiveTitleCore, optTitleFull);
       if (tOverlap < 0.7) return false;
       if (intent.allAuthorParts.length > 0) {
         return opt.authors.length > 0 && matchesAuthorParts(opt);
@@ -715,31 +718,39 @@ export class TextBookResolverService {
       };
 
       const hintSeriesKey = extractFranchiseBaseName(relaxedSeries || cleanSeries || relaxedTitle || cleanTitleIn).normalizedKey;
+      const isLocalExactVolumeMatch = (o: ResolvedBookCandidate): boolean => {
+        if (!localCompatible(o) || o.isIntegral) return false;
+        const optVol = normalizeSeriesNumber(o.volumeNumber);
+        if (optVol !== volNumStr) return false;
+        if (hasDistinctiveTitle) {
+          const optTitleFull = `${o.title} ${o.subtitle ?? ''}`.trim();
+          const tOv = tokenOverlapRatio(distinctiveTitleCore, optTitleFull);
+          if (tOv < 0.45 && !normalizeTextKey(optTitleFull).includes(distinctiveTitleCore)) {
+            return false;
+          }
+        }
+        if (!hintSeriesKey) return true;
+        const optSeriesKey = extractFranchiseBaseName(o.seriesName || '').normalizedKey;
+        return (
+          optSeriesKey === hintSeriesKey ||
+          tokenOverlapRatio(relaxedSeries || cleanSeries || relaxedTitle || cleanTitleIn, `${o.seriesName ?? ''} ${o.title}`) >= 0.65
+        );
+      };
       const hasLocalExactVolume =
-        volNumStr.length > 0 &&
-        !wantsIntegral &&
-        options.some((o) => {
-          if (!localCompatible(o) || o.isIntegral) return false;
-          const optVol = normalizeSeriesNumber(o.volumeNumber);
-          if (optVol !== volNumStr) return false;
-          if (!hintSeriesKey) return true;
-          const optSeriesKey = extractFranchiseBaseName(o.seriesName || '').normalizedKey;
-          return (
-            optSeriesKey === hintSeriesKey ||
-            tokenOverlapRatio(relaxedSeries || cleanSeries || relaxedTitle || cleanTitleIn, `${o.seriesName ?? ''} ${o.title}`) >= 0.65
-          );
-        });
+        volNumStr.length > 0 && !wantsIntegral && options.some(isLocalExactVolumeMatch);
+      const isLocalExactSeriesTitleMatch = (o: ResolvedBookCandidate): boolean => {
+        if (!localCompatible(o)) return false;
+        const optSeriesKey = extractFranchiseBaseName(o.seriesName || '').normalizedKey;
+        const optTitleFull = `${o.title} ${o.subtitle ?? ''}`.trim();
+        return (
+          optSeriesKey === extractFranchiseBaseName(cleanSeries).normalizedKey &&
+          tokenOverlapRatio(cleanTitleIn, optTitleFull) >= 0.85
+        );
+      };
       const hasLocalExactSeriesTitle =
         Boolean(cleanSeries && cleanTitleIn) &&
         !isGenericVolumeTitle(cleanTitleIn, cleanSeries) &&
-        options.some((o) => {
-          if (!localCompatible(o)) return false;
-          const optSeriesKey = extractFranchiseBaseName(o.seriesName || '').normalizedKey;
-          return (
-            optSeriesKey === extractFranchiseBaseName(cleanSeries).normalizedKey &&
-            tokenOverlapRatio(cleanTitleIn, o.title) >= 0.85
-          );
-        });
+        options.some(isLocalExactSeriesTitleMatch);
       const hasLocalExactStandaloneTitle =
         Boolean(cleanTitleIn) &&
         !cleanSeries &&
@@ -748,10 +759,17 @@ export class TextBookResolverService {
         options.some((o) => localCompatible(o) && normalizeTextKey(o.title) === normTitle);
 
       if (hasLocalExactVolume || hasLocalExactSeriesTitle || hasLocalExactStandaloneTitle) {
+        const localMatchRank = (o: ResolvedBookCandidate): number => {
+          let r = 0;
+          if (hasLocalExactVolume && isLocalExactVolumeMatch(o)) r += 100;
+          if (hasLocalExactSeriesTitle && isLocalExactSeriesTitleMatch(o)) r += 80;
+          if (hasLocalExactStandaloneTitle && localCompatible(o) && normalizeTextKey(o.title) === normTitle) r += 90;
+          if (Boolean(o.isIntegral) === wantsIntegral) r += 20;
+          return r;
+        };
         options.sort((a, b) => {
-          if (Boolean(a.isIntegral) !== Boolean(b.isIntegral)) {
-            return wantsIntegral ? (a.isIntegral ? -1 : 1) : a.isIntegral ? 1 : -1;
-          }
+          const rankDiff = localMatchRank(b) - localMatchRank(a);
+          if (rankDiff !== 0) return rankDiff;
           return (b.editionCount ?? 1) - (a.editionCount ?? 1);
         });
         const sliced = options.slice(0, maxLimit);
@@ -1071,7 +1089,7 @@ export class TextBookResolverService {
     const sigPrimaryQuery = stripGenericRelevanceWords(primaryQueryText) || normalizeTextKey(primaryQueryText);
 
     const computeRelevanceOverlap = (opt: ResolvedBookCandidate, queryOverride?: string): number => {
-      const candText = `${opt.seriesName ?? ''} ${opt.title}`.trim();
+      const candText = `${opt.seriesName ?? ''} ${opt.title} ${opt.subtitle ?? ''}`.trim();
       const target = queryOverride
         ? stripGenericRelevanceWords(queryOverride) || normalizeTextKey(queryOverride)
         : sigPrimaryQuery;
@@ -1081,11 +1099,13 @@ export class TextBookResolverService {
         if (sigSeriesQuery) scores.push(tokenOverlapRatio(sigSeriesQuery, candText));
       }
       const normCandTitle = normalizeTextKey(opt.title);
+      const normCandSubtitle = normalizeTextKey(opt.subtitle ?? '');
       const normCandSeries = normalizeTextKey(opt.seriesName ?? '');
       if (
         target.length >= 4 &&
         !target.includes(' ') &&
         ((normCandTitle && getLevenshteinDistance(target, normCandTitle) <= 2) ||
+          (normCandSubtitle && getLevenshteinDistance(target, normCandSubtitle) <= 2) ||
           (normCandSeries && getLevenshteinDistance(target, normCandSeries) <= 2))
       ) {
         scores.push(0.8);
@@ -1256,10 +1276,12 @@ export class TextBookResolverService {
 
       const hasDistinctiveMatch = (opt: ResolvedBookCandidate): boolean => {
         if (distinctiveWords.length === 0) return false;
-        const candNorm = normalizeTextKey(`${opt.seriesName ?? ''} ${opt.title} ${opt.authors.join(' ')}`);
-        if (!candNorm) return false;
+        // Anti-hallucination : vérifier le titre/sous-titre/série UNIQUEMENT (ne jamais laisser un simple match
+        // d'auteur sans aucun rapport avec le titre ni la série passer en suggestion F4).
+        const candTitleNorm = normalizeTextKey(`${opt.seriesName ?? ''} ${opt.title} ${opt.subtitle ?? ''}`);
+        if (!candTitleNorm) return false;
         if (computeRelevanceOverlap(opt) >= 0.15) return true;
-        return distinctiveWords.some((w) => w.length >= 5 && candNorm.includes(w));
+        return distinctiveWords.some((w) => w.length >= 5 && candTitleNorm.includes(w));
       };
 
       for (const opt of options) {
@@ -1320,8 +1342,9 @@ export class TextBookResolverService {
     const scoreOption = (opt: ResolvedBookCandidate): number => {
       let score = 0;
       const optVol = normalizeSeriesNumber(opt.volumeNumber);
-      const candText = `${opt.seriesName ?? ''} ${opt.title}`.trim();
-      const distinctiveOverlap = hasDistinctiveTitle ? tokenOverlapRatio(distinctiveTitleCore, opt.title) : 0;
+      const candText = `${opt.seriesName ?? ''} ${opt.title} ${opt.subtitle ?? ''}`.trim();
+      const optTitleFull = `${opt.title} ${opt.subtitle ?? ''}`.trim();
+      const distinctiveOverlap = hasDistinctiveTitle ? tokenOverlapRatio(distinctiveTitleCore, optTitleFull) : 0;
 
       if (wantsIntegral) {
         if (opt.isIntegral) {

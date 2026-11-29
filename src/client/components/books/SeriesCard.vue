@@ -4,11 +4,20 @@ import { computed } from 'vue';
 import type { SeriesView } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
 
-const props = defineProps<{
-  series: SeriesView;
-}>();
+const props = withDefaults(
+  defineProps<{
+    series: SeriesView;
+    selectable?: boolean;
+    selected?: boolean;
+  }>(),
+  {
+    selectable: false,
+    selected: false
+  }
+);
 
 const emit = defineEmits<{
+  (e: 'toggle-select', seriesId: string): void;
   (e: 'open', seriesId: string): void;
 }>();
 
@@ -19,7 +28,20 @@ const progressPercent = computed(() => {
 </script>
 
 <template>
-  <article class="series-card" @click="emit('open', series.id)">
+  <article
+    class="series-card"
+    :class="{ 'series-card--selected': selected }"
+    @click="emit('open', series.id)"
+  >
+    <label v-if="selectable" class="series-card__select" @click.stop>
+      <input
+        type="checkbox"
+        :checked="selected"
+        :aria-label="t('collection.selectItem', { title: series.canonicalName })"
+        @change="emit('toggle-select', series.id)"
+      />
+    </label>
+
     <div class="series-card__cover">
       <img v-if="series.coverUrl" :src="series.coverUrl" :alt="series.canonicalName" loading="lazy" />
       <div v-else class="series-card__placeholder">
@@ -27,7 +49,7 @@ const progressPercent = computed(() => {
       </div>
     </div>
 
-    <div class="series-card__body">
+    <div class="series-card__body" :class="{ 'series-card__body--selectable': selectable }">
       <h3 class="series-card__title">{{ series.canonicalName }}</h3>
       <p v-if="series.primaryAuthors.length > 0" class="ds-text-muted">
         {{ series.primaryAuthors.slice(0, 2).join(', ') }}
@@ -46,6 +68,7 @@ const progressPercent = computed(() => {
 
 <style scoped>
 .series-card {
+  position: relative;
   display: flex;
   gap: var(--space-3);
   padding: var(--space-3);
@@ -54,11 +77,36 @@ const progressPercent = computed(() => {
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
   cursor: pointer;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .series-card:hover {
   border-color: var(--accent);
+}
+
+.series-card--selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.series-card__select {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.series-card__select input[type='checkbox'] {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 .series-card__cover {
@@ -93,6 +141,10 @@ const progressPercent = computed(() => {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+}
+
+.series-card__body--selectable {
+  padding-right: var(--space-5);
 }
 
 .series-card__title {

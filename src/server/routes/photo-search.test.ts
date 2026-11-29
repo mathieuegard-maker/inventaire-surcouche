@@ -1723,13 +1723,15 @@ describe('Jalon 5 — Photo IA 100 % Serveur & Recherche Catalogue Exhaustive', 
       expect(searchAllBody.seriesDiscovery!.options[0].volumes).toHaveLength(3);
 
       // 1C. Commit via POST /api/search/series-commit des tomes 1 et 2 depuis la Recherche manuelle
+      // (inclut un test de non-régression v2.18.0 avec > 12 auteurs type Fables / comics multi-dessinateurs)
       const opt0 = searchSingleBody.seriesDiscovery!.options[0];
+      const manyAuthors = [...opt0.authors, ...Array.from({ length: 20 }, (_, i) => `Collaborateur ${i + 1}`)];
       const commitSearchRes = await ctx.app.request('/api/search/series-commit', {
         method: 'POST',
         headers: { 'content-type': 'application/json', cookie },
         body: JSON.stringify({
           seriesName: opt0.canonicalName,
-          authors: opt0.authors,
+          authors: manyAuthors,
           publisher: opt0.publisher,
           collectionName: opt0.collectionName,
           editionSignature: opt0.editionSignature,

@@ -21,7 +21,12 @@ import {
   buildImportReportCsv,
   classifyImportReportItem
 } from '../../shared/bibliographic/import-report.util';
-import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
+import {
+  isGenericVolumeTitle,
+  normalizeSeriesNumber,
+  normalizeTextKey,
+  tokenOverlapRatio
+} from '../../shared/bibliographic/text-normalize.util';
 import type {
   BackgroundJobView,
   CollectionImportComparisonItem,
@@ -40,7 +45,7 @@ import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
 import type { IngestionService } from './acquisition/ingestion.service';
-import type { TextBookResolverService } from './acquisition/text-book-resolver.service';
+import type { ResolvedBookCandidate, TextBookResolverService } from './acquisition/text-book-resolver.service';
 import type { LibraryService } from './library.service';
 import type { ReadingService } from './reading.service';
 
@@ -473,6 +478,23 @@ export class CollectionImportService {
       });
     };
 
+    const isImportCandidateAcceptable = (row: ImportedBookRow, cand: ResolvedBookCandidate): boolean => {
+      if (!cand.isbn13) return false;
+      const reqVol = normalizeSeriesNumber(row.volumeNumber);
+      const candVol = normalizeSeriesNumber(cand.volumeNumber);
+      if (reqVol && !row.isIntegral && !cand.isIntegral && candVol && candVol !== reqVol) {
+        // Autorise un léger décalage de numérotation UNIQUEMENT si le titre distinctif d'album concorde vraiment
+        // (ex. Aigles décapitées ou Tintin Casterman vs Wikidata). Sinon rejette un autre tome de la même série !
+        const rowTitle = row.title?.trim() ?? '';
+        const hasDistTitle = Boolean(rowTitle && !isGenericVolumeTitle(rowTitle, row.series ?? ''));
+        if (!hasDistTitle) return false;
+        const candTitleFull = `${cand.title} ${cand.subtitle ?? ''}`.trim();
+        const ov = Math.max(tokenOverlapRatio(rowTitle, candTitleFull), tokenOverlapRatio(candTitleFull, rowTitle));
+        if (ov < 0.5) return false;
+      }
+      return true;
+    };
+
     const persistStep = total > 500 ? 25 : total > 50 ? 10 : 1;
     const reportRowProgress = (done: number) => {
       const shouldPersistFullResult = done % persistStep === 0 || done === total;
@@ -494,7 +516,7 @@ export class CollectionImportService {
         let resolvedViaSearch = false;
 
         if (!isbn13 && (row.title || row.series)) {
-          const candidates = await this.textBookResolver.searchCandidates({
+          const resolution = await this.textBookResolver.resolve({
             title: row.title ?? undefined,
             series: row.series ?? undefined,
             volumeNumber: row.volumeNumber ?? undefined,
@@ -505,7 +527,12 @@ export class CollectionImportService {
             mode: 'fast',
             skipCoverHydration: true
           });
-          isbn13 = candidates[0]?.isbn13 ?? null;
+          // Anti-hallucination : ne jamais importer automatiquement un résultat approximatif F4
+          // ni un autre tome contradictoire de la même série.
+          const acceptedCandidate = resolution.approximateMatch
+            ? null
+            : (resolution.options.find((c) => isImportCandidateAcceptable(row, c)) ?? null);
+          isbn13 = acceptedCandidate?.isbn13 ?? null;
           if (isbn13) resolvedViaSearch = true;
         }
 
@@ -531,7 +558,7 @@ export class CollectionImportService {
 
         // Si l'ISBN du fichier n'a rien donné mais qu'un titre/série est présent, tenter de trouver un autre ISBN-13 valide.
         if ((!item?.found || !item.book) && !resolvedViaSearch && (row.title || row.series)) {
-          const candidates = await this.textBookResolver.searchCandidates({
+          const resolution = await this.textBookResolver.resolve({
             title: row.title ?? undefined,
             series: row.series ?? undefined,
             volumeNumber: row.volumeNumber ?? undefined,
@@ -542,7 +569,9 @@ export class CollectionImportService {
             mode: 'fast',
             skipCoverHydration: true
           });
-          const altIsbn = candidates.find((c) => c.isbn13 && c.isbn13 !== isbn13)?.isbn13 ?? null;
+          const altIsbn = resolution.approximateMatch
+            ? null
+            : (resolution.options.find((c) => c.isbn13 !== isbn13 && isImportCandidateAcceptable(row, c))?.isbn13 ?? null);
           if (altIsbn) {
             resolved = await this.ingestionService.resolveIsbns({
               rawIsbns: [altIsbn],

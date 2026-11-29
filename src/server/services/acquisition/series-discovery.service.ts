@@ -364,10 +364,15 @@ export class SeriesDiscoveryService {
       const seenLabels = new Set<string>();
       const collectionSet = new Set<string>();
       const publisherCounts = new Map<string, number>();
+      const authorCounts = new Map<string, number>();
       const categoryCounts = new Map<BookMainCategory, number>();
       const pageItems: Array<{ pageCount: number | null; isIntegral: boolean; isHorsSerie: boolean }> = [];
 
       for (const b of subset) {
+        for (const a of parseJsonStringArray(b.authors_json)) {
+          const trimmed = a.trim();
+          if (trimmed) authorCounts.set(trimmed, (authorCounts.get(trimmed) ?? 0) + 1);
+        }
         const eds = this.catalogRepo.listEditionsByBookId(b.id);
         const primaryIsbn = eds[0]?.isbn13 ?? null;
         const volNum = b.volume_number;
@@ -430,6 +435,14 @@ export class SeriesDiscoveryService {
         requestedCol
       );
 
+      const rankedAuthors =
+        authorCounts.size > 0
+          ? Array.from(authorCounts.entries())
+              .sort((a, b) => b[1] - a[1])
+              .map(([name]) => name)
+              .slice(0, 8)
+          : parseJsonStringArray(sRow.primary_authors_json).slice(0, 8);
+
       return {
         id: isIntegralGroup ? `local-int:${sRow.id}` : `local:${sRow.id}`,
         seriesId: sRow.id,
@@ -439,7 +452,7 @@ export class SeriesDiscoveryService {
           : sRow.edition_signature || primaryCol || null,
         mediaFamily,
         mediaLabel: dominantCat ?? (mediaFamily === 'prose' ? 'Roman' : mediaFamily === 'graphic' ? 'BD / Comics' : null),
-        authors: parseJsonStringArray(sRow.primary_authors_json),
+        authors: rankedAuthors,
         publisher: dominantPub,
         collectionName: primaryCol,
         collectionNames,

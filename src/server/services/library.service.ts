@@ -7,6 +7,7 @@ import { annotateIntegralCoverage, parseIncludedVolumeNumbers } from '../../shar
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
 import { classifyBookMetadata } from '../../shared/bibliographic/category-classifier';
 import {
+  extractFranchiseBaseName,
   isGenericVolumeTitle,
   normalizeTextKey,
   tokenOverlapRatio
@@ -615,7 +616,59 @@ export class LibraryService {
     }
     if (!nextOverrides.oneShotForced) {
       if (fields.seriesId !== undefined) nextOverrides.seriesId = fields.seriesId;
-      if (fields.seriesName !== undefined) nextOverrides.seriesName = fields.seriesName;
+      if (fields.seriesName !== undefined) {
+        const cleanSer = fields.seriesName?.trim() || null;
+        nextOverrides.seriesName = cleanSer;
+
+        // Si l'utilisateur définit un nom de série (ex. via la modale de comparaison d'import sur un tome
+        // dont la notice en ligne n'avait pas de seriesId, tel Alix T.45), résoudre ou créer le seriesId
+        // correspondant afin que l'ouvrage apparaisse immédiatement dans la série et soit enrichissable.
+        if (fields.seriesId === undefined) {
+          if (!cleanSer) {
+            nextOverrides.seriesId = null;
+          } else {
+            const { baseName, normalizedKey } = extractFranchiseBaseName(cleanSer);
+            const normKey = normalizedKey || normalizeTextKey(cleanSer);
+            const existingBookSeries = bookRow.series_id
+              ? this.catalogRepo.findSeriesById(bookRow.series_id)
+              : null;
+            const matchesCurrentBookSeries = Boolean(
+              existingBookSeries &&
+                (existingBookSeries.normalized_key === normKey ||
+                  extractFranchiseBaseName(existingBookSeries.canonical_name).normalizedKey === normKey)
+            );
+
+            if (matchesCurrentBookSeries && existingBookSeries) {
+              nextOverrides.seriesId = existingBookSeries.id;
+            } else if (normKey) {
+              const foundByKey =
+                this.catalogRepo.findSeriesByKeyAndSignature(normKey, '') ??
+                this.catalogRepo.findSeriesByAliasOrName(normKey)[0] ??
+                null;
+              if (foundByKey) {
+                nextOverrides.seriesId = foundByKey.id;
+                nextOverrides.hiddenSeriesIds = (nextOverrides.hiddenSeriesIds ?? []).filter(
+                  (id) => id !== foundByKey.id
+                );
+              } else {
+                const createdSeries = this.catalogRepo.createSeries({
+                  id: `ser_${crypto.randomBytes(6).toString('hex')}`,
+                  franchiseId: null,
+                  canonicalName: baseName || cleanSer,
+                  normalizedKey: normKey,
+                  editionSignature: '',
+                  aliases: cleanSer !== (baseName || cleanSer) ? [cleanSer] : [],
+                  primaryAuthors: nextOverrides.authors ?? parseJsonStringArray(bookRow.authors_json),
+                  wikidataQid: null,
+                  bnfEnsembleIds: [],
+                  now
+                });
+                nextOverrides.seriesId = createdSeries.id;
+              }
+            }
+          }
+        }
+      }
     }
     if (fields.volumeNumber !== undefined) nextOverrides.volumeNumber = fields.volumeNumber;
     if (fields.volumeLabel !== undefined) nextOverrides.volumeLabel = fields.volumeLabel;

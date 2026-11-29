@@ -883,4 +883,181 @@ describe('Jalon 6 — Séries, Auteurs, Nouveautés & CRON Calendaire Idempotent
       appCtx.worker.stop();
     }
   });
+
+  it('v2.18.0 — POST /api/series/merge (fusion multi-séries Couche 3 isolée par foyer + anti-doublon) & PATCH /api/library/books/:id (résolution seriesId automatique)', async () => {
+    const regA = await appCtx.app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'MergeOwnerA',
+        email: 'merge-a@biblio.test',
+        password: 'Password123',
+        gdprAccepted: true
+      })
+    });
+    const cookieA = extractCookie(regA);
+
+    const regB = await appCtx.app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'MergeOwnerB',
+        email: 'merge-b@biblio.test',
+        password: 'Password123',
+        gdprAccepted: true
+      })
+    });
+    const cookieB = extractCookie(regB);
+
+    const now = new Date().toISOString();
+    const sMain = appCtx.repos.catalogRepo.createSeries({
+      id: 'ser_bosch_main',
+      franchiseId: null,
+      canonicalName: 'Harry Bosch',
+      normalizedKey: 'harry bosch',
+      editionSignature: '',
+      aliases: [],
+      primaryAuthors: ['Michael Connelly'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+    const sGlm = appCtx.repos.catalogRepo.createSeries({
+      id: 'ser_bosch_glm',
+      franchiseId: null,
+      canonicalName: 'Harry Bosch (le Grand livre du mois)',
+      normalizedKey: 'harry bosch',
+      editionSignature: 'le grand livre du mois',
+      aliases: [],
+      primaryAuthors: ['Michael Connelly'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+    const sFl = appCtx.repos.catalogRepo.createSeries({
+      id: 'ser_bosch_fl',
+      franchiseId: null,
+      canonicalName: 'Harry Bosch (Éditions France loisirs)',
+      normalizedKey: 'harry bosch',
+      editionSignature: 'editions france loisirs',
+      aliases: [],
+      primaryAuthors: ['Michael Connelly'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+
+    const mkBook = (id: string, seriesId: string | null, title: string, vol: number | null) =>
+      appCtx.repos.catalogRepo.upsertBookAutomatic({
+        id,
+        workCanonicalId: `w_${id}`,
+        seriesId,
+        title,
+        normalizedTitle: title.toLowerCase(),
+        volumeNumber: vol,
+        volumeLabel: vol !== null ? String(vol) : null,
+        sortOrder: vol,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Michael Connelly'],
+        scriptwriters: [],
+        illustrators: [],
+        colorists: [],
+        publisher: 'Seuil',
+        collectionName: null,
+        publishYear: '2000',
+        pageCount: 380,
+        description: null,
+        language: 'fr',
+        mainCategory: 'Roman',
+        subgenres: [],
+        coverKey: null,
+        wikidataQid: null,
+        inventaireUri: null,
+        sourceOrigin: 'auto',
+        now
+      });
+
+    // Série principale : T.1 possédé + T.8 fantôme non possédé (qui doit être masqué lors de la fusion !)
+    mkBook('bk_b1', sMain.id, 'Les Égouts de Los Angeles', 1);
+    mkBook('bk_b8_ghost', sMain.id, 'Wonderland avenue', 8);
+    // Série GLM : T.8 possédé
+    mkBook('bk_b8_glm', sGlm.id, 'Wonderland avenue', 8);
+    // Série FL : T.16 possédé
+    mkBook('bk_b16_fl', sFl.id, 'Dans la ville en feu', 16);
+    // Livre sans seriesId (cas Alix T.45 issu d'une notice BnF sans ensemble 460)
+    mkBook('bk_alix_45', null, "L'Œil du Minotaure", null);
+
+    // Foyer A possède les 3 tomes Bosch (répartis dans 3 séries) + Alix T.45 sans série
+    await appCtx.app.request('/api/library/books/batch-status', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: cookieA },
+      body: JSON.stringify({ bookIds: ['bk_b1', 'bk_b8_glm', 'bk_b16_fl', 'bk_alix_45'], status: 'owned' })
+    });
+    // Foyer B possède aussi bk_b8_glm (pour vérifier l'isolation stricte Couche 3)
+    await appCtx.app.request('/api/library/books/batch-status', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: cookieB },
+      body: JSON.stringify({ bookIds: ['bk_b8_glm'], status: 'owned' })
+    });
+
+    // 1. Fusion multi-séries de 3 séries vers 'ser_bosch_main' ("Harry Bosch")
+    const mergeRes = await appCtx.app.request('/api/series/merge', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: cookieA },
+      body: JSON.stringify({
+        sourceSeriesIds: [sMain.id, sGlm.id, sFl.id],
+        targetSeriesId: sMain.id
+      })
+    });
+    expect(mergeRes.status).toBe(200);
+    const mergeBody = (await mergeRes.json()) as {
+      targetSeriesId: string;
+      targetSeriesName: string;
+      mergedSeriesCount: number;
+      movedBooksCount: number;
+    };
+    expect(mergeBody.targetSeriesId).toBe(sMain.id);
+    expect(mergeBody.targetSeriesName).toBe('Harry Bosch');
+    expect(mergeBody.mergedSeriesCount).toBe(3);
+    expect(mergeBody.movedBooksCount).toBe(2);
+
+    // Vérification Foyer A : une seule série "Harry Bosch" avec 3/3 possédés (le doublon non possédé bk_b8_ghost est masqué !)
+    const pullA = (await (await appCtx.app.request('/api/sync/pull', { headers: { cookie: cookieA } })).json()) as {
+      series: Array<{ id: string; canonicalName: string; ownedCount: number; knownVolumesCount: number }>;
+    };
+    const boschSeriesA = pullA.series.filter((s) => s.canonicalName.toLowerCase().includes('bosch'));
+    expect(boschSeriesA).toHaveLength(1);
+    expect(boschSeriesA[0].id).toBe(sMain.id);
+    expect(boschSeriesA[0].ownedCount).toBe(3);
+    expect(boschSeriesA[0].knownVolumesCount).toBe(3);
+
+    // Vérification isolation Foyer B : voit toujours sa série GLM intacte (Couche 3 privée au Foyer A)
+    const pullB = (await (await appCtx.app.request('/api/sync/pull', { headers: { cookie: cookieB } })).json()) as {
+      series: Array<{ id: string; canonicalName: string }>;
+    };
+    expect(pullB.series.some((s) => s.id === sGlm.id)).toBe(true);
+
+    // 2. PATCH /api/library/books/:bookId avec seriesName seul (cas Alix T.45) -> résout/crée seriesId automatiquement !
+    const patchAlixRes = await appCtx.app.request('/api/library/books/bk_alix_45', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: cookieA },
+      body: JSON.stringify({ seriesName: 'Alix', volumeNumber: 45, volumeLabel: '45' })
+    });
+    expect(patchAlixRes.status).toBe(200);
+    const patchAlixBody = (await patchAlixRes.json()) as {
+      book: { seriesId: string | null; seriesName: string | null; volumeNumber: number | null };
+    };
+    expect(patchAlixBody.book.seriesId).toBeTruthy();
+    expect(patchAlixBody.book.seriesName).toBe('Alix');
+    expect(patchAlixBody.book.volumeNumber).toBe(45);
+
+    const pullAAfterAlix = (await (await appCtx.app.request('/api/sync/pull', { headers: { cookie: cookieA } })).json()) as {
+      series: Array<{ id: string; canonicalName: string; ownedCount: number }>;
+    };
+    const alixSeries = pullAAfterAlix.series.find((s) => s.canonicalName === 'Alix');
+    expect(alixSeries).toBeDefined();
+    expect(alixSeries!.ownedCount).toBe(1);
+  });
 });

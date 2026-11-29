@@ -67,7 +67,11 @@ export const catalogSearchSchema = z.object({
 
 export const commitSeriesVolumesSchema = z.object({
   seriesName: z.string().trim().min(1).max(200),
-  authors: z.array(z.string().trim().max(120)).max(12).default([]),
+  authors: z
+    .array(z.string().trim().max(120))
+    .max(100)
+    .default([])
+    .transform((arr) => arr.slice(0, 12)),
   publisher: z.string().trim().max(150).nullable().optional(),
   collectionName: z.string().trim().max(150).nullable().optional(),
   editionSignature: z.string().trim().max(150).nullable().optional(),

@@ -8,6 +8,7 @@ import {
   attachSeriesSchema,
   createSeriesIntegralSchema,
   excludeFromSeriesSchema,
+  mergeSeriesSchema,
   previewSeriesEditionCoversSchema
 } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
@@ -53,6 +54,19 @@ export function createSeriesRoutes(deps: {
       libraryId: auth.libraryId,
       userId: auth.userId,
       ...body
+    });
+    return c.json({ ok: true, ...result });
+  });
+
+  router.post('/merge', zValidator('json', mergeSeriesSchema), (c) => {
+    const auth = c.get('auth')!;
+    const body = c.req.valid('json');
+    const result = deps.seriesManagementService.mergeSeriesForLibrary({
+      libraryId: auth.libraryId,
+      userId: auth.userId,
+      sourceSeriesIds: body.sourceSeriesIds,
+      targetSeriesId: body.targetSeriesId,
+      newSeriesName: body.newSeriesName
     });
     return c.json({ ok: true, ...result });
   });

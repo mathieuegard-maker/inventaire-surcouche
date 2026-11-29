@@ -345,15 +345,18 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
   const responsibilityMentions: string[] = [];
 
   // Langue depuis 008 (InterMarc), 041$a/$h (InterMarc) ou 101$a/$c (UNIMARC)
-  const cf008 = extractControlField(recordXml, '008');
-  let language = cf008.length >= 38 ? cf008.slice(35, 38).trim().toLowerCase() : undefined;
-  let originalLanguage: string | undefined;
-
+  const UNKNOWN_MARC_LANGS = new Set(['xxx', 'und', 'zxx', 'mul']);
   const parseIsoLangCode = (raw: string): string | undefined => {
     const clean = raw.trim().toLowerCase().replace(/[^a-z]/g, '');
     if (clean.length < 2) return undefined;
-    return clean.length >= 3 ? clean.slice(0, 3) : clean;
+    const code = clean.length >= 3 ? clean.slice(0, 3) : clean;
+    if (UNKNOWN_MARC_LANGS.has(code)) return undefined;
+    return code;
   };
+
+  const cf008 = extractControlField(recordXml, '008');
+  let language = cf008.length >= 38 ? parseIsoLangCode(cf008.slice(35, 38)) : undefined;
+  let originalLanguage: string | undefined;
 
   for (const f of fields) {
     const sf = (code: string) => getSubfield(f, code)?.trim() || '';
@@ -409,17 +412,18 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
       const iPart = cleanTitle(sf('i') || sf('p'));
       const u = cleanTitle(sf('u'));
 
-      if (iPart && a) {
-        // Structure "Série + N° + Titre d'album" (ex: Animal Jack / 7 / Le plein d'aventures)
+      const effectivePartTitle = iPart || (h && u ? u : '');
+      if (effectivePartTitle && a) {
+        // Structure "Série + N° + Titre d'album" (ex: Animal Jack / 7 / Le plein d'aventures, ou 245$a + $h + $u)
         if (!ensembleSeriesName) ensembleSeriesName = cleanSeriesName(a);
         if (h && !ensembleVolumeNumber) ensembleVolumeNumber = h;
-        title = title || iPart;
+        title = title || effectivePartTitle;
       } else {
         title = title || a;
         if (h && !ensembleVolumeNumber) ensembleVolumeNumber = h;
       }
       if (e && !subtitle) subtitle = e;
-      if (u && !subtitle) subtitle = u;
+      if (u && u !== effectivePartTitle && !subtitle) subtitle = u;
       for (const sub of f.subfields) {
         if (sub.code === 'f' || sub.code === 'g') {
           const val = sub.value.trim();
@@ -617,9 +621,17 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
     }
   }
 
+  // Les notices récentes en dépôt légal (2025/2026) d'albums BD de <= 64 p. peuvent porter 051$a=txt sans sti
+  // ni 280$c renseigné : ne pas verrouiller en 'text_only' s'il n'y a ni Dewey prose/essai ni sujet littéraire explicite.
+  const isAmbiguousShortAlbumDeposit =
+    pageCount !== undefined &&
+    pageCount <= 64 &&
+    !hasProseOrEssayDewey &&
+    !/\b(romans?|nouvelles?|po[ée]sie|th[ée][âa]tre|essais?)\b/i.test(graphicSubjectText);
+
   const contentKind: ParsedMarcRecord['contentKind'] = isExplicitGraphic
     ? 'illustrated'
-    : hasRdaText
+    : hasRdaText && !isAmbiguousShortAlbumDeposit
       ? 'text_only'
       : undefined;
 

@@ -19,6 +19,16 @@ export const excludeFromSeriesSchema = z.object({
   bookIds: z.array(z.string().trim().min(1)).min(1).max(200)
 });
 
+export const mergeSeriesSchema = z
+  .object({
+    sourceSeriesIds: z.array(z.string().trim().min(1)).min(2).max(50),
+    targetSeriesId: z.string().trim().min(1).optional(),
+    newSeriesName: z.string().trim().min(1).max(200).optional()
+  })
+  .refine((d) => Boolean(d.targetSeriesId || d.newSeriesName), {
+    message: 'Veuillez choisir la série à conserver ou saisir un titre.'
+  });
+
 export const createSeriesIntegralSchema = z.object({
   title: z.string().trim().max(240).optional(),
   includedVolumes: z.array(z.string().trim().min(1)).min(1).max(60),

@@ -34,14 +34,22 @@ export async function apiRequest<T>(
     });
 
     const data = (await res.json().catch(() => ({}))) as {
-      error?: { code?: string; message?: string };
+      error?: { code?: string; name?: string; message?: string; issues?: Array<{ message?: string }> };
     } & T;
 
     if (!res.ok) {
+      const rawMsg = data?.error?.message || '';
+      const isZodPayload =
+        data?.error?.name === 'ZodError' ||
+        Array.isArray(data?.error?.issues) ||
+        (rawMsg.startsWith('[') && rawMsg.includes('"code"') && rawMsg.includes('"path"'));
+      const cleanMessage = isZodPayload
+        ? 'Données invalides ou incomplètes. Vérifiez votre saisie puis réessayez.'
+        : rawMsg || `Erreur HTTP ${res.status}`;
       throw new ApiClientError(
         res.status,
-        data?.error?.code || 'HTTP_ERROR',
-        data?.error?.message || `Erreur HTTP ${res.status}`
+        data?.error?.code || (isZodPayload ? 'VALIDATION_ERROR' : 'HTTP_ERROR'),
+        cleanMessage
       );
     }
 

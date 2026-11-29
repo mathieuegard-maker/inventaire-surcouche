@@ -575,6 +575,188 @@ export class SeriesManagementService {
   }
 
   /**
+   * Fusionne plusieurs séries sélectionnées par l'utilisateur en une seule série cible (Couche 3 Foyer).
+   * Ne modifie jamais le Catalogue Central des autres utilisateurs (sauf création optionnelle d'un titre personnalisé inexistant).
+   */
+  mergeSeriesForLibrary(input: {
+    libraryId: string;
+    userId: string;
+    sourceSeriesIds: string[];
+    targetSeriesId?: string;
+    newSeriesName?: string;
+  }): {
+    targetSeriesId: string;
+    targetSeriesName: string;
+    mergedSeriesCount: number;
+    movedBooksCount: number;
+  } {
+    const uniqueSourceIds = Array.from(new Set(input.sourceSeriesIds.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueSourceIds.length < 2) {
+      throw new AppError(400, 'MERGE_MIN_TWO_SERIES', 'Sélectionnez au moins 2 séries à fusionner.');
+    }
+
+    const now = new Date().toISOString();
+    let targetSeries: SeriesRow | null = null;
+    if (input.targetSeriesId) {
+      targetSeries = this.catalogRepo.findSeriesById(input.targetSeriesId);
+    } else if (input.newSeriesName?.trim()) {
+      const cleanName = input.newSeriesName.trim();
+      const norm = normalizeTextKey(cleanName);
+      if (!norm) {
+        throw new AppError(400, 'TARGET_SERIES_REQUIRED', 'Veuillez saisir un titre valide pour la série.');
+      }
+      const existing = this.catalogRepo.findSeriesByKeyAndSignature(norm, '');
+      if (existing) {
+        targetSeries = existing;
+      } else {
+        targetSeries = this.catalogRepo.createSeries({
+          id: `ser_${crypto.randomBytes(6).toString('hex')}`,
+          franchiseId: null,
+          canonicalName: cleanName,
+          normalizedKey: norm,
+          editionSignature: '',
+          aliases: [],
+          primaryAuthors: [],
+          wikidataQid: null,
+          bnfEnsembleIds: [],
+          now
+        });
+      }
+    }
+
+    if (!targetSeries) {
+      throw new AppError(400, 'TARGET_SERIES_REQUIRED', 'Veuillez choisir la série à conserver ou saisir un titre.');
+    }
+
+    const targetId = targetSeries.id;
+    const targetName = targetSeries.canonical_name;
+    const sourceSet = new Set(uniqueSourceIds.filter((id) => id !== targetId));
+
+    // Recenser tous les livres du foyer (possédés/souhaités ou surchargés Couche 3) appartenant à l'une des séries sources
+    const allLibRows = this.libraryRepo.listLibraryBooks(input.libraryId);
+    const libRowByBookId = new Map(allLibRows.map((r) => [r.book_id, r]));
+    const bookIdsToMove = new Set<string>();
+
+    for (const srcId of sourceSet) {
+      const catalogSrcBooks = this.catalogRepo.listBooksBySeriesId(srcId, input.libraryId);
+      for (const b of catalogSrcBooks) {
+        const lr = libRowByBookId.get(b.id);
+        if (!lr || lr.deleted_at || (lr.status !== 'owned' && lr.status !== 'wish')) continue;
+        const ov = parseOverrides(lr.overrides_json);
+        if (ov.oneShotForced) continue;
+        if (ov.seriesId && ov.seriesId !== srcId) continue;
+        if ((ov.hiddenSeriesIds ?? []).includes(srcId)) continue;
+        bookIdsToMove.add(b.id);
+      }
+    }
+    for (const lr of allLibRows) {
+      const ov = parseOverrides(lr.overrides_json);
+      if (!ov.oneShotForced && ov.seriesId && sourceSet.has(ov.seriesId)) {
+        bookIdsToMove.add(lr.book_id);
+      }
+    }
+
+    const existingTargetBooks = this.catalogRepo.listBooksBySeriesId(targetId, input.libraryId);
+    let movedBooksCount = 0;
+
+    this.db.transaction(() => {
+      for (const bookId of bookIdsToMove) {
+        const bookRow = this.catalogRepo.findAccessibleBookById(bookId, input.libraryId);
+        if (!bookRow) continue;
+        const libRow = this.libraryRepo.findLibraryBook(input.libraryId, bookId);
+        const current = parseOverrides(libRow?.overrides_json);
+
+        const nextHidden = (current.hiddenSeriesIds ?? []).filter((id) => id !== targetId);
+        const nextOverrides: LibraryBookOverrides = {
+          ...current,
+          oneShotForced: false,
+          seriesId: targetId,
+          seriesName: targetName,
+          hiddenSeriesIds: nextHidden
+        };
+
+        // Masquer en Couche 3 un éventuel tome non possédé de la série cible qui ferait doublon
+        // (par titre distinctif OU par numéro de tome unitaire identique sans contradiction de titre).
+        const effectiveTitle = current.title ?? bookRow.title;
+        const effectiveIntegral = Boolean(current.isIntegral ?? bookRow.is_integral === 1);
+        const effectiveHs = Boolean(current.isHorsSerie ?? bookRow.is_hors_serie === 1);
+        const effectiveVolNum = current.volumeNumber !== undefined ? current.volumeNumber : bookRow.volume_number;
+        const srcBaseTitle = extractFranchiseBaseName(effectiveTitle).normalizedKey;
+        const srcIsGeneric = isGenericVolumeTitle(effectiveTitle, targetName);
+
+        const unownedDup = existingTargetBooks.find((tb) => {
+          if (tb.id === bookRow.id || bookIdsToMove.has(tb.id)) return false;
+          if (Boolean(tb.is_integral) !== effectiveIntegral) return false;
+          if (Boolean(tb.is_hors_serie) !== effectiveHs) return false;
+          const tbLib = this.libraryRepo.findLibraryBook(input.libraryId, tb.id);
+          if (tbLib && !tbLib.deleted_at && (tbLib.status === 'owned' || tbLib.status === 'wish')) return false;
+          const tbOv = parseOverrides(tbLib?.overrides_json);
+          if ((tbOv.hiddenSeriesIds ?? []).includes(targetId)) return false;
+
+          const tbBaseTitle = extractFranchiseBaseName(tb.title).normalizedKey;
+          const tbIsGeneric = isGenericVolumeTitle(tb.title, targetName);
+
+          if (!srcIsGeneric && !tbIsGeneric && srcBaseTitle && tbBaseTitle && srcBaseTitle === tbBaseTitle) {
+            return true;
+          }
+          if (
+            !effectiveIntegral &&
+            !effectiveHs &&
+            effectiveVolNum !== null &&
+            tb.volume_number !== null &&
+            tb.volume_number === effectiveVolNum
+          ) {
+            if (srcIsGeneric || tbIsGeneric) return true;
+            if (srcBaseTitle && tbBaseTitle && (srcBaseTitle === tbBaseTitle || srcBaseTitle.includes(tbBaseTitle) || tbBaseTitle.includes(srcBaseTitle))) {
+              return true;
+            }
+          }
+          return false;
+        });
+
+        if (unownedDup) {
+          const dupLib = this.libraryRepo.findLibraryBook(input.libraryId, unownedDup.id);
+          const dupOv = parseOverrides(dupLib?.overrides_json);
+          this.libraryRepo.setLibraryBookOverrides(
+            input.libraryId,
+            unownedDup.id,
+            {
+              ...dupOv,
+              hiddenSeriesIds: Array.from(new Set([...(dupOv.hiddenSeriesIds ?? []), targetId]))
+            },
+            now
+          );
+          if (current.volumeNumber === undefined && bookRow.volume_number === null && unownedDup.volume_number !== null) {
+            nextOverrides.volumeNumber = unownedDup.volume_number;
+            nextOverrides.volumeLabel = unownedDup.volume_label ?? String(unownedDup.volume_number);
+            nextOverrides.sortOrder = unownedDup.sort_order ?? unownedDup.volume_number;
+          }
+        }
+
+        this.libraryRepo.setLibraryBookOverrides(input.libraryId, bookId, nextOverrides, now);
+        movedBooksCount++;
+      }
+
+      // Ré-attacher les éventuelles alertes nouveautés actives des séries sources vers la série conservée
+      for (const srcId of sourceSet) {
+        this.db.run(
+          `UPDATE series_release_alerts
+           SET series_id = ?
+           WHERE library_id = ? AND series_id = ? AND dismissed_at IS NULL`,
+          [targetId, input.libraryId, srcId]
+        );
+      }
+    });
+
+    return {
+      targetSeriesId: targetId,
+      targetSeriesName: targetName,
+      mergedSeriesCount: uniqueSourceIds.length,
+      movedBooksCount
+    };
+  }
+
+  /**
    * Exclut un ou plusieurs tomes d'une série pour ce foyer (Couche 3 `hiddenSeriesIds`).
    */
   excludeBooksFromSeries(libraryId: string, seriesId: string, bookIds: string[]): { excludedCount: number } {

@@ -2896,4 +2896,128 @@ describe('Non-régression Séries & Étage 2/3 (Invariants universels)', () => {
     });
     expect(moreauOpts[0]?.isbn13).toBe('9782070401789');
   });
+
+  it('Cas 23 (v2.18.0 — Anti-fragmentation prose Harry Bosch + InterMARC 2025/2026 008/245$u + ellipse Unicode)', async () => {
+    const { normalizeTextKey } = await import('../../../shared/bibliographic/text-normalize.util');
+    expect(normalizeTextKey('Ailleurs…')).toBe(normalizeTextKey('Ailleurs...'));
+
+    // 1. InterMARC 2025/2026 : 008 avec 'x  ' -> doit lire 041$a='fre' ; 245$a + $h + $u -> série/tome/titre ; album <=64p non bloqué en text_only
+    const recentBdXml = `
+      <mxc:record>
+        <mxc:controlfield tag="008">250101s2025    fr                  x  d</mxc:controlfield>
+        <mxc:datafield tag="020"><mxc:subfield code="a">978-2-203-29999-3</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="041"><mxc:subfield code="a">fre</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="051"><mxc:subfield code="a">txt</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="245"><mxc:subfield code="a">Alix</mxc:subfield><mxc:subfield code="h">45</mxc:subfield><mxc:subfield code="u">L'Œil du Minotaure</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="280"><mxc:subfield code="a">1 vol. (48 p.)</mxc:subfield></mxc:datafield>
+      </mxc:record>`;
+    const parsedRecent = parseMarcRecord(recentBdXml);
+    expect(parsedRecent?.language).toBe('fre');
+    expect(parsedRecent?.ensembleSeriesName).toBe('Alix');
+    expect(parsedRecent?.ensembleVolumeNumber).toBe('45');
+    expect(parsedRecent?.title).toBe("L'Œil du Minotaure");
+    expect(parsedRecent?.contentKind).toBeUndefined();
+
+    // 2. Anti-fragmentation prose (Harry Bosch) : 6 romans qualifiés + 11 squelettes 'BD' vides restent 'prose'
+    //    et les éditions France loisirs / Grand livre du mois / Calmann-Lévy fusionnent dans 1 SEULE série Harry Bosch !
+    const now = new Date().toISOString();
+    const seriesGraph = new SeriesGraphService({ catalogRepo, connectors: createMockConnectors() });
+    const { series: boschSeries } = seriesGraph.resolveOrCreateSeriesCut({
+      seriesName: 'Harry Bosch',
+      bookTitle: 'Les Égouts de Los Angeles',
+      volumeNumber: 1,
+      isHorsSerie: false,
+      isIntegral: false,
+      pageCount: 380,
+      publisher: 'Seuil',
+      mainCategory: 'Roman',
+      authors: ['Michael Connelly'],
+      now
+    });
+    for (let i = 1; i <= 6; i++) {
+      catalogRepo.upsertBookAutomatic({
+        id: `bk_hb_real_${i}`,
+        workCanonicalId: `w_hb_real_${i}`,
+        seriesId: boschSeries.id,
+        title: `Roman Bosch ${i}`,
+        normalizedTitle: `roman bosch ${i}`,
+        volumeNumber: i,
+        volumeLabel: String(i),
+        sortOrder: i,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Michael Connelly'],
+        scriptwriters: [],
+        illustrators: [],
+        colorists: [],
+        publisher: 'Seuil',
+        collectionName: null,
+        publishYear: '1999',
+        pageCount: 390,
+        description: null,
+        language: 'fr',
+        mainCategory: 'Roman',
+        subgenres: [],
+        coverKey: null,
+        wikidataQid: null,
+        inventaireUri: null,
+        sourceOrigin: 'auto',
+        now
+      });
+    }
+    // 11 squelettes vides (sans éditeur ni pagination) étiquetés 'BD' par défaut
+    for (let i = 1; i <= 11; i++) {
+      catalogRepo.upsertBookAutomatic({
+        id: `bk_hb_stub_${i}`,
+        workCanonicalId: `w_hb_stub_${i}`,
+        seriesId: boschSeries.id,
+        title: `Squelette Bosch ${i + 10}`,
+        normalizedTitle: `squelette bosch ${i + 10}`,
+        volumeNumber: i + 10,
+        volumeLabel: String(i + 10),
+        sortOrder: i + 10,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Michael Connelly'],
+        scriptwriters: [],
+        illustrators: [],
+        colorists: [],
+        publisher: null,
+        collectionName: null,
+        publishYear: null,
+        pageCount: null,
+        description: null,
+        language: 'fr',
+        mainCategory: 'BD',
+        subgenres: [],
+        coverKey: null,
+        wikidataQid: null,
+        inventaireUri: null,
+        sourceOrigin: 'auto',
+        now
+      });
+    }
+
+    for (const [vol, title, pub] of [
+      [8, 'Wonderland avenue', 'le Grand livre du mois'],
+      [16, 'Dans la ville en feu', 'Éditions France loisirs'],
+      [13, 'À genoux', 'Calmann-Lévy noir']
+    ] as const) {
+      const cut = seriesGraph.resolveOrCreateSeriesCut({
+        seriesName: 'Harry Bosch',
+        bookTitle: title,
+        volumeNumber: vol,
+        isHorsSerie: false,
+        isIntegral: false,
+        pageCount: 420,
+        publisher: pub,
+        mainCategory: 'Roman',
+        authors: ['Michael Connelly'],
+        now
+      });
+      expect(cut.series.id).toBe(boschSeries.id);
+    }
+  });
 });
