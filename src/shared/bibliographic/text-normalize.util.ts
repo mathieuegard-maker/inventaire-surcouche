@@ -53,7 +53,7 @@ export function normalizeSeriesNumber(raw?: string | number | null): string {
     .replace(/^\[|\]$/g, '')
     .replace(/\.$/, '')
     .trim();
-  if (!cleaned || cleaned.length > 12 || /\s/.test(cleaned)) return '';
+  if (!cleaned || cleaned.length > 12 || /\s/.test(cleaned) || !/[a-z0-9]/i.test(cleaned)) return '';
   if (/^\d+$/.test(cleaned)) {
     const parsed = parseInt(cleaned, 10);
     // Rejette les années de publication glissées dans MARC 460$v par la BnF (ex. "2017", "2023")
@@ -174,17 +174,20 @@ export function extractAuthorLastNameForQuery(rawAuthor?: string): string {
   if (isTechnicalUnimarcHeader(trimmed) || /^(?:auteur\s+inconnu|inconnu)$/i.test(trimmed)) {
     return '';
   }
-  const cleaned = trimmed
+  const segments = trimmed
     .replace(/\s*\([^)]*\)/g, '')
     .replace(/["()]/g, ' ')
-    .split(/\s+(?:et|and)\s+|[,;/&]|\s+-\s+/i)[0]
-    .trim();
-  if (!cleaned) return '';
-  const words = cleaned
-    .split(/\s+/)
-    .map((w) => w.replace(/^[.'’]+|[.'’]+$/g, ''))
-    .filter((w) => w.replace(/[^a-zA-ZÀ-ÿ]/g, '').length >= 2);
-  return words.length > 0 ? words[words.length - 1] : '';
+    .split(/\s+(?:et|and)\s+|[,;/&]|\s+-\s+/i)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const seg of segments) {
+    const words = seg
+      .split(/\s+/)
+      .map((w) => w.replace(/^[.'’]+|[.'’]+$/g, ''))
+      .filter((w) => w.replace(/[^a-zA-ZÀ-ÿ]/g, '').length >= 2);
+    if (words.length > 0) return words[words.length - 1];
+  }
+  return '';
 }
 
 /**
@@ -284,4 +287,35 @@ export function matchesAuthorName(candidateAuthor: string, targetAuthor: string)
     const targetTokens = target.split(' ').filter((tok) => tok.length >= 2);
     return targetTokens.length > 0 && targetTokens.every((tok) => candTokens.has(tok));
   });
+}
+
+const EDITION_MATCH_STOP_WORDS = new Set([
+  'collection',
+  'edition',
+  'editions',
+  'ed',
+  'les',
+  'des',
+  'le',
+  'la',
+  'du',
+  'de'
+]);
+
+/**
+ * Vérifie que tous les jetons significatifs d'une collection/édition demandée (ex. "Urban Nomad")
+ * apparaissent dans la cible (ex. "Urban comics nomad"), indépendamment d'un mot intercalaire.
+ */
+export function allEditionTokensPresent(haystack: string, needle: string): boolean {
+  const normHay = normalizeTextKey(haystack);
+  const normNeedle = normalizeTextKey(needle);
+  if (!normHay || !normNeedle) return false;
+  if (normHay.includes(normNeedle)) return true;
+
+  const hayTokens = new Set(normHay.split(' ').filter((tok) => tok.length >= 2));
+  const rawNeedleTokens = normNeedle.split(' ').filter((tok) => tok.length >= 2);
+  const filtered = rawNeedleTokens.filter((tok) => !EDITION_MATCH_STOP_WORDS.has(tok));
+  const needleTokens = filtered.length > 0 ? filtered : rawNeedleTokens;
+  if (needleTokens.length === 0) return false;
+  return needleTokens.every((tok) => hayTokens.has(tok));
 }

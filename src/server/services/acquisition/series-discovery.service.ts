@@ -9,10 +9,12 @@
 
 import { classifyBookMetadata } from '../../../shared/bibliographic/category-classifier';
 import {
+  allEditionTokensPresent,
   cleanTitle,
   extractFranchiseBaseName,
   isCompatibleSeriesName,
   isGenericVolumeTitle,
+  matchesAuthorName,
   normalizeSeriesNumber,
   normalizeTextKey,
   tokenOverlapRatio
@@ -193,31 +195,50 @@ export function matchesSeriesEditionConstraint(
 
   if (!effectivePub && !effectiveCol) return true;
 
+  const baseCols = [meta.collectionName || '', ...(meta.collectionNames ?? [])]
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const pubRaw = meta.publisher?.trim() || '';
+  const pubNorm = normalizeTextKey(pubRaw);
   const colCandidates = [
-    meta.collectionName || '',
-    ...(meta.collectionNames ?? []),
+    ...baseCols,
+    // Permet à "Urban Nomad" de matcher publisher="Urban comics" + collectionName="Nomad"
+    // sans jamais matcher publisher="Urban comics" + collectionName=null ou "Vertigo essentiels"
+    ...(pubRaw ? baseCols.map((c) => `${pubRaw} ${c}`) : []),
     meta.editionSignature || '',
     meta.canonicalName || ''
-  ]
-    .map((s) => normalizeTextKey(s))
-    .filter(Boolean);
-  const pubNorm = normalizeTextKey(meta.publisher || '');
+  ].filter(Boolean);
 
-  const matchInList = (needle: string, list: string[]): boolean =>
-    list.some((item) => item.includes(needle) || (item.length >= 4 && needle.includes(item)));
-
-  if (effectiveCol) {
-    // Exigence stricte sur la collection demandée (fini le faux court-circuit sur l'éditeur seul)
-    return matchInList(effectiveCol, colCandidates);
+  if (effectiveCol && requestedCollection) {
+    // Exigence stricte tous-jetons sur la collection demandée (ex. "Urban Nomad" -> "Urban comics nomad")
+    return colCandidates.some((item) => allEditionTokensPresent(item, requestedCollection));
   }
 
   // Seul l'éditeur est précisé : peut figurer dans publisher, collectionName ou editionSignature
-  return (Boolean(pubNorm) && (pubNorm.includes(effectivePub) || effectivePub.includes(pubNorm))) ||
-    matchInList(effectivePub, colCandidates);
+  return (
+    (Boolean(pubNorm) &&
+      (allEditionTokensPresent(pubRaw, requestedPublisher!) ||
+        (pubNorm.length >= 4 && effectivePub.includes(pubNorm)))) ||
+    colCandidates.some((item) => allEditionTokensPresent(item, requestedPublisher!))
+  );
 }
 
 function extractVolumeNumberFromCandidate(rec: SourceCandidateRecord): { volNum: number | null; volLabel: string | null } {
-  const raw = rec.volumeNumber || rec.collectionNumber || '';
+  let raw = '';
+  if (rec.hasStructuredEnsembleVolume && rec.volumeNumber) {
+    raw = rec.volumeNumber;
+  } else if (rec.volumeNumber && rec.volumeNumber !== rec.collectionNumber) {
+    raw = rec.volumeNumber;
+  } else {
+    const candColNum = rec.collectionNumber || rec.volumeNumber || '';
+    const numOnly = /^\d+$/.test(candColNum.trim()) ? parseInt(candColNum.trim(), 10) : null;
+    const incompatibleCol = Boolean(
+      rec.seriesName && rec.collectionName && !isCompatibleSeriesName(rec.collectionName, rec.seriesName)
+    );
+    if (candColNum && (numOnly === null || numOnly <= 150) && !incompatibleCol) {
+      raw = candColNum;
+    }
+  }
   const norm = normalizeSeriesNumber(raw);
   if (norm && /^\d+$/.test(norm)) {
     return { volNum: parseInt(norm, 10), volLabel: norm };
@@ -719,12 +740,14 @@ export class SeriesDiscoveryService {
       (async (): Promise<GraphSeriesWork[]> => {
         if (!targetedEditionFilter) return [];
         const collected: GraphSeriesWork[] = [];
+        const openedEnsIds = new Set<string>();
         if (this.connectors.bnf.searchBySeriesName) {
           const res = await this.connectors.bnf
             .searchBySeriesName(cleanSeriesName, query.author, 60, targetedEditionFilter)
             .catch(() => ({ works: [], discoveredEnsembleIds: [] }));
           collected.push(...(res.works ?? []));
           const ensIds = (res.discoveredEnsembleIds ?? []).slice(0, 2);
+          for (const id of ensIds) openedEnsIds.add(id);
           if (ensIds.length > 0) {
             const ensSettled = await Promise.allSettled(
               ensIds.map((id) => this.connectors.bnf.searchByEnsembleId(id, 80))
@@ -751,8 +774,26 @@ export class SeriesDiscoveryService {
           const anyRecs = await this.connectors.bnf
             .searchAnywhere(`${cleanSeriesName} ${targetedEditionFilter}`, 30)
             .catch(() => []);
+          const extraEnsIds = new Set<string>();
           for (const rec of anyRecs) {
             if (rec.isNonBook || !rec.title) continue;
+            // Exclure les éditions étrangères explicites (ex. manuel suisse en anglais sur "Monster Deluxe")
+            const recLang = (rec.language ?? '').trim().toLowerCase();
+            if (
+              recLang &&
+              recLang !== 'fr' &&
+              recLang !== 'fre' &&
+              recLang !== 'fra' &&
+              !rec.isbn13?.startsWith('9782') &&
+              !rec.isbn13?.startsWith('97910')
+            ) {
+              continue;
+            }
+            if (query.author?.trim() && rec.authors.length > 0) {
+              if (!rec.authors.some((a) => matchesAuthorName(a, query.author!))) {
+                continue;
+              }
+            }
             const titleCompat =
               (rec.seriesName && isCompatibleSeriesName(rec.seriesName, cleanSeriesName)) ||
               normalizeTextKey(rec.title) === normSeries ||
@@ -772,11 +813,24 @@ export class SeriesDiscoveryService {
             ) {
               continue;
             }
+            if (rec.bnfEnsembleId && !openedEnsIds.has(rec.bnfEnsembleId)) {
+              extraEnsIds.add(rec.bnfEnsembleId);
+            }
             const work = candidateToGraphWork(rec);
             if (!work.collectionName && hasExplicitCol) {
               work.collectionName = requestedCol;
             }
             collected.push(work);
+          }
+          // Ouvrir jusqu'à 2 dossiers 460$3 nouvellement découverts pour récupérer tous les tomes du découpage visé
+          const toOpen = Array.from(extraEnsIds).slice(0, 2);
+          if (toOpen.length > 0) {
+            const ensSettled = await Promise.allSettled(
+              toOpen.map((id) => this.connectors.bnf.searchByEnsembleId(id, 80))
+            );
+            for (const s of ensSettled) {
+              if (s.status === 'fulfilled') collected.push(...s.value);
+            }
           }
         }
         return collected;
@@ -961,6 +1015,7 @@ export class SeriesDiscoveryService {
       const uniqueVolCount = new Set(
         bnfCl.works.map((w) => normalizeVolumeKey(w.volumeNumber ?? w.volumeLabel ?? w.title))
       ).size;
+      const hasNumberedVolume = bnfCl.works.some((w) => typeof w.volumeNumber === 'number' && w.volumeNumber > 0);
       const matchesRequested =
         hasExplicitEditionPref &&
         matchesSeriesEditionConstraint(
@@ -968,7 +1023,11 @@ export class SeriesDiscoveryService {
           requestedPub,
           requestedCol
         );
-      if (uniqueVolCount < 2 && !matchesRequested && (externalClusters.length > 0 || localUnitaryOptions.length > 0)) {
+      if (
+        uniqueVolCount < 2 &&
+        !(matchesRequested && hasNumberedVolume) &&
+        (externalClusters.length > 0 || localUnitaryOptions.length > 0)
+      ) {
         continue;
       }
       externalClusters.push(bnfCl);
@@ -1051,6 +1110,11 @@ export class SeriesDiscoveryService {
     });
 
     dedupedOptions.sort((a, b) => {
+      // 0. Ne jamais classer un micro-cluster unitaire isolé (1 seul tome) devant de vraies séries multi-tomes (>= 2)
+      const isUnitaryStub = (o: VoiceSeriesOption): boolean => !o.isIntegralGroup && o.volumes.length < 2;
+      if (isUnitaryStub(a) !== isUnitaryStub(b)) {
+        return isUnitaryStub(a) ? 1 : -1;
+      }
       // 1. Respect strict de l'édition / collection demandée
       if (hasExplicitEditionPref) {
         const ea = a.matchesRequestedEdition ? 1 : 0;

@@ -632,12 +632,18 @@ export function normalizeVoiceEntries(raw: unknown): VoiceExtractedEntry[] {
         confidence
       };
 
-      // Déduplication anti-bégaiement LLM : fusionne deux series_range identiques (même série + média + éditeur)
-      const dedupKey = `${series.toLowerCase()}|${mediaHint ?? ''}|${(publisher ?? collection ?? '').toLowerCase()}`;
+      // Déduplication anti-bégaiement LLM : fusionne deux series_range identiques (même série + média + éditeur + collection distincte)
+      const buildRangeDedupKey = (s: string, mh?: string, pub?: string, col?: string): string => {
+        const normPub = (pub ?? '').trim().toLowerCase();
+        const rawCol = (col ?? '').trim().toLowerCase();
+        const distinctCol = rawCol && rawCol !== normPub ? rawCol : '';
+        return `${s.toLowerCase()}|${mh ?? ''}|${normPub}|${distinctCol}`;
+      };
+      const dedupKey = buildRangeDedupKey(series, mediaHint, publisher, collection);
       const existing = out.find(
         (e) =>
           e.kind === 'series_range' &&
-          `${e.series.toLowerCase()}|${e.mediaHint ?? ''}|${(e.publisher ?? e.collection ?? '').toLowerCase()}` === dedupKey
+          buildRangeDedupKey(e.series, e.mediaHint, e.publisher, e.collection) === dedupKey
       );
       if (existing && existing.kind === 'series_range') {
         if (includedVolumes.length > 0) {

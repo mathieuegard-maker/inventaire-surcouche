@@ -22,6 +22,7 @@ import {
   type RequestedMediaHint
 } from '../../../shared/bibliographic/search-query.util';
 import {
+  allEditionTokensPresent,
   cleanTitle,
   extractAuthorLastNameForQuery,
   extractFranchiseBaseName,
@@ -106,6 +107,17 @@ const CLUB_OR_ABRIDGED_PUBLISHER_RE =
   /\b(france\s+loisirs|le\s+grand\s+livre\s+du\s+mois|s[ée]lection\s+du\s+reader|lire\s+c['’]est\s+partir|books\s+on\s+demand|bod\b|[ée]dilivre|edilivre|createspace|independently\s+published|hachette\s+bnf)\b/i;
 
 const EXPLICIT_INTEGRAL_TITLE_RE = /\b(?:int[ée]grale|coffret|omnibus|compendium)\b/i;
+
+const NON_BOOK_CANONICAL_TITLE_RE =
+  /\b(?:season\s*\d+|saison\s*\d+|tv\s+series|television\s+series|soundtrack|video\s+game|audiobook)\b/i;
+
+function stripSeriesTokensFromTitle(title: string, series: string): string {
+  const sig = stripGenericRelevanceWords(title);
+  if (!series || !sig) return sig;
+  const seriesTokens = new Set(normalizeTextKey(series).split(' ').filter((tok) => tok.length >= 2));
+  const remaining = sig.split(' ').filter((tok) => tok.length >= 2 && !seriesTokens.has(tok));
+  return remaining.length > 0 ? remaining.join(' ') : sig;
+}
 
 function parseJsonStringArray(raw: string | null | undefined): string[] {
   if (!raw) return [];
@@ -376,7 +388,11 @@ export class TextBookResolverService {
       const meta = normalizeTextKey(
         `${opt.title} ${opt.seriesName ?? ''} ${opt.publisher ?? ''} ${opt.collectionName ?? ''}`
       );
-      if (pref?.normCol && opt.collectionName && normalizeTextKey(opt.collectionName).includes(pref.normCol)) {
+      if (
+        pref?.normCol &&
+        opt.collectionName &&
+        allEditionTokensPresent(`${opt.publisher ?? ''} ${opt.collectionName}`, pref.normCol)
+      ) {
         s += 30;
       }
       if (pref?.normPub && opt.publisher && normalizeTextKey(opt.publisher).includes(pref.normPub)) {
@@ -473,7 +489,13 @@ export class TextBookResolverService {
 
       for (const qid of qids.slice(0, 2)) {
         const works = await this.connectors.wikidata.fetchSeriesWorksByQid(qid);
-        const match = works.find((w) => !w.isIntegral && !w.isHorsSerie && w.volumeNumber === volumeNumber);
+        const match = works.find(
+          (w) =>
+            !w.isIntegral &&
+            !w.isHorsSerie &&
+            w.volumeNumber === volumeNumber &&
+            !NON_BOOK_CANONICAL_TITLE_RE.test(w.title || '')
+        );
         if (match) {
           canonicalTitle = cleanTitle(match.title);
           if (match.authors.length > 0) canonicalAuthors = match.authors;
@@ -636,18 +658,36 @@ export class TextBookResolverService {
       requestedMedia === 'Roman' ? 'prose' : requestedMedia ? 'graphic' : 'neutral';
 
     const matchesEditionHints = (opt: ResolvedBookCandidate): boolean => {
-      const meta = normalizeTextKey(
-        `${opt.title} ${opt.seriesName ?? ''} ${opt.publisher ?? ''} ${opt.collectionName ?? ''}`
-      );
-      if (normCol && !meta.includes(normCol)) return false;
+      const meta = `${opt.title} ${opt.seriesName ?? ''} ${opt.publisher ?? ''} ${opt.collectionName ?? ''}`;
+      const normMeta = normalizeTextKey(meta);
+      if (normCol && !allEditionTokensPresent(meta, rawCol || normCol)) return false;
       if (intent.editionHintTokens.length === 0) return true;
-      return intent.editionHintTokens.some((tok) => meta.includes(tok));
+      return intent.editionHintTokens.some((tok) => normMeta.includes(tok));
     };
 
     const matchesAuthorParts = (opt: ResolvedBookCandidate): boolean => {
       if (intent.allAuthorParts.length === 0) return true;
       if (opt.authors.length === 0) return false;
       return opt.authors.some((a) => intent.allAuthorParts.some((p) => matchesAuthorName(a, p)));
+    };
+
+    const sigSeriesQuery = stripGenericRelevanceWords(relaxedSeries || cleanSeries);
+    const sigTitleQuery = stripGenericRelevanceWords(relaxedTitle || cleanTitleIn);
+    const distinctiveTitleCore = stripSeriesTokensFromTitle(relaxedTitle || cleanTitleIn, relaxedSeries || cleanSeries);
+    const hasDistinctiveTitle = Boolean(
+      (cleanSeries || relaxedSeries) &&
+        cleanTitleIn &&
+        distinctiveTitleCore.length >= 4 &&
+        !isGenericVolumeTitle(cleanTitleIn, cleanSeries || relaxedSeries)
+    );
+    const hasStrongDistinctiveTitleMatch = (opt: ResolvedBookCandidate): boolean => {
+      if (!hasDistinctiveTitle || distinctiveTitleCore.length < 5) return false;
+      const tOverlap = tokenOverlapRatio(distinctiveTitleCore, opt.title);
+      if (tOverlap < 0.7) return false;
+      if (intent.allAuthorParts.length > 0) {
+        return opt.authors.length > 0 && matchesAuthorParts(opt);
+      }
+      return true;
     };
 
     // 2. Recherche Catalogue Central local d'abord (0 appel réseau si l'Œuvre abstraite est déjà en base et compatible)
@@ -729,7 +769,15 @@ export class TextBookResolverService {
     if (seriesHint && volNum !== null && !wantsIntegral) {
       const canonicalOpt = await this.resolveCanonicalSeriesVolumeOption(seriesHint, volNum, cleanAuthor, mediaFamily);
       if (canonicalOpt) {
-        pushOpt(canonicalOpt);
+        // Si un titre distinctif d'album est aussi fourni (ex. OCR dos de livre "ASTÉRIX ET LA TRANSITALIQUE #41"),
+        // ne pas retenir un tome canonique dont le titre contredit totalement le titre lu (numéro mal lu ou spin-off)
+        const canonicalMatchesDistinctiveTitle =
+          !hasDistinctiveTitle ||
+          tokenOverlapRatio(distinctiveTitleCore, canonicalOpt.title) >= 0.3 ||
+          normalizeTextKey(canonicalOpt.title).includes(distinctiveTitleCore);
+        if (canonicalMatchesDistinctiveTitle) {
+          pushOpt(canonicalOpt);
+        }
       }
 
       if (query.includeCoveringIntegrals && this.connectors.bnf.searchSeriesIntegrals) {
@@ -881,6 +929,9 @@ export class TextBookResolverService {
         if (volNumStr && !wantsIntegral && normalizeSeriesNumber(o.volumeNumber) !== volNumStr) return false;
         if (intent.allAuthorParts.length > 0 && o.authors.length > 0 && !matchesAuthorParts(o)) return false;
         if (normCol && !matchesEditionHints(o)) return false;
+        if (hasDistinctiveTitle) {
+          return tokenOverlapRatio(distinctiveTitleCore, o.title) >= 0.65;
+        }
         const candText = `${o.seriesName ?? ''} ${o.title}`;
         const sigTarget = stripGenericRelevanceWords(relaxedTitle || cleanTitleIn || relaxedSeries || cleanSeries);
         return sigTarget.length >= 3 && tokenOverlapRatio(sigTarget, candText) >= 0.65;
@@ -932,14 +983,32 @@ export class TextBookResolverService {
       }
     }
 
-    // Passe C1 : titre seul si distinct de combinedTitle
+    // Passe C1 : titre distinctif seul (ex. méta-série BD Gest "Monde d'Aquilon (Le)" -> BnF "Elfes",
+    //            spin-off "Schtroumpferies" ou numéro de tome mal lu par l'OCR)
     if (
-      options.length === 0 &&
       cleanTitleIn &&
       cleanTitleIn !== combinedTitle &&
-      stripGenericRelevanceWords(cleanTitleIn).length >= 4
+      hasDistinctiveTitle &&
+      !hasHighConfidenceMatch() &&
+      !options.some((o) => hasStrongDistinctiveTitleMatch(o))
     ) {
       await runExternalPass(cleanTitleIn, cleanAuthor, 12);
+      if (
+        !options.some((o) => hasStrongDistinctiveTitleMatch(o)) &&
+        intent.allAuthorParts.length >= 2
+      ) {
+        const secondAuthor = intent.allAuthorParts[1];
+        if (secondAuthor) {
+          await runExternalPass(cleanTitleIn, secondAuthor, 10);
+        }
+      }
+      if (
+        !options.some((o) => hasStrongDistinctiveTitleMatch(o)) &&
+        cleanAuthor &&
+        distinctiveTitleCore.length >= 6
+      ) {
+        await runExternalPass(cleanTitleIn, undefined, 10);
+      }
     }
 
     // Passe C2 : secours relâché sans qualificatifs d'édition/éditeur
@@ -1000,8 +1069,6 @@ export class TextBookResolverService {
     // Garde-fou anti-hors-sujet
     const primaryQueryText = relaxedCombined || combinedTitle;
     const sigPrimaryQuery = stripGenericRelevanceWords(primaryQueryText) || normalizeTextKey(primaryQueryText);
-    const sigSeriesQuery = stripGenericRelevanceWords(relaxedSeries || cleanSeries);
-    const sigTitleQuery = stripGenericRelevanceWords(relaxedTitle || cleanTitleIn);
 
     const computeRelevanceOverlap = (opt: ResolvedBookCandidate, queryOverride?: string): number => {
       const candText = `${opt.seriesName ?? ''} ${opt.title}`.trim();
@@ -1029,6 +1096,10 @@ export class TextBookResolverService {
     const filterRelevant = (list: ResolvedBookCandidate[]): ResolvedBookCandidate[] => {
       if (sigPrimaryQuery.length < 2) return list;
       return list.filter((opt) => {
+        // Autorise une identification forte par titre distinctif + auteur même si la convention de méta-série diverge
+        // (ex. BD Gest "Monde d'Aquilon (Le)" vs BnF "Elfes", "I.R.$." vs "IRS, All Watcher")
+        if (hasStrongDistinctiveTitleMatch(opt)) return true;
+
         if (sigSeriesQuery.length >= 2) {
           const candText = `${opt.seriesName ?? ''} ${opt.title}`.trim();
           const sKey = extractFranchiseBaseName(relaxedSeries || cleanSeries).normalizedKey;
@@ -1242,10 +1313,15 @@ export class TextBookResolverService {
       });
 
     // Scoring déterministe pour placer la meilleure Œuvre abstraite en #1
+    const escapedVolRegex = volNumStr
+      ? new RegExp(`\\b${volNumStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i')
+      : null;
+
     const scoreOption = (opt: ResolvedBookCandidate): number => {
       let score = 0;
       const optVol = normalizeSeriesNumber(opt.volumeNumber);
       const candText = `${opt.seriesName ?? ''} ${opt.title}`.trim();
+      const distinctiveOverlap = hasDistinctiveTitle ? tokenOverlapRatio(distinctiveTitleCore, opt.title) : 0;
 
       if (wantsIntegral) {
         if (opt.isIntegral) {
@@ -1260,12 +1336,22 @@ export class TextBookResolverService {
           score -= 25;
         }
       } else if (volNumStr) {
-        if (!opt.isIntegral && optVol && optVol === volNumStr) score += 65;
-        else if (opt.isIntegral && (opt.includedVolumes ?? []).includes(volNumStr)) score += 15;
-        else if (optVol && optVol !== volNumStr) score -= 35;
-        else if (new RegExp(`\\b${volNumStr.replace('.', '\\.')}\\b`).test(opt.title)) score += 20;
+        if (!opt.isIntegral && optVol && optVol === volNumStr) {
+          // Ne pas donner +65 à un mauvais album au titre contradictoire quand l'utilisateur/OCR a fourni un titre distinctif
+          score += !hasDistinctiveTitle || distinctiveOverlap >= 0.3 ? 65 : 15;
+        } else if (opt.isIntegral && (opt.includedVolumes ?? []).includes(volNumStr)) {
+          score += 15;
+        } else if (optVol && optVol !== volNumStr) {
+          score -= hasDistinctiveTitle && distinctiveOverlap >= 0.7 ? 5 : 35;
+        } else if (escapedVolRegex && escapedVolRegex.test(opt.title)) {
+          score += 20;
+        }
       } else if (opt.isIntegral) {
         score -= 10;
+      }
+
+      if (hasDistinctiveTitle && distinctiveOverlap >= 0.75) {
+        score += 25;
       }
 
       if (requestedMedia && opt.mainCategory) {
@@ -1317,7 +1403,11 @@ export class TextBookResolverService {
         score += Math.min(45, hintBonus);
       }
 
-      if (normCol && opt.collectionName && normalizeTextKey(opt.collectionName).includes(normCol)) {
+      if (
+        normCol &&
+        opt.collectionName &&
+        allEditionTokensPresent(`${opt.publisher ?? ''} ${opt.collectionName}`, rawCol || normCol)
+      ) {
         score += 28;
       }
       if (normPub && opt.publisher && normalizeTextKey(opt.publisher).includes(normPub)) {
@@ -1329,6 +1419,9 @@ export class TextBookResolverService {
         ).length;
         if (matchedParts > 0) {
           score += 15 + (matchedParts >= 2 ? 5 : 0);
+        } else if (!hasDistinctiveTitle || distinctiveOverlap < 0.7) {
+          // Pénaliser un homonyme dont l'auteur explicitement connu contredit la demande
+          score -= 22;
         }
       }
 

@@ -12,6 +12,7 @@ import {
 } from '../../shared/bibliographic/integral.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
 import {
+  allEditionTokensPresent,
   extractAuthorLastNameForQuery,
   extractFranchiseBaseName,
   isCompatibleSeriesName,
@@ -74,8 +75,32 @@ function isPressOrKioskOnlyRecord(rec: ParsedMarcRecord): boolean {
   return Boolean(rec.isbn13 && !isbnUtil.isValidBookBarcode(rec.isbn13));
 }
 
+function isUsableCollectionFallbackVolume(rec: ParsedMarcRecord): boolean {
+  if (!rec.collectionNumber) return false;
+  const colNum = /^\d+$/.test(rec.collectionNumber.trim()) ? parseInt(rec.collectionNumber.trim(), 10) : null;
+  // Rejette les numéros de catalogue éditeur (ex. Folio SF #357, Pocket #7113, Exofictions #34581)
+  if (colNum !== null && colNum > 150) return false;
+  if (
+    rec.ensembleSeriesName &&
+    rec.collectionName &&
+    !isCompatibleSeriesName(rec.collectionName, rec.ensembleSeriesName)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function toGraphWork(rec: ParsedMarcRecord): GraphSeriesWork {
-  const volStr = rec.ensembleVolumeNumber || rec.collectionNumber || '';
+  let volStr = rec.ensembleVolumeNumber || (isUsableCollectionFallbackVolume(rec) ? rec.collectionNumber || '' : '');
+  if (!volStr) {
+    const titleMatch = `${rec.title ?? ''} ${rec.subtitle ?? ''}`.match(
+      /\b(?:tome|vol\.?|volume|livre|t\.?)\s*(\d{1,3})\b/i
+    );
+    if (titleMatch) {
+      const n = parseInt(titleMatch[1], 10);
+      if (Number.isFinite(n) && n > 0 && n <= 150) volStr = String(n);
+    }
+  }
   const volNum = /^\d+$/.test(volStr) ? parseInt(volStr, 10) : null;
   const isIntegral = Boolean(rec.isIntegralHint) || /\b(?:int[ée]grale|coffret|omnibus|compendium)\b/i.test(`${rec.title ?? ''} ${rec.subtitle ?? ''}`);
   const includedVolumes = isIntegral
@@ -214,22 +239,23 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
           Boolean(recTitleNorm && (recTitleNorm === normSeries || recTitleNorm.startsWith(`${normSeries} `)));
         const editionMatchesCollection = Boolean(
           normEdition &&
-            normalizeTextKey(`${rec.collectionName ?? ''} ${rec.publisher ?? ''}`).includes(normEdition) &&
+            allEditionTokensPresent(`${rec.collectionName ?? ''} ${rec.publisher ?? ''}`, safeEdition) &&
             recTitleNorm &&
             (recTitleNorm === normSeries || recTitleNorm.startsWith(`${normSeries} `) || recTitleNorm.includes(normSeries))
         );
 
         if (!ensembleCompatible && !titleMatchesExactly && !editionMatchesCollection) continue;
 
-        if (rec.bnfEnsembleId && ensembleCompatible) {
+        if (rec.bnfEnsembleId && (ensembleCompatible || editionMatchesCollection)) {
           discoveredEnsembleIds.add(rec.bnfEnsembleId);
         }
+        const graphWork = toGraphWork(rec);
         if (
           ensembleCompatible ||
-          (titleMatchesExactly && (rec.ensembleVolumeNumber || rec.collectionNumber)) ||
-          (editionMatchesCollection && (rec.ensembleVolumeNumber || rec.collectionNumber))
+          (titleMatchesExactly && (graphWork.volumeNumber !== null || Boolean(graphWork.volumeLabel))) ||
+          (editionMatchesCollection && (graphWork.volumeNumber !== null || Boolean(graphWork.volumeLabel)))
         ) {
-          works.push(toGraphWork(rec));
+          works.push(graphWork);
         }
       }
 

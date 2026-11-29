@@ -547,13 +547,23 @@ export class PhotoAiService {
       const bestCandText = bestOpt ? `${bestOpt.seriesName ?? ''} ${bestOpt.title}`.trim() : '';
       const bestOverlap = hintQuery && bestCandText ? tokenOverlapRatio(hintQuery, bestCandText) : 1;
       const isApproximateMatch = Boolean(bestOpt && hintQuery.length >= 4 && bestOverlap < 0.25);
+      // Si le numéro de tome lu par l'OCR contredit celui du meilleur candidat retenu, placer en "à vérifier" pour contrôle visuel
+      const hintVolNorm = normalizeSeriesNumber(hint.volumeNumber);
+      const bestVolNorm = normalizeSeriesNumber(bestOpt?.volumeNumber);
+      const hasVolumeConflict = Boolean(hintVolNorm && bestVolNorm && hintVolNorm !== bestVolNorm);
 
       let status: PhotoJobItem['status'] = 'unresolved';
-      if (options.length === 1 && hint.confidence === 'high' && !rescuedByNeighborGuard && !isApproximateMatch) {
+      if (
+        options.length === 1 &&
+        hint.confidence === 'high' &&
+        !rescuedByNeighborGuard &&
+        !isApproximateMatch &&
+        !hasVolumeConflict
+      ) {
         status = 'identified';
       } else if (options.length >= 1) {
         status =
-          hint.confidence === 'high' && !rescuedByNeighborGuard && !isApproximateMatch
+          hint.confidence === 'high' && !rescuedByNeighborGuard && !isApproximateMatch && !hasVolumeConflict
             ? 'identified'
             : 'doubt';
       }

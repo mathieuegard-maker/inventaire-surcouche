@@ -80,7 +80,7 @@ const ROMAN_MAP: Record<string, number> = {
 export function parseVolumeToken(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
-  if (!trimmed) return null;
+  if (!trimmed || !/[a-z0-9]/i.test(trimmed)) return null;
   if (/^\d{1,3}(?:\.\d)?$/.test(trimmed)) {
     const n = parseFloat(trimmed);
     return n > 0 ? String(n) : null;

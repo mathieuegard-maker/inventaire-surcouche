@@ -411,4 +411,94 @@ describe('Étage 1B — SeriesDiscoveryService (Tableau Comparatif inversé mult
     expect(queried).toContain('Fondation');
     expect(queried.some((q) => q === 'Fondation Asimov' || q === 'Cycle de Fondation')).toBe(true);
   });
+
+  it('matching tous-jetons ("Urban Nomad" -> BnF "Urban comics nomad") et filtrage d’un manuel étranger isolé (Monster Deluxe)', async () => {
+    const { db, catalogRepo } = setupDb();
+    try {
+      const fablesNomad: GraphSeriesWork[] = [1, 2, 3].map((n) => ({
+        title: 'Fables',
+        volumeNumber: n,
+        volumeLabel: String(n),
+        authors: ['Bill Willingham'],
+        isbn13s: [`97910268202${n}0`],
+        publisher: 'Urban comics',
+        collectionName: 'Urban comics nomad',
+        pageCount: 380,
+        contentKind: 'illustrated',
+        isIntegral: false,
+        source: 'bnf'
+      }));
+      const monsterKana: GraphSeriesWork[] = [1, 2, 3, 4].map((n) => ({
+        title: `Monster`,
+        volumeNumber: n,
+        volumeLabel: String(n),
+        authors: ['Naoki Urasawa'],
+        isbn13s: [`97828712936${n}8`],
+        publisher: 'Kana',
+        collectionName: 'Big Kana',
+        pageCount: 208,
+        contentKind: 'illustrated',
+        isIntegral: false,
+        source: 'bnf'
+      }));
+
+      const connectors = makeEmptyConnectors({
+        bnf: {
+          ...makeEmptyConnectors().bnf,
+          async searchBySeriesName(seriesName, _author, _max, editionFilter) {
+            if (seriesName === 'Fables' && editionFilter?.toLowerCase().includes('urban nomad')) {
+              return { works: fablesNomad, discoveredEnsembleIds: [] };
+            }
+            if (seriesName === 'Monster' && !editionFilter) {
+              return { works: monsterKana, discoveredEnsembleIds: [] };
+            }
+            return { works: [], discoveredEnsembleIds: [] };
+          },
+          async searchAnywhere(q) {
+            if (q.toLowerCase().includes('monster deluxe')) {
+              return [
+                {
+                  source: 'bnf',
+                  isbn13: '9783906803821',
+                  title: 'The supreme deluxe essential Monster Chetwynd handbook',
+                  authors: ['Monster Chetwynd'],
+                  scriptwriters: [],
+                  illustrators: [],
+                  publisher: 'Edition Patrick Frey',
+                  collectionName: 'Deluxe',
+                  language: 'eng',
+                  rawSubjects: []
+                }
+              ];
+            }
+            return [];
+          }
+        }
+      });
+
+      const discovery = new SeriesDiscoveryService({ connectors, catalogRepo });
+
+      // 1. "Urban Nomad" doit matcher "Urban comics nomad" sans warning
+      const fablesRes = await discovery.discoverSeries({
+        seriesName: 'Fables',
+        collection: 'Urban Nomad',
+        mediaFamily: 'graphic'
+      });
+      expect(fablesRes.warningMessage).toBeNull();
+      expect(fablesRes.options[0].matchesRequestedEdition).toBe(true);
+      expect(fablesRes.options[0].collectionName).toBe('Urban comics nomad');
+
+      // 2. Sur Monster Deluxe (Naoki Urasawa), le manuel anglais suisse 1 tome est filtré (langue + auteur + stub 1 tome)
+      const monsterRes = await discovery.discoverSeries({
+        seriesName: 'Monster',
+        author: 'Naoki Urasawa',
+        collection: 'Deluxe',
+        mediaFamily: 'graphic'
+      });
+      expect(monsterRes.options.some((o) => o.publisher === 'Edition Patrick Frey')).toBe(false);
+      expect(monsterRes.options[0].publisher).toBe('Kana');
+    } finally {
+      db.close();
+    }
+  });
 });
