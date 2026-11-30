@@ -19,12 +19,6 @@ export const updatePhotoJobItemSchema = z.object({
   includedVolumes: z.array(z.string().trim().max(20)).max(200).optional()
 });
 
-export const updatePhotoSeriesGroupSchema = z.object({
-  selectedSeriesOptionId: z.string().trim().max(120).nullable().optional(),
-  selectedVolumes: z.array(z.string().trim().min(1).max(40)).max(400).optional(),
-  ignored: z.boolean().optional()
-});
-
 export const retryPhotoItemBnfSchema = z.object({
   title: z.string().trim().max(200).optional(),
   series: z.string().trim().max(200).optional(),

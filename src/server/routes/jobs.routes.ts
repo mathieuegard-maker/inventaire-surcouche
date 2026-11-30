@@ -11,7 +11,6 @@ import {
   retryPhotoItemBnfSchema,
   transcribeVoiceSchema,
   updatePhotoJobItemSchema,
-  updatePhotoSeriesGroupSchema,
   updateVoiceJobItemSchema
 } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
@@ -234,21 +233,6 @@ export function createJobsRoutes(deps: {
       itemId,
       patch,
       clientIp: extractClientIp((name) => c.req.header(name))
-    });
-    return c.json({ ok: true, job });
-  });
-
-  router.patch('/photo/:jobId/series/:groupId', zValidator('json', updatePhotoSeriesGroupSchema), (c) => {
-    const auth = c.get('auth')!;
-    const jobId = c.req.param('jobId');
-    const groupId = c.req.param('groupId');
-    const patch = c.req.valid('json');
-    const job = deps.photoAiService.updateSeriesGroupArbitration({
-      userId: auth.userId,
-      libraryId: auth.libraryId,
-      jobId,
-      groupId,
-      patch
     });
     return c.json({ ok: true, job });
   });

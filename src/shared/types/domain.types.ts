@@ -737,7 +737,7 @@ export interface VoiceJobResultPayload {
   unresolvedLabels?: string[];
 }
 
-// ==================== SÉLECTEUR DE SÉRIE UNIFIÉ (RECHERCHE TEXTE / PHOTO IA / DICTÉE) ====================
+// ==================== SÉLECTEUR DE SÉRIE UNIFIÉ (RECHERCHE TEXTE / DICTÉE VOCALE IA) ====================
 
 export interface CatalogSearchSeriesDiscovery {
   querySeriesName: string;
@@ -746,22 +746,6 @@ export interface CatalogSearchSeriesDiscovery {
   /** Numéros/labels pré-sélectionnés (ex. uniquement le tome demandé dans une recherche ciblée). */
   preselectedVolumes: string[];
   warningMessage: string | null;
-}
-
-export interface PhotoSeriesGroup {
-  id: string;
-  seriesName: string;
-  /** IDs des PhotoJobItem de la photo rattachés à ce groupe série. */
-  sourceItemIds: string[];
-  /** Labels de tomes effectivement détectés sur la photo. */
-  detectedVolumes: string[];
-  seriesOptions: VoiceSeriesOption[];
-  selectedSeriesOptionId: string | null;
-  /** Labels de tomes actuellement cochés par l'utilisateur (détectés + ajouts complémentaires). */
-  selectedVolumes: string[];
-  ignored: boolean;
-  warningMessage?: string | null;
-  committedCount?: number;
 }
 
 // ==================== RATTRAPAGE NOCTURNE DES FICHES MANUELLES ====================

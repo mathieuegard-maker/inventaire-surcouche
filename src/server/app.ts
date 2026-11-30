@@ -373,8 +373,6 @@ export function createApp(options: CreateAppOptions) {
     libraryService,
     bookIdentifier,
     textBookResolver,
-    seriesDiscovery,
-    seriesVolumeCommit,
     onJobChanged: (row) => worker.notifyJobRow(row),
     onNotifyUser: async ({ userId, title, body, url }) => {
       await notificationService.sendDirectPushToUser(userId, { title, body, url });

@@ -543,11 +543,6 @@ export const fr = {
     searchSeriesCommitDoneToast: '{count} tome(s) ajouté(s) à votre bibliothèque.',
     searchSeriesCommitPartialToast: '{count} tome(s) ajouté(s) ({missing} sans ISBN résolu).',
     searchSeriesBatchRunningBanner: 'Ajout de tomes en cours ({done}/{total})…',
-    photoSeriesSectionTitle: 'Séries détectées ({count})',
-    photoSeriesDetectedBadge: '{count} détecté(s) sur la photo',
-    photoSeriesHint:
-      'Les tomes reconnus sur la photo sont pré-sélectionnés en couleur. Touchez d’autres couvertures pour compléter votre série en même temps.',
-    photoSeriesSpinesSummary: 'Voir les {count} tranche(s) reconnue(s) sur la photo',
     seriesPickerDetectedPill: 'Détecté',
     seriesPickerOwnedPill: 'Possédé',
     seriesPickerWishPill: 'Souhaité',

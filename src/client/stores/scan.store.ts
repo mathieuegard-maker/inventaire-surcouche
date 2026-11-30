@@ -11,7 +11,6 @@ import type {
   BookView,
   CatalogSearchSeriesDiscovery,
   OwnershipStatus,
-  PhotoSeriesGroup,
   SeriesView
 } from '../../shared/types/domain.types';
 import { useJobsStore } from './jobs.store';
@@ -88,7 +87,6 @@ export interface PhotoJobResultPayload {
   notifyOnComplete?: boolean;
   committedAt?: string | null;
   items: PhotoJobItem[];
-  seriesGroups?: PhotoSeriesGroup[];
 }
 
 export interface BurstScannedItem {
@@ -200,26 +198,6 @@ export const useScanStore = defineStore('scan', () => {
   ): Promise<BackgroundJobView> {
     const res = await apiRequest<{ ok: true; job: BackgroundJobView }>(
       `/api/jobs/photo/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}`,
-      {
-        method: 'PATCH',
-        body: patch
-      }
-    );
-    useJobsStore().upsertJob(res.job);
-    return res.job;
-  }
-
-  async function updatePhotoSeriesGroup(
-    jobId: string,
-    groupId: string,
-    patch: {
-      selectedSeriesOptionId?: string | null;
-      selectedVolumes?: string[];
-      ignored?: boolean;
-    }
-  ): Promise<BackgroundJobView> {
-    const res = await apiRequest<{ ok: true; job: BackgroundJobView }>(
-      `/api/jobs/photo/${encodeURIComponent(jobId)}/series/${encodeURIComponent(groupId)}`,
       {
         method: 'PATCH',
         body: patch
@@ -596,7 +574,6 @@ export const useScanStore = defineStore('scan', () => {
     searchCommitting,
     submitPhotoJob,
     updatePhotoItem,
-    updatePhotoSeriesGroup,
     fetchPhotoItemCovers,
     retryPhotoItemBnf,
     retryPhotoJobFailed,

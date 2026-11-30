@@ -1545,7 +1545,7 @@ describe('Jalon 5 — Photo IA 100 % Serveur & Recherche Catalogue Exhaustive', 
     }
   });
 
-  it('v2.17.0 — Sélecteur unifié Série/Tomes : Recherche manuelle (pré-sélection ciblée + POST /api/search/series-commit) et Photo IA (seriesGroups + PATCH /series/:groupId + commit sans doublon)', async () => {
+  it('v2.17.0 / v2.21.2 — Sélecteur série/tomes sur Recherche manuelle (POST /api/search/series-commit) et présentation unitaire homogène sur Photo IA', async () => {
     const dbUnified = new SqliteDatabaseAdapter(':memory:');
     applySqlMigrations(dbUnified, path.resolve(process.cwd(), 'migrations'));
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-v217-unified-'));
@@ -1757,8 +1757,8 @@ describe('Jalon 5 — Photo IA 100 % Serveur & Recherche Catalogue Exhaustive', 
       expect(commitSearchBody.committedCount).toBe(2);
       expect(commitSearchBody.unresolvedLabels).toEqual([]);
 
-      // 2. Photo IA : détecte Thorgal T.2 -> expose un PhotoSeriesGroup avec T.1/T.2/T.3,
-      //    permet de cocher en plus le T.3 via PATCH /api/jobs/photo/:jobId/series/:groupId et committe sans doublon !
+      // 2. Photo IA (v2.21.2) : présentation unitaire homogène (cartes items uniquement, sans seriesGroups),
+      //    reconnaît Thorgal T.2 déjà possédé (`alreadyStatus: 'owned'`, non pré-coché).
       const dataUrl = await makeShelfPhotoDataUrl();
       const photoRes = await ctx.app.request('/api/jobs/photo', {
         method: 'POST',
@@ -1777,41 +1777,24 @@ describe('Jalon 5 — Photo IA 100 % Serveur & Recherche Catalogue Exhaustive', 
           id: string;
           status: string;
           result: {
-            seriesGroups?: Array<{
+            items: Array<{
               id: string;
-              seriesName: string;
-              detectedVolumes: string[];
-              selectedVolumes: string[];
-              seriesOptions: Array<{ volumes: Array<{ volumeLabel: string; alreadyStatus: string }> }>;
+              status: string;
+              selected: boolean;
+              alreadyStatus: string;
+              selectedOptionIsbn13: string | null;
             }>;
+            seriesGroups?: unknown;
           };
         }>;
       };
       const donePhoto = jobsAfterPhoto.jobs.find((j) => j.id === photoJobId)!;
       expect(donePhoto.status).toBe('done');
-      expect(donePhoto.result.seriesGroups).toHaveLength(1);
-      const grp = donePhoto.result.seriesGroups![0];
-      expect(grp.seriesName).toBe('Thorgal');
-      expect(grp.detectedVolumes).toEqual(['2']);
-      // T.2 étant déjà possédé (ajouté en 1C), il n'est pas pré-coché inutilement
-      expect(grp.selectedVolumes).toEqual([]);
-
-      // L'utilisateur coche le Tome 3 directement sur la carte série Photo IA pour compléter sa série
-      const patchGroupRes = await ctx.app.request(`/api/jobs/photo/${photoJobId}/series/${grp.id}`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json', cookie },
-        body: JSON.stringify({ selectedVolumes: ['3'] })
-      });
-      expect(patchGroupRes.status).toBe(200);
-
-      const commitPhotoRes = await ctx.app.request(`/api/jobs/photo/${photoJobId}/commit`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', cookie },
-        body: JSON.stringify({ targetStatus: 'owned' })
-      });
-      expect(commitPhotoRes.status).toBe(200);
-      const commitPhotoBody = (await commitPhotoRes.json()) as { committedCount: number };
-      expect(commitPhotoBody.committedCount).toBe(1);
+      expect(donePhoto.result.seriesGroups).toBeUndefined();
+      expect(donePhoto.result.items).toHaveLength(1);
+      expect(donePhoto.result.items[0].selectedOptionIsbn13).toBe('9782803603596');
+      expect(donePhoto.result.items[0].alreadyStatus).toBe('owned');
+      expect(donePhoto.result.items[0].selected).toBe(false);
 
       const pullRes = await ctx.app.request('/api/sync/pull', { headers: { cookie } });
       const pullBody = (await pullRes.json()) as {
@@ -1821,7 +1804,7 @@ describe('Jalon 5 — Photo IA 100 % Serveur & Recherche Catalogue Exhaustive', 
         .filter((b) => b.ownershipStatus === 'owned')
         .map((b) => b.volumeNumber)
         .sort((a, b) => (a ?? 0) - (b ?? 0));
-      expect(ownedVols).toEqual([1, 2, 3]);
+      expect(ownedVols).toEqual([1, 2]);
 
       ctx.worker.stop();
     } finally {
