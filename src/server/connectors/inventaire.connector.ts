@@ -263,6 +263,57 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
     return result;
   }
 
+  /**
+   * Hydrate en 1 seul appel groupé les entités liées manquantes (série P179 + auteurs/scénaristes/dessinateurs P50/P58/P110)
+   * afin que `searchByText`, `fetchSeriesWorks` et `lookupByIsbn` soient 100 % symétriques.
+   */
+  async function hydrateWorkRelatives(
+    entities: Record<string, InvEntity>,
+    workUris: string[],
+    extraUris: Array<string | undefined> = []
+  ): Promise<void> {
+    const missing = new Set<string>();
+    for (const u of extraUris) {
+      if (u && !entities[u]) missing.add(u);
+    }
+    for (const workUri of workUris) {
+      const work = entities[workUri];
+      if (!work) continue;
+      const seriesUri = firstClaimString(work, 'wdt:P179');
+      if (seriesUri && !entities[seriesUri]) missing.add(seriesUri);
+      for (const prop of ['wdt:P50', 'wdt:P58', 'wdt:P110', 'wdt:P6338']) {
+        for (const u of claimStrings(work, prop)) {
+          if (u && !entities[u]) missing.add(u);
+        }
+      }
+    }
+    const list = Array.from(missing);
+    if (list.length === 0) return;
+    const rel = await fetchEntitiesRaw(list, false);
+    Object.assign(entities, rel.entities);
+    for (const [from, to] of Object.entries(rel.redirects)) {
+      if (!entities[from] && rel.entities[to]) {
+        entities[from] = rel.entities[to];
+      }
+    }
+  }
+
+  function extractWorkCreators(
+    entities: Record<string, InvEntity>,
+    entity: InvEntity | undefined
+  ): { authors: string[]; scriptwriters: string[]; illustrators: string[]; colorists: string[] } {
+    const pickNames = (prop: string): string[] =>
+      claimStrings(entity, prop)
+        .map((u) => pickLabel(entities[u]?.labels))
+        .filter(Boolean);
+    const baseAuthors = pickNames('wdt:P50');
+    const scriptwriters = pickNames('wdt:P58');
+    const illustrators = pickNames('wdt:P110');
+    const colorists = pickNames('wdt:P6338');
+    const allAuthors = Array.from(new Set([...baseAuthors, ...scriptwriters, ...illustrators]));
+    return { authors: allAuthors, scriptwriters, illustrators, colorists };
+  }
+
   return {
     async lookupByIsbn(isbn13: string): Promise<SourceCandidateRecord | null> {
       const editionUri = `isbn:${isbn13}`;
@@ -278,7 +329,7 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
       const workUri = firstClaimString(edition, 'wdt:P629');
       let work = workUri ? entities[workUri] : undefined;
 
-      // Si l'œuvre ou ses relations (P179 série, P50 auteurs) ne sont pas encore dans le lot, les récupérer
+      // Si l'œuvre ou ses relations (P179 série, P50/P58/P110 auteurs) ne sont pas encore dans le lot, les récupérer
       if (workUri && !work) {
         const extra = await fetchEntitiesRaw([workUri]);
         Object.assign(entities, extra.entities);
@@ -286,19 +337,17 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
       }
 
       const seriesUri = firstClaimString(work, 'wdt:P179');
-      const authorUris = claimStrings(work ?? edition, 'wdt:P50');
       const publisherUri = firstClaimString(edition, 'wdt:P123');
+      const editionAuthorUris = claimStrings(edition, 'wdt:P50');
 
-      const missingRelatives = [seriesUri, publisherUri, ...authorUris].filter(
-        (u): u is string => Boolean(u && !entities[u])
-      );
-      if (missingRelatives.length > 0) {
-        const rel = await fetchEntitiesRaw(missingRelatives);
-        Object.assign(entities, rel.entities);
-      }
+      await hydrateWorkRelatives(entities, workUri ? [workUri] : [], [
+        seriesUri,
+        publisherUri,
+        ...editionAuthorUris
+      ]);
 
       const series = seriesUri ? entities[seriesUri] : undefined;
-      const authors = authorUris.map((u) => pickLabel(entities[u]?.labels)).filter(Boolean);
+      const creators = extractWorkCreators(entities, work ?? edition);
       const publisher = publisherUri ? pickLabel(entities[publisherUri]?.labels) || undefined : undefined;
 
       const title = cleanTitle(
@@ -323,9 +372,10 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
         volumeNumber: volumeNumber || undefined,
         wikidataSeriesQid: extractWikidataQid(seriesUri),
         inventaireSeriesUri: seriesUri,
-        authors,
-        scriptwriters: [],
-        illustrators: [],
+        authors: creators.authors,
+        scriptwriters: creators.scriptwriters,
+        illustrators: creators.illustrators,
+        colorists: creators.colorists,
         publisher,
         publishYear: publishYear || undefined,
         pageCount,
@@ -406,6 +456,8 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
         fetchEntitiesRaw(targetWorkUris),
         resolveEditionsForWorks(targetWorkUris, 4)
       ]);
+      // Symétrie stricte avec lookupByIsbn : résoudre les noms de séries (P179) et d'auteurs/dessinateurs (P50/P58/P110)
+      await hydrateWorkRelatives(entities, targetWorkUris);
       const out: SourceCandidateRecord[] = [];
 
       for (const workUri of targetWorkUris) {
@@ -420,20 +472,23 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
 
         const seriesUri = firstClaimString(work, 'wdt:P179');
         const seriesName = seriesUri ? cleanSeriesName(pickLabel(entities[seriesUri]?.labels)) : undefined;
-        const authors = claimStrings(work, 'wdt:P50')
-          .map((u) => pickLabel(entities[u]?.labels))
-          .filter(Boolean);
+        const creators = extractWorkCreators(entities, work);
 
         out.push({
           source: 'inventaire',
           isbn13,
           title,
           seriesName: seriesName || undefined,
+          seriesLinkKind: seriesName ? 'graph_p179' : undefined,
           volumeNumber: normalizeSeriesNumber(firstClaimString(work, 'wdt:P1545')) || undefined,
-          authors,
-          scriptwriters: [],
-          illustrators: [],
+          wikidataSeriesQid: extractWikidataQid(seriesUri),
+          inventaireSeriesUri: seriesUri,
+          authors: creators.authors,
+          scriptwriters: creators.scriptwriters,
+          illustrators: creators.illustrators,
+          colorists: creators.colorists,
           publishYear: cleanPublishDate(firstClaimString(work, 'wdt:P577') || '') || undefined,
+          language: isbn13.startsWith('9782') || isbn13.startsWith('97910') ? 'fr' : undefined,
           rawSubjects: [],
           wikidataWorkQid: extractWikidataQid(workUri),
           inventaireWorkUri: workUri,
@@ -463,6 +518,7 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
         fetchEntitiesRaw(workUris),
         resolveEditionsForWorks(workUris, 10)
       ]);
+      await hydrateWorkRelatives(entities, workUris);
       const works: GraphSeriesWork[] = [];
 
       for (const workUri of workUris) {
@@ -485,9 +541,8 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
         const title = cleanTitle(work.labels?.fr || resolvedEd?.frTitle || pickLabel(work.labels));
         if (!title) continue;
 
-        const authorNames = claimStrings(work, 'wdt:P50')
-          .map((u) => pickLabel(entities[u]?.labels))
-          .filter(Boolean);
+        const creators = extractWorkCreators(entities, work);
+        const authorNames = creators.authors;
 
         const rawWorkCover = resolveInvImageUrl(work) ?? null;
         const safeWorkCover =

@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { SeriesView } from '../../../shared/types/domain.types';
+import { formatCompactAuthors } from '../../../shared/bibliographic/text-normalize.util';
 import { t } from '../../../shared/locales';
 
 const props = withDefaults(
@@ -25,6 +26,8 @@ const progressPercent = computed(() => {
   const total = Math.max(1, props.series.knownVolumesCount);
   return Math.min(100, Math.round((props.series.ownedCount / total) * 100));
 });
+
+const authorMeta = computed(() => formatCompactAuthors(props.series.primaryAuthors, '', 2));
 </script>
 
 <template>
@@ -51,8 +54,12 @@ const progressPercent = computed(() => {
 
     <div class="series-card__body" :class="{ 'series-card__body--selectable': selectable }">
       <h3 class="series-card__title">{{ series.canonicalName }}</h3>
-      <p v-if="series.primaryAuthors.length > 0" class="ds-text-muted">
-        {{ series.primaryAuthors.slice(0, 2).join(', ') }}
+      <p
+        v-if="authorMeta.display"
+        class="ds-text-muted series-card__authors"
+        :title="authorMeta.full"
+      >
+        {{ authorMeta.display }}
       </p>
       <div class="series-card__progress-row">
         <span class="ds-badge ds-badge--accent">
@@ -151,6 +158,18 @@ const progressPercent = computed(() => {
   font-size: 0.98rem;
   font-weight: 700;
   color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.series-card__authors {
+  font-size: 0.82rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .series-card__bar {

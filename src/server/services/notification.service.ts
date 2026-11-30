@@ -69,6 +69,26 @@ function getLocalPartsInTimezone(date: Date, timezone: string): {
   }
 }
 
+/**
+ * Vérifie qu'une année de parution correspond bien à une nouveauté récente :
+ * - Année obligatoire (un tome sans année ou d'une ancienne année ex. 2004 n'est jamais une nouveauté) ;
+ * - En début d'année (janvier à mars), accepte `année - 1`, `année` ou `année + 1` (à paraître) ;
+ * - Le reste de l'année (avril à décembre), accepte uniquement `année` ou `année + 1`.
+ */
+export function isRecentReleaseYear(publishYear: string | null | undefined, nowDate = new Date()): boolean {
+  if (!publishYear) return false;
+  const match = String(publishYear).trim().match(/\b((?:19|20)\d{2})\b/);
+  if (!match) return false;
+  const year = parseInt(match[1], 10);
+  if (!Number.isFinite(year)) return false;
+
+  const currentYear = nowDate.getUTCFullYear();
+  const isEarlyYear = nowDate.getUTCMonth() <= 2; // janvier, février, mars
+  const minYear = isEarlyYear ? currentYear - 1 : currentYear;
+  const maxYear = currentYear + 1;
+  return year >= minYear && year <= maxYear;
+}
+
 export class NotificationService {
   private readonly config: ServerConfig;
   private readonly notifRepo: NotificationRepository;
@@ -246,13 +266,22 @@ export class NotificationService {
   }
 
   /**
-   * Vérifie les sorties sur toutes les séries suivies par un foyer (expansion Graphe/BnF + anti-faux-positifs intégrales).
+   * Vérifie les sorties sur toutes les séries suivies par un foyer :
+   * - Baseline silencieuse : le 1er enrichissement d'une série (`is_complete_expanded === 0`) ne crée aucune alerte ;
+   * - Delta strict : seuls les tomes nouvellement apparus après l'enrichissement initial (ou ajoutés au catalogue
+   *   après le début du suivi du foyer) sont candidats ;
+   * - Sécurité date de parution : année en cours (ou année - 1 uniquement en début d'année janv.–mars), jamais de vieux tomes ;
+   * - Zéro faux positif sur les tomes déjà possédés, couverts par une intégrale, ou les rééditions intégrales.
    */
-  async checkReleasesForLibrary(libraryId: string): Promise<{ checkedSeriesCount: number; newAlertsCount: number }> {
+  async checkReleasesForLibrary(
+    libraryId: string,
+    nowDate = new Date()
+  ): Promise<{ checkedSeriesCount: number; newAlertsCount: number }> {
     const libRows = this.libraryRepo.listLibraryBooks(libraryId);
     const ownedRows = libRows.filter((r) => r.status === 'owned' && !r.deleted_at);
 
     const followedSeriesIds = new Set<string>();
+    const firstFollowedAtBySeries = new Map<string, string>();
     const ownedViews: BookView[] = [];
 
     for (const lr of ownedRows) {
@@ -260,18 +289,35 @@ export class NotificationService {
       if (!br) continue;
       const mv = this.ingestionService.buildMergedBookView(br, lr);
       ownedViews.push(mv);
-      if (mv.seriesId) followedSeriesIds.add(mv.seriesId);
+      if (mv.seriesId) {
+        followedSeriesIds.add(mv.seriesId);
+        const prev = firstFollowedAtBySeries.get(mv.seriesId);
+        const addedAt = lr.added_at || lr.updated_at;
+        if (!prev || addedAt < prev) {
+          firstFollowedAtBySeries.set(mv.seriesId, addedAt);
+        }
+      }
     }
 
     const ownedIntegrals = ownedViews.filter((b) => b.isIntegral && b.includedVolumes.length > 0);
     let newAlertsCount = 0;
-    const now = new Date().toISOString();
+    const now = nowDate.toISOString();
 
     for (const seriesId of followedSeriesIds) {
+      const seriesBefore = this.catalogRepo.findSeriesById(seriesId);
+      const wasAlreadyExpanded = Boolean(seriesBefore && seriesBefore.is_complete_expanded === 1);
+      const bookIdsBefore = new Set(this.catalogRepo.listBooksBySeriesId(seriesId).map((b) => b.id));
+
       await this.seriesGraphService.expandSeriesByGraph(seriesId);
+
+      // Le 1er enrichissement établit la baseline des tomes déjà existants : ce ne sont pas des nouveautés !
+      if (!wasAlreadyExpanded) {
+        continue;
+      }
 
       // Calcule le numéro max possédé dans la série (incluant les tomes couverts par intégrales)
       const seriesBooks = this.catalogRepo.listBooksBySeriesId(seriesId);
+      const bookCreatedAtById = new Map(seriesBooks.map((br) => [br.id, br.created_at]));
       const mergedSeriesBooks = seriesBooks.map((br) =>
         this.ingestionService.buildMergedBookView(br, this.libraryRepo.findLibraryBook(libraryId, br.id))
       );
@@ -288,11 +334,28 @@ export class NotificationService {
         }
       }
 
+      const firstFollowedAt = firstFollowedAtBySeries.get(seriesId) ?? null;
+      const graceThresholdMs = firstFollowedAt ? new Date(firstFollowedAt).getTime() + 5 * 60 * 1000 : null;
+
       for (const candidate of annotated) {
-        // Jamais d'alerte sur un livre déjà possédé (directement OU couvert par une intégrale possédée)
-        if (candidate.ownershipStatus === 'owned' || candidate.ownedViaIntegral) continue;
-        // On alerte sur les tomes suivants (> maxOwnedVol) ou sur les tomes sans numéro non possédés
+        // Jamais d'alerte sur un livre déjà possédé (directement OU couvert par une intégrale possédée) ni sur une intégrale
+        if (candidate.ownershipStatus === 'owned' || candidate.ownedViaIntegral || candidate.isIntegral) continue;
+        // On alerte uniquement sur les tomes suivants (> maxOwnedVol) ou sans numéro
         if (maxOwnedVol > 0 && candidate.volumeNumber !== null && candidate.volumeNumber <= maxOwnedVol) {
+          continue;
+        }
+        // Sécurité absolue sur la date de sortie : année en cours (ou année - 1 en début d'année janv.–mars)
+        if (!isRecentReleaseYear(candidate.publishYear, nowDate)) {
+          continue;
+        }
+
+        // Delta strict : nouvellement découvert lors de cette passe OU créé au catalogue après la mise en suivi du foyer
+        const newlyDiscoveredNow = !bookIdsBefore.has(candidate.id);
+        const createdAtRaw = bookCreatedAtById.get(candidate.id);
+        const createdAtMs = createdAtRaw ? new Date(createdAtRaw).getTime() : NaN;
+        const createdAfterFollow =
+          graceThresholdMs !== null && Number.isFinite(createdAtMs) && createdAtMs > graceThresholdMs;
+        if (!newlyDiscoveredNow && !createdAfterFollow) {
           continue;
         }
 

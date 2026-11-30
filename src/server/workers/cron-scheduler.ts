@@ -149,7 +149,7 @@ export class CronScheduler {
 
     await runWithRequestPriority('low', async () => {
       for (const libId of libraryIds) {
-        const res = await this.notificationService.checkReleasesForLibrary(libId);
+        const res = await this.notificationService.checkReleasesForLibrary(libId, nowDate);
         newAlertsCount += res.newAlertsCount;
       }
     });

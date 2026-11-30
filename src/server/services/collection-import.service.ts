@@ -502,9 +502,12 @@ export class CollectionImportService {
       if (!prev) return false;
       const cur = rowSignature(row);
       const sameTitle = Boolean(prev.titleKey && cur.titleKey && prev.titleKey === cur.titleKey);
-      const sameVol = prev.volKey === cur.volKey;
-      // Doublon exact volontaire dans le fichier -> autorisé ; titres ou tomes distincts -> collision à rejeter !
-      if (sameTitle && sameVol) return false;
+      const sameVol = Boolean(prev.volKey && cur.volKey && prev.volKey === cur.volKey);
+      const bothEmptyVol = !prev.volKey && !cur.volKey;
+      // Doublon exact volontaire dans le fichier (y compris 1 ligne sans titre + 1 ligne titrée du même tome) -> autorisé ;
+      // titres ou tomes distincts -> collision à rejeter !
+      if (sameTitle && (sameVol || bothEmptyVol)) return false;
+      if (sameVol && (!prev.titleKey || !cur.titleKey)) return false;
       return true;
     };
 

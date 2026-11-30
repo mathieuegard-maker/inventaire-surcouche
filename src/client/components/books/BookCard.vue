@@ -3,6 +3,7 @@
 import { computed } from 'vue';
 import type { BookView } from '../../../shared/types/domain.types';
 import { formatIntegralRangeLabel } from '../../../shared/bibliographic/integral.util';
+import { formatCompactAuthors } from '../../../shared/bibliographic/text-normalize.util';
 import { t } from '../../../shared/locales';
 
 const props = withDefaults(
@@ -24,8 +25,8 @@ const emit = defineEmits<{
   (e: 'open', bookId: string): void;
 }>();
 
-const authorLine = computed(() =>
-  props.book.authors.length > 0 ? props.book.authors.join(', ') : t('app.unknownAuthor')
+const authorMeta = computed(() =>
+  formatCompactAuthors(props.book.authors, t('app.unknownAuthor'), 2)
 );
 
 const volumeBadge = computed(() => {
@@ -86,7 +87,7 @@ const volumeBadge = computed(() => {
 
         <h3 class="book-card__title">{{ book.title }}</h3>
         <p v-if="book.seriesName" class="book-card__series">{{ book.seriesName }}</p>
-        <p class="ds-text-muted book-card__author">{{ authorLine }}</p>
+        <p class="ds-text-muted book-card__author" :title="authorMeta.full">{{ authorMeta.display }}</p>
 
         <p v-if="showWishedBy && book.wishedByName" class="ds-text-muted book-card__wished-by">
           {{ t('wishlist.wishedBy', { name: book.wishedByName }) }}
@@ -230,9 +231,18 @@ const volumeBadge = computed(() => {
   font-size: 0.84rem;
   font-weight: 600;
   color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.book-card__author,
+.book-card__author {
+  font-size: 0.82rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .book-card__wished-by {
   font-size: 0.82rem;
 }

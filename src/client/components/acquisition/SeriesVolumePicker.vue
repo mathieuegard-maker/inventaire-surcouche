@@ -196,8 +196,16 @@ function unselectAllVolumes(): void {
             <span v-if="ignored" class="ds-badge">{{ t('scan.voice.ignoredBadge') }}</span>
           </div>
 
-          <p v-if="activeOption?.authors.length" class="ds-text-muted svp-meta">
-            {{ activeOption.authors.join(', ') }}
+          <p
+            v-if="activeOption?.authors.length"
+            class="ds-text-muted svp-meta svp-meta--truncate"
+            :title="activeOption.authors.join(', ')"
+          >
+            {{
+              activeOption.authors.length > 2
+                ? `${activeOption.authors.slice(0, 2).join(', ')}, …`
+                : activeOption.authors.join(', ')
+            }}
           </p>
           <p v-if="seriesOptions.length === 1 && activeOption" class="ds-text-muted svp-meta">
             {{ formatSeriesOptionMeta(activeOption) }}
@@ -508,6 +516,12 @@ function unselectAllVolumes(): void {
 .svp-hint {
   margin: 0;
   font-size: 0.84rem;
+}
+
+.svp-meta--truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .svp-hint {

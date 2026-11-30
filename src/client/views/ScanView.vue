@@ -1723,9 +1723,32 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
           </div>
         </div>
 
-        <div v-if="scanStore.searchExternalBooks.length > 0" class="ds-stack">
-          <h2>{{ t('scan.searchExternalHeader', { count: scanStore.searchExternalBooks.length }) }}</h2>
-          <div class="ds-stack--sm">
+        <component
+          :is="
+            scanStore.searchSeriesDiscovery && scanStore.searchSeriesDiscovery.options.length > 0
+              ? 'details'
+              : 'div'
+          "
+          v-if="scanStore.searchExternalBooks.length > 0"
+          :class="
+            scanStore.searchSeriesDiscovery && scanStore.searchSeriesDiscovery.options.length > 0
+              ? 'ds-card ds-accordion'
+              : 'ds-stack'
+          "
+        >
+          <summary v-if="scanStore.searchSeriesDiscovery && scanStore.searchSeriesDiscovery.options.length > 0">
+            {{ t('scan.searchExternalCollapsedBtn', { count: scanStore.searchExternalBooks.length }) }}
+          </summary>
+          <h2 v-else>{{ t('scan.searchExternalHeader', { count: scanStore.searchExternalBooks.length }) }}</h2>
+
+          <div
+            class="ds-stack--sm"
+            :class="{
+              'ds-accordion__body': Boolean(
+                scanStore.searchSeriesDiscovery && scanStore.searchSeriesDiscovery.options.length > 0
+              )
+            }"
+          >
             <div
               v-for="hit in scanStore.searchExternalBooks"
               :key="hit.isbn13"
@@ -1748,7 +1771,9 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
                 <p class="ds-text-muted">
                   <span v-if="hit.seriesName">{{ hit.seriesName }}</span>
                   <span v-if="hit.volumeNumber && !hit.isIntegral"> T.{{ hit.volumeNumber }}</span>
-                  <span v-if="hit.authors.length > 0"> · {{ hit.authors.join(', ') }}</span>
+                  <span v-if="hit.authors.length > 0">
+                    · {{ hit.authors.length > 2 ? `${hit.authors.slice(0, 2).join(', ')}, …` : hit.authors.join(', ') }}
+                  </span>
                   <span v-if="hit.publisher"> · {{ hit.publisher }}</span>
                   <span> · {{ hit.isbn13 }}</span>
                 </p>
@@ -1763,7 +1788,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
               </button>
             </div>
           </div>
-        </div>
+        </component>
       </template>
     </div>
 

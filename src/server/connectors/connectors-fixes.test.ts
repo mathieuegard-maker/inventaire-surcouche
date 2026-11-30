@@ -1065,4 +1065,71 @@ describe('Connecteurs V2 — Corrections terrain (Inventaire, Gemini)', () => {
     expect(rec?.title).toBe('Ailleurs - Tome 1');
     expect(rec?.publisher).toBe('Delcourt');
   });
+
+  it('v2.21.0: inventaire.searchByText hydrate symétriquement auteurs (P50/P58/P110) et série (P179) comme lookupByIsbn', async () => {
+    const mockFetch = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      const url = String(input);
+      if (url.includes('/api/search?')) {
+        return new Response(
+          JSON.stringify({
+            results: [{ uri: 'inv:work_luc_6', label: 'Le secret des sept lumières' }]
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('action=reverse-claims&property=wdt:P629')) {
+        return new Response(JSON.stringify({ uris: ['isbn:9782803602551'] }), { status: 200 });
+      }
+      if (url.includes('action=by-uris') && url.includes('inv%3Awork_luc_6')) {
+        return new Response(
+          JSON.stringify({
+            entities: {
+              'inv:work_luc_6': {
+                uri: 'inv:work_luc_6',
+                labels: { fr: 'Le secret des sept lumières' },
+                claims: {
+                  'wdt:P179': ['wd:Q1296330'],
+                  'wdt:P1545': ['6'],
+                  'wdt:P58': ['wd:Q462483'],
+                  'wdt:P110': ['wd:Q538509']
+                }
+              }
+            }
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('action=by-uris')) {
+        return new Response(
+          JSON.stringify({
+            entities: {
+              'wd:Q1296330': { uri: 'wd:Q1296330', labels: { fr: 'Luc Orient' }, claims: {} },
+              'wd:Q462483': { uri: 'wd:Q462483', labels: { fr: 'Greg' }, claims: {} },
+              'wd:Q538509': { uri: 'wd:Q538509', labels: { fr: 'Eddy Paape' }, claims: {} }
+            }
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const http = new HttpClient({ fetchImpl: mockFetch as typeof fetch });
+    const inv = createInventaireConnector(http);
+    const hits = await inv.searchByText!('Le secret des sept lumières', 4);
+    expect(hits).toHaveLength(1);
+    expect(hits[0].isbn13).toBe('9782803602551');
+    expect(hits[0].seriesName).toBe('Luc Orient');
+    expect(hits[0].volumeNumber).toBe('6');
+    expect(hits[0].authors).toEqual(['Greg', 'Eddy Paape']);
+    expect(hits[0].scriptwriters).toEqual(['Greg']);
+    expect(hits[0].illustrators).toEqual(['Eddy Paape']);
+
+    const { formatCompactAuthors, normalizeSeriesNumber } = await import('../../shared/bibliographic/text-normalize.util');
+    expect(normalizeSeriesNumber('(1)')).toBe('1');
+    expect(formatCompactAuthors(['A', 'B', 'C', 'D'], '', 2)).toEqual({
+      display: 'A, B, …',
+      full: 'A, B, C, D'
+    });
+  });
 });

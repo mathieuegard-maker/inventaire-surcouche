@@ -10,6 +10,7 @@ import { SqliteDatabaseAdapter } from '../db/sqlite.adapter';
 import { applySqlMigrations } from '../db/migrator';
 import { loadServerConfig } from '../config';
 import { createApp } from '../app';
+import { isRecentReleaseYear } from '../services/notification.service';
 import type { BibliographicConnectors } from '../connectors/types';
 import type { MailSender } from '../connectors/resend.connector';
 import type { WebPushSender } from '../connectors/webpush.connector';
@@ -82,15 +83,37 @@ describe('Jalon 6 — Séries, Auteurs, Nouveautés & CRON Calendaire Idempotent
               wikidataQid: 'Q999002',
               authors: ['Auteur Saga'],
               isbn13s: [],
+              publishYear: '2026',
               source: 'wikidata'
             },
             {
-              title: 'Tome 4 (vraie nouveauté)',
+              title: 'Tome 4 (vraie nouveauté 2026)',
               volumeNumber: 4,
               volumeLabel: '4',
               wikidataQid: 'Q999004',
               authors: ['Auteur Saga'],
               isbn13s: [],
+              publishYear: '2026',
+              source: 'wikidata'
+            },
+            {
+              title: 'Tome 5 (ancien album 2004, jamais nouveauté)',
+              volumeNumber: 5,
+              volumeLabel: '5',
+              wikidataQid: 'Q999005',
+              authors: ['Auteur Saga'],
+              isbn13s: [],
+              publishYear: '2004',
+              source: 'wikidata'
+            },
+            {
+              title: 'Tome 6 (sans date de sortie, ignoré)',
+              volumeNumber: 6,
+              volumeLabel: '6',
+              wikidataQid: 'Q999006',
+              authors: ['Auteur Saga'],
+              isbn13s: [],
+              publishYear: null,
               source: 'wikidata'
             }
           ];
@@ -366,7 +389,11 @@ describe('Jalon 6 — Séries, Auteurs, Nouveautés & CRON Calendaire Idempotent
       })
     });
     const createdBody = (await created.json()) as { book: { seriesId: string } };
-    db.run('UPDATE series SET wikidata_qid = ? WHERE id = ?', ['Q999999', createdBody.book.seriesId]);
+    // Série déjà initialement enrichie (baseline établie) -> toute apparition ultérieure d'un tome récent est une vraie nouveauté
+    db.run('UPDATE series SET wikidata_qid = ?, is_complete_expanded = 1 WHERE id = ?', [
+      'Q999999',
+      createdBody.book.seriesId
+    ]);
 
     // Ajoute une couverture orpheline de > 40 jours et un vieux log > 40 jours
     const orphanCov = await appCtx.services.coverService.storeBufferAsWebp(await makePngBuffer(120, 40, 200));
@@ -1059,5 +1086,62 @@ describe('Jalon 6 — Séries, Auteurs, Nouveautés & CRON Calendaire Idempotent
     const alixSeries = pullAAfterAlix.series.find((s) => s.canonicalName === 'Alix');
     expect(alixSeries).toBeDefined();
     expect(alixSeries!.ownedCount).toBe(1);
+  });
+
+  it('n’émet aucune alerte lors du 1er enrichissement initial et filtre strictement par date récente (v2.21.0)', async () => {
+    // 1. Validation pure de isRecentReleaseYear : début d'année vs reste de l'année
+    const nov2026 = new Date('2026-11-30T12:00:00Z');
+    expect(isRecentReleaseYear('2026', nov2026)).toBe(true);
+    expect(isRecentReleaseYear('2027', nov2026)).toBe(true);
+    expect(isRecentReleaseYear('2025', nov2026)).toBe(false);
+    expect(isRecentReleaseYear('2004', nov2026)).toBe(false);
+    expect(isRecentReleaseYear(null, nov2026)).toBe(false);
+
+    const feb2027 = new Date('2027-02-10T12:00:00Z');
+    expect(isRecentReleaseYear('2026', feb2027)).toBe(true); // année - 1 acceptée en début d'année
+    expect(isRecentReleaseYear('2027', feb2027)).toBe(true);
+    expect(isRecentReleaseYear('2025', feb2027)).toBe(false);
+    expect(isRecentReleaseYear('2004', feb2027)).toBe(false);
+
+    // 2. Série pas encore enrichie (`is_complete_expanded = 0`) : le 1er passage établit la baseline -> 0 alerte même sur tome 2026 !
+    const reg = await appCtx.app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'BaselineTester',
+        email: 'baseline@biblio.test',
+        password: 'Password123',
+        gdprAccepted: true
+      })
+    });
+    const cookie = extractCookie(reg);
+    const created = await appCtx.app.request('/api/books/manual', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        title: 'Ma Saga T.1',
+        authors: ['Auteur Saga'],
+        seriesName: 'Ma Saga Baseline',
+        volumeNumber: 1,
+        oneShot: false,
+        expandSeries: false,
+        isIntegral: false,
+        includedVolumes: [],
+        ownershipStatus: 'owned'
+      })
+    });
+    const body = (await created.json()) as { book: { seriesId: string } };
+    db.run('UPDATE series SET wikidata_qid = ?, is_complete_expanded = 0 WHERE id = ?', [
+      'Q999999',
+      body.book.seriesId
+    ]);
+
+    const firstPass = await appCtx.services.notificationService.checkReleasesForLibrary(
+      appCtx.repos.libraryRepo.findLibraryByUserId(
+        appCtx.repos.userRepo.findByEmail('baseline@biblio.test')!.id
+      )!.id,
+      nov2026
+    );
+    expect(firstPass.newAlertsCount).toBe(0);
   });
 });

@@ -13,6 +13,7 @@ import {
   Split
 } from '@lucide/vue';
 import BookCard from '../components/books/BookCard.vue';
+import BookCreateForm, { type BookCreateFormInitial } from '../components/books/BookCreateForm.vue';
 import SeriesCard from '../components/books/SeriesCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
 import BaseModal from '../components/base/BaseModal.vue';
@@ -35,7 +36,8 @@ import {
   extractFilterFacets,
   type CompositeListFilters
 } from '../../shared/bibliographic/list-filter.util';
-import type { BookView, SeriesView } from '../../shared/types/domain.types';
+import { formatCompactAuthors } from '../../shared/bibliographic/text-normalize.util';
+import type { BookMainCategory, BookView, SeriesView } from '../../shared/types/domain.types';
 import { t } from '../../shared/locales';
 
 interface SeriesDetailResponse {
@@ -265,6 +267,85 @@ const progressPercent = computed(() => {
   return Math.min(100, Math.round((ownedBooks.value.length / total) * 100));
 });
 
+const addVolumeOpen = ref(false);
+
+const seriesAuthorsMeta = computed(() =>
+  formatCompactAuthors(series.value?.primaryAuthors ?? [], '', 4)
+);
+
+const addVolumeInitial = computed<BookCreateFormInitial>(() => {
+  const s = series.value;
+  if (!s) return {};
+
+  const pubCounts = new Map<string, number>();
+  const catCounts = new Map<BookMainCategory, number>();
+  const genreCounts = new Map<string, number>();
+  const authorCounts = new Map<string, number>();
+
+  for (const b of books.value) {
+    if (b.publisher?.trim()) {
+      pubCounts.set(b.publisher.trim(), (pubCounts.get(b.publisher.trim()) ?? 0) + 1);
+    }
+    if (b.mainCategory && b.mainCategory !== 'Autre') {
+      catCounts.set(b.mainCategory, (catCounts.get(b.mainCategory) ?? 0) + 1);
+    }
+    for (const g of b.genres) {
+      if (g.trim()) genreCounts.set(g.trim(), (genreCounts.get(g.trim()) ?? 0) + 1);
+    }
+    for (const a of b.authors) {
+      if (a.trim()) authorCounts.set(a.trim(), (authorCounts.get(a.trim()) ?? 0) + 1);
+    }
+  }
+
+  const topKey = <T,>(map: Map<T, number>): T | null => {
+    let best: T | null = null;
+    let max = 0;
+    for (const [k, cnt] of map.entries()) {
+      if (cnt > max) {
+        max = cnt;
+        best = k;
+      }
+    }
+    return best;
+  };
+
+  const defaultGenresSet = new Set(authStore.profile?.defaultGenres ?? []);
+  const prefillGenres = Array.from(genreCounts.entries())
+    .filter(([g]) => defaultGenresSet.size === 0 || defaultGenresSet.has(g))
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([g]) => g);
+
+  const fallbackAuthors = Array.from(authorCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([a]) => a);
+
+  return {
+    seriesId: s.id,
+    seriesName: s.canonicalName,
+    authors: s.primaryAuthors.length > 0 ? s.primaryAuthors : fallbackAuthors,
+    publisher: topKey(pubCounts),
+    mainCategory: topKey(catCounts) ?? 'BD',
+    genres: prefillGenres,
+    volumeNumber: '',
+    title: '',
+    oneShot: false,
+    expandSeries: false,
+    ownershipStatus: 'owned'
+  };
+});
+
+function openAddVolumeModal(): void {
+  actionsMenuOpen.value = false;
+  addVolumeOpen.value = true;
+}
+
+async function handleVolumeCreated(): Promise<void> {
+  addVolumeOpen.value = false;
+  await loadSeries();
+}
+
 function openAddIntegralModal(): void {
   actionsMenuOpen.value = false;
   newIntegralVolumes.value = [];
@@ -469,8 +550,12 @@ async function confirmGenres(genres: string[]): Promise<void> {
         <div class="series-head">
           <div class="series-head__titles">
             <h1>{{ series.canonicalName }}</h1>
-            <p v-if="series.primaryAuthors.length > 0" class="ds-text-muted series-head__authors">
-              {{ series.primaryAuthors.join(', ') }}
+            <p
+              v-if="seriesAuthorsMeta.display"
+              class="ds-text-muted series-head__authors"
+              :title="seriesAuthorsMeta.full"
+            >
+              {{ seriesAuthorsMeta.display }}
             </p>
           </div>
 
@@ -517,6 +602,16 @@ async function confirmGenres(genres: string[]): Promise<void> {
               >
                 <span>{{ t('series.otherEditionsOfFranchise') }} ({{ siblingCuts.length }})</span>
                 <Split :size="15" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                class="ds-menu-item"
+                role="menuitem"
+                @click="openAddVolumeModal"
+              >
+                <span>{{ t('series.addVolumeBtn') }}</span>
+                <Plus :size="15" aria-hidden="true" />
               </button>
 
               <button
@@ -763,6 +858,22 @@ async function confirmGenres(genres: string[]): Promise<void> {
       />
 
       <BaseModal
+        :open="addVolumeOpen"
+        :title="t('series.addVolumeModalTitle', { name: series.canonicalName })"
+        max-width="640px"
+        @close="addVolumeOpen = false"
+      >
+        <BookCreateForm
+          v-if="addVolumeOpen"
+          :initial="addVolumeInitial"
+          embedded
+          id-prefix="series-add-vol"
+          @created="handleVolumeCreated"
+          @cancel="addVolumeOpen = false"
+        />
+      </BaseModal>
+
+      <BaseModal
         :open="addIntegralOpen"
         :title="t('series.addIntegralModalTitle', { name: series.canonicalName })"
         @close="addIntegralOpen = false"
@@ -837,6 +948,9 @@ async function confirmGenres(genres: string[]): Promise<void> {
 
 .series-head__authors {
   margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .series-progress-meta {

@@ -781,11 +781,15 @@ export class PhotoAiService {
       }
     }
 
-    const entries = Array.from(buckets.values()).slice(0, 6);
+    // Jusqu'à 50 séries distinctes par photo, triées par nombre de tomes détectés décroissant
+    // afin que toutes les séries détectées sur une grande étagère bénéficient du sélecteur unifié.
+    const entries = Array.from(buckets.values())
+      .sort((a, b) => b.items.length - a.items.length)
+      .slice(0, 50);
     const groups: PhotoSeriesGroup[] = [];
 
-    for (let idx = 0; idx < entries.length; idx += 2) {
-      const slice = entries.slice(idx, idx + 2);
+    for (let idx = 0; idx < entries.length; idx += 3) {
+      const slice = entries.slice(idx, idx + 3);
       const settled = await Promise.all(
         slice.map(async (bucket): Promise<PhotoSeriesGroup | null> => {
           try {

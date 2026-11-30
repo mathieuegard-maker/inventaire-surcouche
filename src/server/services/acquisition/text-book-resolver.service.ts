@@ -751,7 +751,13 @@ export class TextBookResolverService {
       const tOverlap = tokenOverlapRatio(distinctiveTitleCore, optTitleFull);
       if (tOverlap < 0.7) return false;
       if (intent.allAuthorParts.length > 0) {
-        return opt.authors.length > 0 && matchesAuthorParts(opt);
+        if (opt.authors.length > 0) {
+          return matchesAuthorParts(opt);
+        }
+        // Si la source externe (ex. fiche œuvre Inventaire.io) omet totalement le champ auteur
+        // mais que le titre distinctif long (>= 10 car.) concorde quasiment à l'identique sur une édition FR,
+        // laisser passer afin que l'Étage 2 (SUDOC/BnF/Inventaire par ISBN) valide et complète les auteurs.
+        return tOverlap >= 0.85 && distinctiveTitleCore.length >= 10 && isFrenchCandidate(opt);
       }
       return true;
     };

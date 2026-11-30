@@ -50,9 +50,9 @@ export function isLatinScriptLabel(raw?: string | null): boolean {
 export function normalizeSeriesNumber(raw?: string | number | null): string {
   if (raw === undefined || raw === null) return '';
   const cleaned = String(raw)
-    .replace(/^\[|\]$/g, '')
+    .replace(/^[\[(]|[\])]$/g, '')
     .replace(/^(?:tome|vol\.?|volume|t\.?|n°|#)\s*/i, '')
-    .replace(/^\[|\]$/g, '')
+    .replace(/^[\[(]|[\])]$/g, '')
     .replace(/\.$/, '')
     .trim();
   if (!cleaned || cleaned.length > 12 || /\s/.test(cleaned) || !/[a-z0-9]/i.test(cleaned)) return '';
@@ -320,4 +320,26 @@ export function allEditionTokensPresent(haystack: string, needle: string): boole
   const needleTokens = filtered.length > 0 ? filtered : rawNeedleTokens;
   if (needleTokens.length === 0) return false;
   return needleTokens.every((tok) => hayTokens.has(tok));
+}
+
+/**
+ * Formate de manière compacte une liste d'auteurs pour les cartes / bulles de présentation (notamment sur PC)
+ * afin d'éviter d'étirer les cartes lorsque beaucoup d'auteurs sont présents :
+ * affiche au maximum `maxShown` auteurs suivis de `, …`, tout en retournant la liste complète pour `title`.
+ */
+export function formatCompactAuthors(
+  authors: string[] | null | undefined,
+  fallback = '',
+  maxShown = 2
+): { display: string; full: string } {
+  const clean = (authors ?? []).map((a) => a.trim()).filter(Boolean);
+  if (clean.length === 0) return { display: fallback, full: fallback };
+  const full = clean.join(', ');
+  if (clean.length <= maxShown) {
+    return { display: full, full };
+  }
+  return {
+    display: `${clean.slice(0, maxShown).join(', ')}, …`,
+    full
+  };
 }
