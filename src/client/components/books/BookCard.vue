@@ -86,7 +86,15 @@ const volumeBadge = computed(() => {
         </div>
 
         <h3 class="book-card__title">{{ book.title }}</h3>
-        <p v-if="book.seriesName" class="book-card__series">{{ book.seriesName }}</p>
+        <router-link
+          v-if="book.seriesName && book.seriesId"
+          :to="`/series/${encodeURIComponent(book.seriesId)}`"
+          class="book-card__series book-card__series--link"
+          @click.stop
+        >
+          {{ book.seriesName }}
+        </router-link>
+        <p v-else-if="book.seriesName" class="book-card__series">{{ book.seriesName }}</p>
         <p class="ds-text-muted book-card__author" :title="authorMeta.full">{{ authorMeta.display }}</p>
 
         <p v-if="showWishedBy && book.wishedByName" class="ds-text-muted book-card__wished-by">
@@ -144,6 +152,12 @@ const volumeBadge = computed(() => {
   display: flex;
   gap: var(--space-3);
   cursor: pointer;
+}
+
+/* Élévation ciblée des contrôles interactifs imbriqués dans la carte (lien série, boutons) */
+.book-card__main :is(a, button) {
+  position: relative;
+  z-index: 1;
 }
 
 .book-card__cover {
@@ -234,6 +248,20 @@ const volumeBadge = computed(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.book-card__series--link {
+  display: inline-block;
+  align-self: flex-start;
+  max-width: 100%;
+  text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+
+.book-card__series--link:hover,
+.book-card__series--link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .book-card__author {

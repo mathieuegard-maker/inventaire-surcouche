@@ -53,3 +53,9 @@ export const manualBookMatchMergeSchema = z.object({
   targetIsbn13: z.string().trim().min(10).max(20).optional(),
   overrides: libraryBookOverridePatchSchema.optional()
 });
+
+export const mergeBooksSchema = z.object({
+  keepBookId: z.string().trim().min(1).max(80),
+  dropBookId: z.string().trim().min(1).max(80),
+  overrides: libraryBookOverridePatchSchema.optional()
+});

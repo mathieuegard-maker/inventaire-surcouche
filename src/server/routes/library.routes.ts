@@ -7,7 +7,8 @@ import {
   batchGenresSchema,
   batchStatusSchema,
   libraryBookOverridePatchSchema,
-  manualBookMatchMergeSchema
+  manualBookMatchMergeSchema,
+  mergeBooksSchema
 } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
 import type { LibraryService } from '../services/library.service';
@@ -41,6 +42,19 @@ export function createLibraryRoutes(deps: {
       libraryId: auth.libraryId,
       bookIds: body.bookIds,
       genres: body.genres
+    });
+    return c.json({ ok: true, ...result });
+  });
+
+  router.post('/books/merge', zValidator('json', mergeBooksSchema), (c) => {
+    const auth = c.get('auth')!;
+    const body = c.req.valid('json');
+    const result = deps.libraryService.mergeBooksForLibrary({
+      libraryId: auth.libraryId,
+      userId: auth.userId,
+      keepBookId: body.keepBookId,
+      dropBookId: body.dropBookId,
+      overrides: body.overrides
     });
     return c.json({ ok: true, ...result });
   });

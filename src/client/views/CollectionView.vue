@@ -12,6 +12,7 @@ import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
 import LendModal from '../components/modals/LendModal.vue';
 import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
 import SeriesMergeModal from '../components/modals/SeriesMergeModal.vue';
+import MergeBooksModal from '../components/modals/MergeBooksModal.vue';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
@@ -39,6 +40,7 @@ const deleteModalOpen = ref(false);
 const lendModalOpen = ref(false);
 const genreModalOpen = ref(false);
 const mergeSeriesModalOpen = ref(false);
+const mergeBooksModalOpen = ref(false);
 const modalBusy = ref(false);
 
 const sortOptions = computed(() => [
@@ -428,9 +430,18 @@ onBeforeUnmount(() => {
     <BatchActionBar
       v-else
       :selected-books="selectedBooks"
+      show-merge-books
       @action="handleBatchAction"
       @open-genres="genreModalOpen = true"
+      @open-merge-books="mergeBooksModalOpen = true"
       @clear="clearSelection"
+    />
+
+    <MergeBooksModal
+      :open="mergeBooksModalOpen"
+      :books="selectedBooks"
+      @close="mergeBooksModalOpen = false"
+      @merged="clearSelection"
     />
 
     <SeriesMergeModal

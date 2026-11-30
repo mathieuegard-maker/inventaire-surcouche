@@ -22,11 +22,13 @@ const props = withDefaults(
     customCount?: number;
     showAttachSeries?: boolean;
     showExcludeSeries?: boolean;
+    showMergeBooks?: boolean;
   }>(),
   {
     selectedBooks: () => [],
     showAttachSeries: false,
-    showExcludeSeries: false
+    showExcludeSeries: false,
+    showMergeBooks: false
   }
 );
 
@@ -34,6 +36,7 @@ const emit = defineEmits<{
   (e: 'action', action: BatchActionType): void;
   (e: 'open-genres'): void;
   (e: 'open-attach-series'): void;
+  (e: 'open-merge-books'): void;
   (e: 'exclude-series'): void;
   (e: 'clear'): void;
 }>();
@@ -81,6 +84,14 @@ const allBuiltinActions = computed<BuiltinActionItem[]>(() => {
       label: `${t('batch.wish')} (${s.eligibleCounts.ADD_WISH})`,
       variant: 'default',
       run: () => emit('action', 'ADD_WISH')
+    });
+  }
+  if (props.showMergeBooks && s.count === 2) {
+    items.push({
+      key: 'MERGE_BOOKS',
+      label: t('batch.mergeTwoBooks'),
+      variant: 'default',
+      run: () => emit('open-merge-books')
     });
   }
   if (props.showAttachSeries && s.count > 0) {

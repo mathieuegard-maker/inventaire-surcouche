@@ -624,6 +624,25 @@ export const useLibraryStore = defineStore('library', () => {
     }
   }
 
+  async function mergeBooks(input: {
+    keepBookId: string;
+    dropBookId: string;
+    overrides?: LibraryBookOverrides;
+  }): Promise<{ keepBookId: string; dropBookId: string; book: BookView }> {
+    const res = await apiRequest<{ ok: true; keepBookId: string; dropBookId: string; book: BookView }>(
+      '/api/library/books/merge',
+      {
+        method: 'POST',
+        body: input
+      }
+    );
+    await localDb.mirror_books.delete(input.dropBookId).catch(() => {});
+    await localDb.mirror_books.put(res.book);
+    books.value = [...books.value.filter((b) => b.id !== input.dropBookId && b.id !== res.book.id), res.book];
+    await syncNow({ forceFullPull: true });
+    return { keepBookId: res.keepBookId, dropBookId: res.dropBookId, book: res.book };
+  }
+
   async function muteManualMatch(manualBookId: string): Promise<void> {
     await apiRequest<{ ok: true }>(
       `/api/library/manual-matches/${encodeURIComponent(manualBookId)}/mute`,
@@ -684,6 +703,7 @@ export const useLibraryStore = defineStore('library', () => {
     previewSeriesEditionCovers,
     applySeriesEditionCovers,
     resolveIsbnPreview,
-    createManualBook
+    createManualBook,
+    mergeBooks
   };
 });

@@ -1303,55 +1303,15 @@ export class LibraryService {
 
     if (newBook.id !== input.oldBookId) {
       const now = new Date().toISOString();
-      const householdUserIds = new Set<string>([
-        input.userId,
-        ...this.libraryRepo.listMembers(input.libraryId).map((m) => m.user_id)
-      ]);
-
       this.db.transaction(() => {
-        if (targetStatus === 'wish' && oldLib?.wished_by_user_id) {
-          this.libraryRepo.upsertLibraryBookStatusLww({
-            libraryId: input.libraryId,
-            bookId: newBook!.id,
-            status: 'wish',
-            wishedByUserId: oldLib.wished_by_user_id,
-            timestamp: now
-          });
-        }
-
-        // Transférer un éventuel prêt actif vers le nouveau livre
-        this.loanRepo.transferActiveLoans(input.libraryId, input.oldBookId, newBook!.id, now);
-
-        // Transférer une éventuelle réservation cadeau anti-spoiler sur la wishlist
-        if (targetStatus === 'wish') {
-          this.socialRepo?.transferReservationForBook(input.libraryId, input.oldBookId, newBook!.id);
-        }
-
-        // Transférer l'état de lecture individuel de TOUS les membres du foyer (sans écraser un état déjà saisi)
-        for (const oldReading of this.readingRepo.listByBook(input.oldBookId)) {
-          if (!householdUserIds.has(oldReading.user_id)) continue;
-          const existingNewReading = this.readingRepo.findByUserAndBook(oldReading.user_id, newBook!.id);
-          if (
-            !existingNewReading &&
-            (oldReading.status !== 'none' || oldReading.rating > 0 || oldReading.notes.trim().length > 0)
-          ) {
-            this.readingRepo.upsertReadingState({
-              userId: oldReading.user_id,
-              bookId: newBook!.id,
-              status: oldReading.status,
-              rating: oldReading.rating,
-              notes: oldReading.notes,
-              timestamp: now
-            });
-          }
-        }
-
-        // Retirer l'ancien livre du foyer (Couche 3)
-        this.libraryRepo.upsertLibraryBookStatusLww({
+        this.transferBookHouseholdDataInTx({
           libraryId: input.libraryId,
-          bookId: input.oldBookId,
-          status: 'none',
-          timestamp: now
+          userId: input.userId,
+          fromBookId: input.oldBookId,
+          toBookId: newBook!.id,
+          targetStatus,
+          wishedByUserId: oldLib?.wished_by_user_id ?? null,
+          now
         });
 
         // Supprimer proprement l'ancienne fiche manuelle devenue orpheline (zéro doublon)
@@ -1368,5 +1328,197 @@ export class LibraryService {
 
     const detail = this.getBookDetail(input.libraryId, input.userId, newBook.id);
     return { oldBookId: input.oldBookId, book: detail.book };
+  }
+
+  /**
+   * Helper interne DRY exécuté dans une transaction SQLite : transfère prêts, réservation cadeau wishlist
+   * et états de lecture de tous les membres du foyer de `fromBookId` vers `toBookId`, puis retire `fromBookId` du foyer.
+   */
+  private transferBookHouseholdDataInTx(params: {
+    libraryId: string;
+    userId: string;
+    fromBookId: string;
+    toBookId: string;
+    targetStatus: OwnershipStatus;
+    wishedByUserId?: string | null;
+    now: string;
+  }): void {
+    const householdUserIds = new Set<string>([
+      params.userId,
+      ...this.libraryRepo.listMembers(params.libraryId).map((m) => m.user_id)
+    ]);
+
+    if (params.targetStatus !== 'none') {
+      this.libraryRepo.upsertLibraryBookStatusLww({
+        libraryId: params.libraryId,
+        bookId: params.toBookId,
+        status: params.targetStatus,
+        wishedByUserId: params.targetStatus === 'wish' ? (params.wishedByUserId ?? params.userId) : null,
+        timestamp: params.now
+      });
+    }
+
+    // Transférer un éventuel prêt actif vers le livre conservé
+    this.loanRepo.transferActiveLoans(params.libraryId, params.fromBookId, params.toBookId, params.now);
+
+    // Transférer une éventuelle réservation cadeau anti-spoiler sur la wishlist
+    if (params.targetStatus === 'wish') {
+      this.socialRepo?.transferReservationForBook(params.libraryId, params.fromBookId, params.toBookId);
+    }
+
+    // Transférer l'état de lecture individuel de TOUS les membres du foyer (sans écraser un état déjà saisi)
+    for (const oldReading of this.readingRepo.listByBook(params.fromBookId)) {
+      if (!householdUserIds.has(oldReading.user_id)) continue;
+      const existingNewReading = this.readingRepo.findByUserAndBook(oldReading.user_id, params.toBookId);
+      const hasOldData =
+        oldReading.status !== 'none' || oldReading.rating > 0 || oldReading.notes.trim().length > 0;
+      if (!hasOldData) continue;
+
+      if (!existingNewReading) {
+        this.readingRepo.upsertReadingState({
+          userId: oldReading.user_id,
+          bookId: params.toBookId,
+          status: oldReading.status,
+          rating: oldReading.rating,
+          notes: oldReading.notes,
+          timestamp: params.now
+        });
+      } else {
+        // Complète les champs vides de la fiche conservée sans jamais écraser les saisies existantes
+        const nextStatus = existingNewReading.status !== 'none' ? existingNewReading.status : oldReading.status;
+        const nextRating = existingNewReading.rating > 0 ? existingNewReading.rating : oldReading.rating;
+        const mergedNotes =
+          existingNewReading.notes.trim() && oldReading.notes.trim() && existingNewReading.notes.trim() !== oldReading.notes.trim()
+            ? `${existingNewReading.notes.trim()}\n---\n${oldReading.notes.trim()}`
+            : existingNewReading.notes.trim() || oldReading.notes.trim();
+        if (
+          nextStatus !== existingNewReading.status ||
+          nextRating !== existingNewReading.rating ||
+          mergedNotes !== existingNewReading.notes
+        ) {
+          this.readingRepo.upsertReadingState({
+            userId: oldReading.user_id,
+            bookId: params.toBookId,
+            status: nextStatus,
+            rating: nextRating,
+            notes: mergedNotes,
+            timestamp: params.now
+          });
+        }
+      }
+    }
+
+    // Retirer l'ancien livre du foyer (Couche 3)
+    this.libraryRepo.upsertLibraryBookStatusLww({
+      libraryId: params.libraryId,
+      bookId: params.fromBookId,
+      status: 'none',
+      timestamp: params.now
+    });
+  }
+
+  /**
+   * Fusionne deux tomes / livres en un seul pour ce foyer (Couche 3 — zéro impact sur le Catalogue Central des autres foyers).
+   * - Consolide le statut (`owned` > `wish` > `none`), transfère prêts, réservation cadeau et lectures de tous les membres.
+   * - Masque le doublon de sa série pour ce foyer (`hiddenSeriesIds`) et supprime la fiche manuelle si orpheline.
+   * - Applique les choix champ par champ de la modale de comparaison en Couche 3 sur la fiche conservée.
+   */
+  mergeBooksForLibrary(input: {
+    libraryId: string;
+    userId: string;
+    keepBookId: string;
+    dropBookId: string;
+    overrides?: LibraryBookOverrides;
+  }): { keepBookId: string; dropBookId: string; book: BookView } {
+    const keepBookId = input.keepBookId.trim();
+    const dropBookId = input.dropBookId.trim();
+    if (!keepBookId || !dropBookId || keepBookId === dropBookId) {
+      throw new AppError(400, 'MERGE_BOOKS_INVALID', 'Sélectionnez deux tomes distincts à fusionner.');
+    }
+
+    const keepBook = this.catalogRepo.findAccessibleBookById(keepBookId, input.libraryId);
+    const dropBook = this.catalogRepo.findAccessibleBookById(dropBookId, input.libraryId);
+    if (!keepBook || !dropBook) {
+      throw new AppError(404, 'BOOK_NOT_FOUND', 'L’un des ouvrages à fusionner est introuvable.');
+    }
+
+    const keepLib = this.libraryRepo.findLibraryBook(input.libraryId, keepBookId);
+    const dropLib = this.libraryRepo.findLibraryBook(input.libraryId, dropBookId);
+    const keepOv = parseOverrides(keepLib?.overrides_json);
+    const dropOv = parseOverrides(dropLib?.overrides_json);
+
+    const keepStatus: OwnershipStatus = keepLib && !keepLib.deleted_at ? keepLib.status : 'none';
+    const dropStatus: OwnershipStatus = dropLib && !dropLib.deleted_at ? dropLib.status : 'none';
+
+    const targetStatus: OwnershipStatus =
+      keepStatus === 'owned' || dropStatus === 'owned'
+        ? 'owned'
+        : keepStatus === 'wish' || dropStatus === 'wish'
+          ? 'wish'
+          : 'none';
+    const wishedByUserId =
+      keepStatus === 'wish'
+        ? (keepLib?.wished_by_user_id ?? input.userId)
+        : dropStatus === 'wish'
+          ? (dropLib?.wished_by_user_id ?? input.userId)
+          : null;
+
+    const seriesIdsToHide = new Set<string>(dropOv.hiddenSeriesIds ?? []);
+    for (const sid of [dropBook.series_id, dropOv.seriesId, keepBook.series_id, keepOv.seriesId, input.overrides?.seriesId]) {
+      if (sid && typeof sid === 'string' && sid.trim()) {
+        seriesIdsToHide.add(sid.trim());
+      }
+    }
+
+    const now = new Date().toISOString();
+    this.db.transaction(() => {
+      this.transferBookHouseholdDataInTx({
+        libraryId: input.libraryId,
+        userId: input.userId,
+        fromBookId: dropBookId,
+        toBookId: keepBookId,
+        targetStatus,
+        wishedByUserId,
+        now
+      });
+
+      // Masque le doublon des séries concernées pour ce foyer (y compris onglet "Non possédés")
+      if (seriesIdsToHide.size > 0) {
+        const nextDropOverrides: LibraryBookOverrides = {
+          ...dropOv,
+          hiddenSeriesIds: Array.from(seriesIdsToHide)
+        };
+        if (nextDropOverrides.seriesId && seriesIdsToHide.has(nextDropOverrides.seriesId)) {
+          delete nextDropOverrides.seriesId;
+        }
+        this.libraryRepo.setLibraryBookOverrides(input.libraryId, dropBookId, nextDropOverrides, now);
+      }
+
+      // S'assurer que le livre conservé n'est pas masqué de sa série cible
+      const targetSeriesId = input.overrides?.seriesId ?? keepOv.seriesId ?? keepBook.series_id;
+      if (targetSeriesId && (keepOv.hiddenSeriesIds ?? []).includes(targetSeriesId)) {
+        this.libraryRepo.setLibraryBookOverrides(
+          input.libraryId,
+          keepBookId,
+          {
+            ...keepOv,
+            hiddenSeriesIds: (keepOv.hiddenSeriesIds ?? []).filter((id) => id !== targetSeriesId)
+          },
+          now
+        );
+      }
+
+      // Si le doublon était une fiche manuelle privée orpheline, la supprimer proprement
+      if (dropBook.source_origin === 'manual') {
+        this.catalogRepo.deleteOrphanManualBook(dropBookId, now);
+      }
+    });
+
+    if (input.overrides && Object.keys(input.overrides).length > 0) {
+      this.updateBookOverrides(input.libraryId, input.userId, keepBookId, input.overrides);
+    }
+
+    const detail = this.getBookDetail(input.libraryId, input.userId, keepBookId);
+    return { keepBookId, dropBookId, book: detail.book };
   }
 }

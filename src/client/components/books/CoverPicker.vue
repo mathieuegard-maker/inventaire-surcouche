@@ -1,6 +1,7 @@
 <!-- src/client/components/books/CoverPicker.vue -->
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
+import { Camera, Image as ImageIcon } from '@lucide/vue';
 import { useLibraryStore, type CoverCandidateItem } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
 import { ApiClientError } from '../../api/client';
@@ -34,6 +35,7 @@ const emit = defineEmits<{
 const libraryStore = useLibraryStore();
 const uiStore = useUiStore();
 
+const cameraInputRef = ref<HTMLInputElement | null>(null);
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const urlInput = ref('');
 const candidates = ref<CoverCandidateItem[]>([]);
@@ -178,6 +180,10 @@ async function loadCandidates(includeExternal = false): Promise<void> {
   }
 }
 
+function triggerCameraInput(): void {
+  cameraInputRef.value?.click();
+}
+
 function triggerFileInput(): void {
   fileInputRef.value?.click();
 }
@@ -303,9 +309,17 @@ onMounted(() => {
 
 <template>
   <div class="ds-panel ds-stack">
-    <div class="ds-row ds-row--between">
+    <div class="cover-picker-header">
       <strong class="ds-label">{{ t('book.coverSectionTitle') }}</strong>
-      <div class="ds-row">
+      <div class="ds-row cover-picker-actions">
+        <input
+          ref="cameraInputRef"
+          type="file"
+          accept="image/*"
+          capture="environment"
+          class="cover-file-hidden"
+          @change="handleFileChange"
+        />
         <input
           ref="fileInputRef"
           type="file"
@@ -313,8 +327,13 @@ onMounted(() => {
           class="cover-file-hidden"
           @change="handleFileChange"
         />
+        <button type="button" class="ds-btn ds-btn--sm" :disabled="busy" @click="triggerCameraInput">
+          <Camera :size="15" aria-hidden="true" />
+          <span>{{ t('book.takeCoverPhotoBtn') }}</span>
+        </button>
         <button type="button" class="ds-btn ds-btn--sm" :disabled="busy" @click="triggerFileInput">
-          {{ t('book.uploadCoverBtn') }}
+          <ImageIcon :size="15" aria-hidden="true" />
+          <span>{{ t('book.pickCoverGalleryBtn') }}</span>
         </button>
         <button
           v-if="bookId"
@@ -515,6 +534,19 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.cover-picker-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.cover-picker-actions {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
 .cover-file-hidden {
   display: none;
 }

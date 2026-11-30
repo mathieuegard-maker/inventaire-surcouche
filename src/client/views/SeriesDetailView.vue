@@ -24,11 +24,14 @@ import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
 import LendModal from '../components/modals/LendModal.vue';
 import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
 import SeriesAttachModal from '../components/modals/SeriesAttachModal.vue';
+import BookLookupModal, { type BookLookupHints } from '../components/modals/BookLookupModal.vue';
+import MergeBooksModal from '../components/modals/MergeBooksModal.vue';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
 import { useJobsStore } from '../stores/jobs.store';
+import type { PhotoCandidateOption } from '../stores/scan.store';
 import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
 import {
   applyBookListFilters,
@@ -36,7 +39,7 @@ import {
   extractFilterFacets,
   type CompositeListFilters
 } from '../../shared/bibliographic/list-filter.util';
-import { formatCompactAuthors } from '../../shared/bibliographic/text-normalize.util';
+import { formatCompactAuthors, normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import type { BookMainCategory, BookView, SeriesView } from '../../shared/types/domain.types';
 import { t } from '../../shared/locales';
 
@@ -105,6 +108,7 @@ const deleteOpen = ref(false);
 const lendOpen = ref(false);
 const genreOpen = ref(false);
 const attachOpen = ref(false);
+const mergeBooksModalOpen = ref(false);
 const mergeEntireMode = ref(false);
 const modalBusy = ref(false);
 
@@ -267,13 +271,16 @@ const progressPercent = computed(() => {
   return Math.min(100, Math.round((ownedBooks.value.length / total) * 100));
 });
 
+const addVolumeSearchOpen = ref(false);
 const addVolumeOpen = ref(false);
+const addVolumeBusy = ref(false);
+const addVolumeDraftHints = ref<BookLookupHints | null>(null);
 
 const seriesAuthorsMeta = computed(() =>
   formatCompactAuthors(series.value?.primaryAuthors ?? [], '', 4)
 );
 
-const addVolumeInitial = computed<BookCreateFormInitial>(() => {
+const seriesDefaults = computed<BookCreateFormInitial>(() => {
   const s = series.value;
   if (!s) return {};
 
@@ -336,13 +343,109 @@ const addVolumeInitial = computed<BookCreateFormInitial>(() => {
   };
 });
 
+const addVolumeSearchInitial = computed<BookLookupHints>(() => ({
+  series: seriesDefaults.value.seriesName ?? undefined,
+  author: (seriesDefaults.value.authors ?? []).join(', ') || undefined,
+  publisher: seriesDefaults.value.publisher ?? undefined
+}));
+
+const addVolumeInitial = computed<BookCreateFormInitial>(() => {
+  const defaults = seriesDefaults.value;
+  const draft = addVolumeDraftHints.value;
+  if (!draft) return defaults;
+
+  const draftSeries = draft.series?.trim() ?? '';
+  const sameSeries = Boolean(
+    draftSeries &&
+      series.value &&
+      normalizeTextKey(draftSeries) === normalizeTextKey(series.value.canonicalName)
+  );
+  const draftAuthors = draft.author
+    ? draft.author
+        .split(/[,;]+/)
+        .map((a) => a.trim())
+        .filter(Boolean)
+    : [];
+
+  return {
+    isbn13: draft.isbn?.trim() ?? '',
+    title: draft.title?.trim() ?? '',
+    seriesId: sameSeries ? series.value?.id ?? null : null,
+    seriesName: draftSeries,
+    volumeNumber: draft.volumeNumber?.trim() ?? '',
+    authors: draftAuthors,
+    publisher: draft.publisher?.trim() || null,
+    mainCategory: defaults.mainCategory ?? 'BD',
+    genres: defaults.genres ?? [],
+    oneShot: !draftSeries,
+    expandSeries: !sameSeries,
+    ownershipStatus: 'owned'
+  };
+});
+
 function openAddVolumeModal(): void {
   actionsMenuOpen.value = false;
+  addVolumeDraftHints.value = null;
+  addVolumeSearchOpen.value = true;
+}
+
+async function handleAddVolumeOptionSelected(option: PhotoCandidateOption): Promise<void> {
+  if (!series.value) return;
+  addVolumeBusy.value = true;
+  try {
+    const resolved = await apiRequest<{
+      ok: true;
+      results: Array<{ found: boolean; book: BookView | null }>;
+    }>('/api/books/resolve-isbn', {
+      method: 'POST',
+      body: {
+        isbns: [option.isbn13],
+        channel: 'text_search',
+        action: 'owned'
+      },
+      timeoutMs: 45000
+    });
+    const book = resolved.results[0]?.book ?? null;
+    if (!book) {
+      uiStore.pushToast(t('book.notFound'), 'warning');
+      return;
+    }
+
+    if (book.seriesId !== series.value.id) {
+      await apiRequest('/api/series/attach', {
+        method: 'POST',
+        body: {
+          bookIds: [book.id],
+          targetSeriesId: series.value.id,
+          volumeLabel: book.volumeLabel || option.volumeNumber || undefined
+        }
+      });
+    }
+
+    addVolumeSearchOpen.value = false;
+    await Promise.all([loadSeries(), libraryStore.syncNow({ forceFullPull: true })]);
+    uiStore.pushToast(t('series.addVolumeFoundToast', { title: book.title }), 'success');
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    addVolumeBusy.value = false;
+  }
+}
+
+function handleAddVolumeCreateManual(hints: BookLookupHints): void {
+  addVolumeDraftHints.value = hints;
+  addVolumeSearchOpen.value = false;
   addVolumeOpen.value = true;
 }
 
 async function handleVolumeCreated(): Promise<void> {
   addVolumeOpen.value = false;
+  addVolumeDraftHints.value = null;
+  await loadSeries();
+}
+
+async function handleBooksMerged(): Promise<void> {
+  selectedIds.value = new Set();
   await loadSeries();
 }
 
@@ -777,11 +880,20 @@ async function confirmGenres(genres: string[]): Promise<void> {
         :selected-books="selectedBooks"
         show-attach-series
         show-exclude-series
+        show-merge-books
         @action="handleBatchAction"
         @open-genres="genreOpen = true"
         @open-attach-series="openAttachSelected"
+        @open-merge-books="mergeBooksModalOpen = true"
         @exclude-series="excludeConfirmOpen = true"
         @clear="selectedIds = new Set()"
+      />
+
+      <MergeBooksModal
+        :open="mergeBooksModalOpen"
+        :books="selectedBooks"
+        @close="mergeBooksModalOpen = false"
+        @merged="handleBooksMerged"
       />
 
       <!-- Modale « Autres découpages de la saga » (rangée dans Actions) -->
@@ -855,6 +967,20 @@ async function confirmGenres(genres: string[]): Promise<void> {
         @close="genreOpen = false"
         @confirm="confirmGenres"
         @add-default-genre="(g) => authStore.updateDefaultGenres('add', g)"
+      />
+
+      <BookLookupModal
+        :open="addVolumeSearchOpen"
+        mode="pick"
+        allow-manual-create
+        :busy="addVolumeBusy"
+        :title="t('series.addVolumeSearchTitle', { name: series.canonicalName })"
+        :description="t('series.addVolumeSearchDesc')"
+        :initial-hints="addVolumeSearchInitial"
+        :select-label="t('book.addResultBtn')"
+        @close="addVolumeSearchOpen = false"
+        @select-option="handleAddVolumeOptionSelected"
+        @create-manual="handleAddVolumeCreateManual"
       />
 
       <BaseModal

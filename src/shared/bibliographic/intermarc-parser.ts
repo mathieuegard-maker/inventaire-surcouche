@@ -66,7 +66,7 @@ const NON_BOOK_MARC_TYPE_RE =
 const NON_BOOK_RDA_CODES = new Set(['tdi', 'tdm', 'prm', 'spw', 'snd', 'cod', 'cop', 'tdf']);
 
 const INTEGRAL_TITLE_RE =
-  /\b(l['’]int[ée]grale|coffret\s+int[ée]gral|monovolume\s+int[ée]grale?|int[ée]grale|coffret|omnibus|compendium)\b|\btomes?\s*\d{1,2}\s*(?:-|–|à)\s*\d{1,2}\b/i;
+  /\b(l['’]int[ée]grale|coffret\s+int[ée]gral|monovolume\s+int[ée]grale?|int[ée]grales?|coffrets?|omnibus|compendium)\b|\btomes?\s*\d{1,2}\s*(?:-|–|à)\s*\d{1,2}\b/i;
 
 const UNABRIDGED_PROSE_MENTION_RE =
   /(?:^|[^a-zA-ZÀ-ÿ])(?:texte|version|[ée]dition|ed\.?|œuvre)\s+int[ée]grale?(?![a-zA-ZÀ-ÿ])/i;

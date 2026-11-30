@@ -185,4 +185,23 @@ describe('parseMarcRecord (InterMarc BnF + UNIMARC SUDOC)', () => {
     expect(parsedNovel?.illustrators).toEqual([]);
     expect(parsedNovel?.colorists).toEqual([]);
   });
+
+  it('détecte les collections d’intégrales au pluriel (ex. [Les Intégrales]) comme isIntegralHint', () => {
+    const xml = `
+      <mxc:record>
+        <mxc:datafield tag="020"><mxc:subfield code="a">9782803630424</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="051"><mxc:subfield code="a">sti</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="245">
+          <mxc:subfield code="a">Luc Orient</mxc:subfield>
+          <mxc:subfield code="h">4</mxc:subfield>
+          <mxc:subfield code="f">Eddy Paape, Greg</mxc:subfield>
+        </mxc:datafield>
+        <mxc:datafield tag="410">
+          <mxc:subfield code="t">Les intégrales</mxc:subfield>
+        </mxc:datafield>
+      </mxc:record>
+    `;
+    const parsed = parseMarcRecord(xml);
+    expect(parsed?.isIntegralHint).toBe(true);
+  });
 });
