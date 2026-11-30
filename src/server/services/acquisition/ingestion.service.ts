@@ -344,6 +344,7 @@ export class IngestionService {
             publisher: draft.publisher,
             mainCategory: draft.mainCategory,
             authors: draft.authors,
+            illustrators: draft.illustrators,
             now
           });
           resolvedSeriesId = series.id;
@@ -420,9 +421,14 @@ export class IngestionService {
                   pageCount: draft.pageCount,
                   collectionName: draft.collectionName,
                   publisher: draft.publisher,
-                  seriesName: seriesLabel
+                  seriesName: seriesLabel,
+                  authors: draft.authors,
+                  illustrators: draft.illustrators
                 });
-                if (cmp.sameContent) {
+                // Ne JAMAIS fusionner deux livres distincts dans la même fiche `books` sur le seul motif
+                // `same_edition_probable_retranslation` (titres propres totalement divergents sans Q-ID commun :
+                // évite qu'une série homonyme ex. Merlin Istin/Demare ou un hors-série n'écrase un album possédé).
+                if (cmp.sameContent && cmp.reason !== 'same_edition_probable_retranslation') {
                   existingWork = volCandidate;
                 }
               }

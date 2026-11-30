@@ -126,7 +126,12 @@ export function computeImportComparisonWarnings(
     }
   }
 
+  const inputMentionsIntegral =
+    input.isIntegral === true ||
+    /\b(?:integrale|omnibus|coffret|compilation)\b/i.test(normalizeTextKey(`${input.series ?? ''} ${input.title ?? ''}`));
   if (input.isIntegral !== null && input.isIntegral !== effective.isIntegral) {
+    warnings.push('integral_mismatch');
+  } else if (input.isIntegral === null && effective.isIntegral && !inputMentionsIntegral) {
     warnings.push('integral_mismatch');
   }
 

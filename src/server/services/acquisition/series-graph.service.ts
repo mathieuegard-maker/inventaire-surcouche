@@ -8,6 +8,7 @@ import {
   getLevenshteinDistance,
   isCompatibleSeriesName,
   isGenericVolumeTitle,
+  matchesAuthorName,
   normalizeSeriesNumber,
   normalizeTextKey,
   tokenOverlapRatio
@@ -29,13 +30,72 @@ export interface ContentComparisonResult {
   reason: string;
 }
 
+function parseStoredStringList(raw?: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+function toSingularizedFranchiseKey(normalizedKey: string): string {
+  return normalizedKey
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => (w.length >= 4 && (w.endsWith('s') || w.endsWith('x')) ? w.slice(0, -1) : w))
+    .join(' ');
+}
+
+function hasDivergentCreatorSets(
+  existingAuthors: string[],
+  existingIllustrators: string[],
+  incomingAuthors: string[],
+  incomingIllustrators: string[]
+): boolean {
+  // 1. Si les deux ouvrages ont un dessinateur explicite et qu'aucun ne coïncide (ex. Merlin Istin/Lambert vs Istin/Demare)
+  if (existingIllustrators.length > 0 && incomingIllustrators.length > 0) {
+    const sharedIll = incomingIllustrators.some((inc) =>
+      existingIllustrators.some((ex) => matchesAuthorName(ex, inc))
+    );
+    if (!sharedIll) return true;
+  }
+
+  // 2. Comparaison des auteurs globaux
+  if (existingAuthors.length > 0 && incomingAuthors.length > 0) {
+    const sharedCount = incomingAuthors.filter((inc) =>
+      existingAuthors.some((ex) => matchesAuthorName(ex, inc))
+    ).length;
+    if (sharedCount === 0) return true;
+
+    // Même scénariste partagé mais co-auteur/dessinateur différent de chaque côté (ex. [Istin, Lambert] vs [Istin, Demare])
+    if (existingAuthors.length >= 2 && incomingAuthors.length >= 2) {
+      const incomingHasUnmatched = incomingAuthors.some(
+        (inc) => !existingAuthors.some((ex) => matchesAuthorName(ex, inc))
+      );
+      const existingHasUnmatched = existingAuthors.some(
+        (ex) => !incomingAuthors.some((inc) => matchesAuthorName(inc, ex))
+      );
+      if (incomingHasUnmatched && existingHasUnmatched) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 /**
  * Compare deux ouvrages occupant le même numéro de tome N d'une Franchise pour décider algorithmiquement
  * s'ils appartiennent au MÊME découpage ou à un AUTRE découpage éditorial.
- * Règle d'or : le CONTENU (Q-ID + Titre + Pagination), jamais le seul libellé de collection.
+ * Règle d'or : le CONTENU (Q-ID + Titre + Créateurs + Pagination), jamais le seul libellé de collection.
  */
 export function compareSameVolumeContent(
-  existing: Pick<BookRow, 'title' | 'normalized_title' | 'wikidata_qid' | 'page_count' | 'collection_name' | 'publisher'>,
+  existing: Pick<
+    BookRow,
+    'title' | 'normalized_title' | 'wikidata_qid' | 'page_count' | 'collection_name' | 'publisher'
+  > & { authors_json?: string | null; illustrators_json?: string | null },
   incoming: {
     title: string;
     wikidataWorkQid?: string | null;
@@ -43,11 +103,16 @@ export function compareSameVolumeContent(
     collectionName?: string | null;
     publisher?: string | null;
     seriesName: string;
+    authors?: string[];
+    illustrators?: string[];
   }
 ): ContentComparisonResult {
-  // 1. Ancrage identique Wikidata -> même œuvre garantie
-  if (existing.wikidata_qid && incoming.wikidataWorkQid && existing.wikidata_qid === incoming.wikidataWorkQid) {
-    return { sameContent: true, reason: 'same_wikidata_qid' };
+  // 1. Ancrage Wikidata : identique -> même œuvre ; différent -> deux œuvres distinctes garanties
+  if (existing.wikidata_qid && incoming.wikidataWorkQid) {
+    if (existing.wikidata_qid === incoming.wikidataWorkQid) {
+      return { sameContent: true, reason: 'same_wikidata_qid' };
+    }
+    return { sameContent: false, reason: 'distinct_wikidata_qid' };
   }
 
   const existingGeneric = isGenericVolumeTitle(existing.title, incoming.seriesName);
@@ -103,12 +168,26 @@ export function compareSameVolumeContent(
     return { sameContent: true, reason: 'close_title_match' };
   }
 
-  // 4. Titres clairement distincts + signature éditoriale ou pagination divergente -> autre découpage éditorial !
+  // 4. Titres clairement distincts + créateurs/dessinateurs divergents (ex. Merlin Istin/Lambert vs Istin/Demare)
+  const existingAuthors = parseStoredStringList(existing.authors_json);
+  const existingIllustrators = parseStoredStringList(existing.illustrators_json);
+  if (
+    hasDivergentCreatorSets(
+      existingAuthors,
+      existingIllustrators,
+      incoming.authors ?? [],
+      incoming.illustrators ?? []
+    )
+  ) {
+    return { sameContent: false, reason: 'distinct_title_and_creators' };
+  }
+
+  // 5. Titres clairement distincts + signature éditoriale ou pagination divergente -> autre découpage éditorial !
   if (hasDistinctCollection || hasDistinctPublisher || pageRatio >= 1.55) {
     return { sameContent: false, reason: 'distinct_title_and_edition_signature' };
   }
 
-  // Même éditeur, même collection, pagination similaire mais titre différent (ex. retraduction) -> conserver même découpage
+  // Même éditeur, même collection, mêmes auteurs, pagination similaire mais titre différent (ex. retraduction) -> conserver même découpage
   return { sameContent: true, reason: 'same_edition_probable_retranslation' };
 }
 
@@ -126,6 +205,7 @@ export interface ResolveSeriesCutInput {
   publisher?: string | null;
   mainCategory?: BookMainCategory | null;
   authors: string[];
+  illustrators?: string[];
   now?: string;
 }
 
@@ -472,6 +552,26 @@ export class SeriesGraphService {
     if (!franchise) {
       franchise = this.catalogRepo.findFranchiseByNormalizedKey(normalizedKey);
     }
+    // Déduplication singulier/pluriel (ex. "Mémoire de cendres" <-> "Mémoires de cendres")
+    // sous réserve d'auteurs concordants (évite tout faux regroupement entre séries homonymes).
+    if (!franchise && input.authors.length > 0) {
+      const targetSing = toSingularizedFranchiseKey(normalizedKey);
+      if (targetSing.length >= 4) {
+        const allFranchises = this.catalogRepo.listAllFranchises();
+        for (const candFr of allFranchises) {
+          if (toSingularizedFranchiseKey(candFr.normalized_key) !== targetSing) continue;
+          const candCuts = this.catalogRepo.findSeriesByFranchiseId(candFr.id);
+          const sharesAuthor = candCuts.some((cut) => {
+            const cutAuthors = this.parseJsonArray(cut.primary_authors_json);
+            return cutAuthors.some((ca) => input.authors.some((ia) => matchesAuthorName(ca, ia)));
+          });
+          if (sharesAuthor) {
+            franchise = candFr;
+            break;
+          }
+        }
+      }
+    }
     if (!franchise) {
       franchise = this.catalogRepo.createFranchise({
         id: generateId('fr'),
@@ -511,11 +611,24 @@ export class SeriesGraphService {
     const incomingSig = normalizeTextKey(effectiveCollectionName || '');
 
     // 3. Test de compatibilité par CONTENU sur chaque découpage existant
-    // Priorité au découpage dont la signature éditoriale correspond déjà si plusieurs découpages coexistent
+    // Priorité au découpage dont la signature éditoriale ou les créateurs (dessinateur / auteurs) correspondent déjà
+    const scoreCutCreators = (cut: SeriesRow): number => {
+      const cutAuthors = this.parseJsonArray(cut.primary_authors_json);
+      if (cutAuthors.length === 0) return 0;
+      let score = 0;
+      for (const ill of input.illustrators ?? []) {
+        if (cutAuthors.some((ca) => matchesAuthorName(ca, ill))) score += 3;
+      }
+      for (const auth of input.authors) {
+        if (cutAuthors.some((ca) => matchesAuthorName(ca, auth))) score += 1;
+      }
+      return score;
+    };
     const orderedCuts = [...existingCuts].sort((a, b) => {
       const aExact = incomingSig && a.edition_signature === incomingSig ? 1 : 0;
       const bExact = incomingSig && b.edition_signature === incomingSig ? 1 : 0;
-      return bExact - aExact;
+      if (bExact !== aExact) return bExact - aExact;
+      return scoreCutCreators(b) - scoreCutCreators(a);
     });
 
     const incomingMedia = getCategoryMediaFamily(input.mainCategory);
@@ -525,9 +638,25 @@ export class SeriesGraphService {
       const cutBooks = this.catalogRepo.listBooksBySeriesId(cut.id);
       const cutMedia = this.getSeriesMediaFamily(cutBooks);
 
-      // Séparation média structurelle (ex. Nestor Burma BD vs Nestor Burma Romans dans la même Franchise)
-      if (incomingMedia !== 'neutral') {
-        if (cutMedia !== 'neutral' && cutMedia !== incomingMedia) {
+      // Séparation média structurelle (ex. Nestor Burma BD vs Nestor Burma Romans dans la même Franchise),
+      // mais un album illustré court (<= 80 p. ou avec dessinateur explicite) des mêmes créateurs qu'un découpage
+      // graphique (ex. Les Maîtres cartographes T.5 classé Roman par défaut BnF) reste rattaché à la série BD.
+      let effectiveIncomingMedia = incomingMedia;
+      if (incomingMedia === 'prose' && cutMedia === 'graphic') {
+        const cutAuthors = this.parseJsonArray(cut.primary_authors_json);
+        const sharesCutCreator =
+          input.authors.length > 0 &&
+          cutAuthors.some((ca) => input.authors.some((ia) => matchesAuthorName(ca, ia)));
+        const hasGraphicFormatSignal =
+          (input.illustrators?.length ?? 0) > 0 ||
+          (input.pageCount != null && input.pageCount > 0 && input.pageCount <= 80);
+        if (sharesCutCreator && hasGraphicFormatSignal) {
+          effectiveIncomingMedia = 'graphic';
+        }
+      }
+
+      if (effectiveIncomingMedia !== 'neutral') {
+        if (cutMedia !== 'neutral' && cutMedia !== effectiveIncomingMedia) {
           continue;
         }
       }
@@ -536,7 +665,7 @@ export class SeriesGraphService {
       // les rééditions grand format / poche / club (Seuil, France loisirs, Grand livre du mois, Folio, GF...)
       // ne créent JAMAIS de découpages séparés par éditeur — tout roman du cycle se rattache à la série
       // prose de la franchise (la séparation média BD/Manga vs Roman reste assurée au-dessus via cutMedia).
-      if (incomingMedia === 'prose' && cutMedia !== 'graphic') {
+      if (effectiveIncomingMedia === 'prose' && cutMedia !== 'graphic') {
         const merged = this.catalogRepo.mergeSeriesMetadataAutomatic(cut.id, {
           franchiseId: franchise.id,
           alias: input.seriesName !== cut.canonical_name ? input.seriesName : undefined,
@@ -585,7 +714,9 @@ export class SeriesGraphService {
             pageCount: input.pageCount,
             collectionName: input.collectionName,
             publisher: input.publisher,
-            seriesName: cut.canonical_name
+            seriesName: cut.canonical_name,
+            authors: input.authors,
+            illustrators: input.illustrators
           });
           if (cmp.sameContent) {
             const merged = this.catalogRepo.mergeSeriesMetadataAutomatic(cut.id, {
@@ -1259,15 +1390,16 @@ export class SeriesGraphService {
             pageCount: work.pageCount,
             collectionName: work.collectionName,
             publisher: work.publisher,
-            seriesName: series.canonical_name
+            seriesName: series.canonical_name,
+            authors: work.authors,
+            illustrators: work.illustrators
           });
           const candidateHasVerifiedIsbn = this.catalogRepo.listEditionsByBookId(volCandidate.id).length > 0;
           if (cmp.sameContent && cmp.reason === 'same_edition_probable_retranslation' && candidateHasVerifiedIsbn) {
-            // Un livre déjà en base avec ISBN vérifié et titre distinctif (ex. "Inventions maléfiques" T.6)
-            // ne doit JAMAIS être écrasé par un tome du graphe au même numéro mais de titre totalement incompatible !
-            if (work.source !== 'wikidata') {
-              continue;
-            }
+            // Un livre déjà en base avec ISBN vérifié et titre distinctif (ex. "Inventions maléfiques" T.6,
+            // "Le Cromm-Cruach" T.3 ou "Marie" T.1) ne doit JAMAIS être écrasé par un tome du graphe au même numéro
+            // mais de titre totalement incompatible sans Q-ID commun !
+            continue;
           } else if (cmp.sameContent) {
             existingBook = volCandidate;
           } else {
@@ -1289,7 +1421,8 @@ export class SeriesGraphService {
         continue;
       }
 
-      // Ne jamais écraser un titre distinctif existant par un titre générique ("Bug") ou par un titre incompatible sans ISBN
+      // Ne jamais écraser un titre distinctif existant par un titre générique ("Bug") ou par un titre incompatible sur une fiche vérifiée par ISBN
+      // (ex. édition spéciale Inventaire "L'arrière boutique du magasin général" écrasant "Marie" / "Serge").
       const existingHasDistinctiveTitle = Boolean(
         existingBook && !isGenericVolumeTitle(existingBook.title, series.canonical_name)
       );
@@ -1300,7 +1433,7 @@ export class SeriesGraphService {
         Math.max(tokenOverlapRatio(cleanT, existingBook.title), tokenOverlapRatio(existingBook.title, cleanT)) < 0.45;
       const preserveExistingTitle =
         existingHasDistinctiveTitle &&
-        (isGenericT || (existingHasIsbn && work.isbn13s.length === 0 && Boolean(incomingTitleDiverges)));
+        (isGenericT || (existingHasIsbn && Boolean(incomingTitleDiverges)));
 
       const effectiveTitle = preserveExistingTitle && existingBook ? existingBook.title : cleanT;
       const effectiveNormTitle = normalizeTextKey(effectiveTitle);
@@ -1360,15 +1493,21 @@ export class SeriesGraphService {
               ? classification.mainCategory
               : (seedSeriesCategory ?? classification.mainCategory);
 
+      const effectiveVolumeNumber = work.volumeNumber ?? existingBook?.volume_number ?? null;
+      const effectiveVolumeLabel =
+        work.volumeLabel ??
+        (work.volumeNumber ? String(work.volumeNumber) : existingBook?.volume_label ?? null);
+      const effectiveSortOrder = work.sortOrder ?? work.volumeNumber ?? existingBook?.sort_order ?? null;
+
       const saved = this.catalogRepo.upsertBookAutomatic({
         id: existingBook?.id ?? generateId('bk'),
         workCanonicalId,
         seriesId: series.id,
         title: effectiveTitle,
         normalizedTitle: effectiveNormTitle,
-        volumeNumber: work.volumeNumber ?? null,
-        volumeLabel: work.volumeLabel ?? (work.volumeNumber ? String(work.volumeNumber) : null),
-        sortOrder: work.sortOrder ?? work.volumeNumber ?? null,
+        volumeNumber: effectiveVolumeNumber,
+        volumeLabel: effectiveVolumeLabel,
+        sortOrder: effectiveSortOrder,
         isHorsSerie: Boolean(work.isHorsSerie),
         isIntegral: Boolean(work.isIntegral),
         includedVolumes: work.includedVolumes ?? [],

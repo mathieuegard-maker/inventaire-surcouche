@@ -204,6 +204,14 @@ export class CatalogRepository {
     return this.db.get<FranchiseRow>('SELECT * FROM franchises WHERE wikidata_qid = ? LIMIT 1', [qid]);
   }
 
+  listAllFranchises(): FranchiseRow[] {
+    return this.db.all<FranchiseRow>('SELECT * FROM franchises ORDER BY created_at ASC');
+  }
+
+  listAllSeries(): SeriesRow[] {
+    return this.db.all<SeriesRow>('SELECT * FROM series ORDER BY created_at ASC');
+  }
+
   createFranchise(input: {
     id: string;
     canonicalName: string;

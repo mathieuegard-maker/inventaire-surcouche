@@ -19,7 +19,9 @@ import {
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
 import {
   extractAuthorComparisonParts,
-  isCandidateMatchAcceptable
+  hasStrongBidirectionalTitleMatchForVolumeShift,
+  isCandidateMatchAcceptable,
+  titlesCompatibleForMatch
 } from '../../shared/bibliographic/candidate-match.util';
 import {
   buildImportReportCsv,
@@ -47,7 +49,7 @@ import type {
   LibraryBookOverrides
 } from '../../shared/types/domain.types';
 import { AppError } from '../middleware/error.middleware';
-import type { CatalogRepository } from '../repositories/catalog.repo';
+import type { BookRow, CatalogRepository } from '../repositories/catalog.repo';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
@@ -587,6 +589,240 @@ export class CollectionImportService {
       return null;
     };
 
+    // Helper DRY partagé entre la boucle principale et la passe locale de rattrapage sur le graphe officiel :
+    // applique les surcharges Couche 3 Foyer (rôles, genres, intégrale, tome manquant), restaure la lecture
+    // et produit la trace structurée `CollectionImportComparisonItem`.
+    const applyRowOverridesAndReading = (
+      row: ImportedBookRow,
+      resolvedBook: ReturnType<IngestionService['buildMergedBookView']>
+    ): ReturnType<IngestionService['buildMergedBookView']> => {
+      const overridesPatch: LibraryBookOverrides = {};
+      if (row.isIntegral === true || row.includedVolumes.length > 0) {
+        overridesPatch.isIntegral = true;
+        overridesPatch.includedVolumes = row.includedVolumes;
+      }
+
+      const rowScriptwriters = row.scriptwriters ?? [];
+      const rowIllustrators = row.illustrators ?? [];
+      const rowColorists = row.colorists ?? [];
+      const hasDetailedRoles =
+        rowScriptwriters.length > 0 || rowIllustrators.length > 0 || rowColorists.length > 0;
+      if (rowScriptwriters.length > 0) overridesPatch.scriptwriters = rowScriptwriters;
+      if (rowIllustrators.length > 0) overridesPatch.illustrators = rowIllustrators;
+      if (rowColorists.length > 0) overridesPatch.colorists = rowColorists;
+
+      if (hasDetailedRoles) {
+        const mergedAuthors: string[] = [];
+        const seenAuthorKeys = new Set<string>();
+        const pushAuthor = (name: string) => {
+          const k = normalizeTextKey(name);
+          if (!k || seenAuthorKeys.has(k)) return;
+          seenAuthorKeys.add(k);
+          mergedAuthors.push(name);
+        };
+        for (const n of rowScriptwriters) pushAuthor(n);
+        for (const n of rowIllustrators) pushAuthor(n);
+        for (const n of rowColorists) pushAuthor(n);
+        for (const n of resolvedBook.authors) pushAuthor(n);
+        if (mergedAuthors.length > 0) overridesPatch.authors = mergedAuthors;
+      } else if (row.author && resolvedBook.authors.length === 0) {
+        const parsedFallbackAuthors = parseCreatorNames(row.author);
+        if (parsedFallbackAuthors.length > 0) overridesPatch.authors = parsedFallbackAuthors;
+      }
+
+      const rowMainCat = row.mainCategory ?? null;
+      const rowGenres = row.genres ?? [];
+      if (rowMainCat) {
+        overridesPatch.mainCategory = rowMainCat;
+      }
+      if (rowMainCat || rowGenres.length > 0) {
+        const effectiveCat = rowMainCat ?? resolvedBook.mainCategory;
+        const oldMainCatKey = rowMainCat ? normalizeTextKey(resolvedBook.mainCategory) : '';
+        const mergedGenres: string[] = [];
+        const seenGenreKeys = new Set<string>();
+        const pushGenre = (g: string) => {
+          const k = normalizeTextKey(g);
+          if (!k || seenGenreKeys.has(k)) return;
+          seenGenreKeys.add(k);
+          mergedGenres.push(g);
+        };
+        pushGenre(effectiveCat);
+        for (const g of resolvedBook.genres) {
+          if (oldMainCatKey && normalizeTextKey(g) === oldMainCatKey && normalizeTextKey(effectiveCat) !== oldMainCatKey) {
+            continue;
+          }
+          pushGenre(g);
+        }
+        for (const g of rowGenres) pushGenre(g);
+        overridesPatch.genres = mergedGenres;
+      }
+
+      // Héritage Couche 3 Foyer pour notices préliminaires BnF (ex. dépôt légal 938$n=COM sans série ni tome, tel Alix T.45)
+      // ou notice sans numéro de tome (ex. Inventaire/Wikidata sans P1545, tel Achille Talon T.9 ou Luc Orient pré-1975) :
+      // uniquement si l'ouvrage trouvé concorde sur le titre et l'auteur avec la ligne du fichier.
+      if (row.series?.trim() && !row.isIntegral && !resolvedBook.isIntegral) {
+        const isBarePreliminaryBook =
+          !resolvedBook.seriesId && !resolvedBook.seriesName && resolvedBook.volumeNumber === null;
+        const isSameSeriesMissingVolume =
+          Boolean(resolvedBook.seriesId && resolvedBook.seriesName) &&
+          resolvedBook.volumeNumber === null &&
+          isCompatibleSeriesName(row.series.trim(), resolvedBook.seriesName!);
+
+        if (isBarePreliminaryBook || isSameSeriesMissingVolume) {
+          const rowTitleClean = (row.title ?? '').replace(/\s*\(\d{1,3}\)\s*$/g, '').trim();
+          const titleConfirmed =
+            Boolean(rowTitleClean) &&
+            !isGenericVolumeTitle(rowTitleClean, row.series) &&
+            (normalizeTextKey(rowTitleClean) === normalizeTextKey(resolvedBook.title) ||
+              tokenOverlapRatio(rowTitleClean, resolvedBook.title) >= 0.7 ||
+              hasStrongBidirectionalTitleMatchForVolumeShift(rowTitleClean, row.series, resolvedBook.title));
+          const rowAuthorsParsed = extractAuthorComparisonParts(row.author);
+          const authorConfirmed =
+            rowAuthorsParsed.length === 0 ||
+            resolvedBook.authors.length === 0 ||
+            rowAuthorsParsed.some((ra) => resolvedBook.authors.some((ba) => matchesAuthorName(ba, ra)));
+
+          if (titleConfirmed && authorConfirmed) {
+            if (isBarePreliminaryBook) {
+              overridesPatch.seriesName = cleanSeriesName(row.series.trim()) || row.series.trim();
+            }
+            const normVol = normalizeSeriesNumber(row.volumeNumber);
+            if (normVol && /^\d+$/.test(normVol)) {
+              const parsedVol = parseInt(normVol, 10);
+              if (Number.isFinite(parsedVol) && parsedVol > 0) {
+                overridesPatch.volumeNumber = parsedVol;
+                overridesPatch.volumeLabel = String(parsedVol);
+                overridesPatch.sortOrder = parsedVol;
+              }
+            }
+          }
+        }
+      }
+
+      let effectiveBook = resolvedBook;
+      if (Object.keys(overridesPatch).length > 0) {
+        effectiveBook = this.libraryService.updateBookOverrides(
+          payload.libraryId,
+          payload.userId,
+          resolvedBook.id,
+          overridesPatch,
+          { skipIntegralCoverage: true }
+        );
+      }
+
+      const hasReadingData =
+        (row.readingStatus !== null && row.readingStatus !== 'none') ||
+        (row.rating !== null && row.rating > 0) ||
+        (row.notes !== null && row.notes.length > 0);
+
+      if (hasReadingData) {
+        this.readingService.saveReadingState({
+          userId: payload.userId,
+          bookId: effectiveBook.id,
+          status: row.readingStatus ?? 'none',
+          rating: row.rating ?? 0,
+          notes: row.notes ?? ''
+        });
+      }
+
+      return effectiveBook;
+    };
+
+    const buildComparisonSnapshot = (
+      effectiveBook: ReturnType<IngestionService['buildMergedBookView']>
+    ): CollectionImportComparisonSnapshot => ({
+      title: effectiveBook.title,
+      seriesId: effectiveBook.seriesId,
+      seriesName: effectiveBook.seriesName,
+      volumeNumber: effectiveBook.volumeNumber,
+      isIntegral: effectiveBook.isIntegral,
+      includedVolumes: effectiveBook.includedVolumes,
+      authors: effectiveBook.authors,
+      publisher: effectiveBook.publisher,
+      mainCategory: effectiveBook.mainCategory,
+      coverUrl: effectiveBook.coverUrl
+    });
+
+    const parseStoredAuthors = (raw: string | null | undefined): string[] => {
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+      } catch {
+        return [];
+      }
+    };
+
+    /**
+     * Recherche strictement locale (0 appel réseau) d'une œuvre officielle du Catalogue Central
+     * (`private_library_id IS NULL`, `source_origin = 'auto'`) déjà peuplée par l'expansion de série
+     * (ex. albums pré-1975 sans ISBN comme Luc Orient T.2/3/5/6, ou tome 1 découvert par `series_expand`
+     * lancé par les tomes suivants comme Les Maîtres cartographes T.1).
+     */
+    const findOfficialGraphCatalogMatchForRow = (row: ImportedBookRow): BookRow | null => {
+      if (!this.catalogRepo) return null;
+      const rowSeries = (row.series ?? '').trim();
+      const rowTitle = (row.title ?? '').replace(/\s*\(\d{1,3}\)\s*$/g, '').trim();
+      if (!rowSeries || !rowTitle) return null;
+      if (row.isIntegral === true || /\b(?:integrale|omnibus|coffret|compilation)\b/i.test(normalizeTextKey(`${rowSeries} ${rowTitle}`))) {
+        return null;
+      }
+      if (isGenericVolumeTitle(rowTitle, rowSeries) || isCompatibleSeriesName(rowTitle, rowSeries)) {
+        return null;
+      }
+
+      const matchingSeries = this.catalogRepo.listAllSeries().filter((s) => {
+        if (isCompatibleSeriesName(rowSeries, s.canonical_name)) return true;
+        const aliases = parseStoredAuthors(s.aliases_json);
+        return aliases.some((al) => isCompatibleSeriesName(rowSeries, al));
+      });
+      if (matchingSeries.length === 0) return null;
+
+      const reqVol = normalizeSeriesNumber(row.volumeNumber ?? '');
+      const rowAuthors = extractAuthorComparisonParts(row.author);
+      let bestBook: BookRow | null = null;
+      let bestScore = -1;
+
+      for (const ser of matchingSeries) {
+        const books = this.catalogRepo.listBooksBySeriesId(ser.id);
+        for (const b of books) {
+          if (b.private_library_id !== null && b.private_library_id !== undefined) continue;
+          if (b.source_origin !== 'auto') continue;
+          if (b.is_integral === 1) continue;
+          if (isCollisionWithEarlierRow(b.id, row)) continue;
+          if (isGenericVolumeTitle(b.title, ser.canonical_name)) continue;
+
+          if (!titlesCompatibleForMatch(rowTitle, rowSeries, b.title)) continue;
+
+          const bookAuthors = parseStoredAuthors(b.authors_json);
+          if (rowAuthors.length > 0 && bookAuthors.length > 0) {
+            const authorOk = rowAuthors.some((ra) => bookAuthors.some((ba) => matchesAuthorName(ba, ra)));
+            if (!authorOk) continue;
+          }
+
+          const candVol = normalizeSeriesNumber(b.volume_number != null ? String(b.volume_number) : '');
+          const volMismatch = Boolean(reqVol && candVol && candVol !== reqVol);
+          if (!hasStrongBidirectionalTitleMatchForVolumeShift(rowTitle, rowSeries, b.title)) {
+            continue;
+          }
+
+          const editions = this.catalogRepo.listEditionsByBookId(b.id);
+          let score = 100;
+          if (reqVol && candVol && candVol === reqVol) score += 30;
+          else if (volMismatch) score -= 10;
+          if (editions.length > 0) score += 15;
+          if (normalizeTextKey(rowTitle) === normalizeTextKey(b.title)) score += 20;
+
+          if (score > bestScore) {
+            bestScore = score;
+            bestBook = b;
+          }
+        }
+      }
+
+      return bestBook;
+    };
+
     const persistStep = total > 500 ? 25 : total > 50 ? 10 : 1;
     const reportRowProgress = (done: number) => {
       const shouldPersistFullResult = done % persistStep === 0 || done === total;
@@ -675,121 +911,7 @@ export class CollectionImportService {
         }
 
         claimedBooks.set(item.book.id, rowSignature(row));
-
-        // Application Couche 3 Foyer (Option 1A) : rôles créateurs, genre principal, sous-genres et intégrale issus du fichier priment pour le foyer
-        const overridesPatch: LibraryBookOverrides = {};
-        if (row.isIntegral === true || row.includedVolumes.length > 0) {
-          overridesPatch.isIntegral = true;
-          overridesPatch.includedVolumes = row.includedVolumes;
-        }
-
-        const rowScriptwriters = row.scriptwriters ?? [];
-        const rowIllustrators = row.illustrators ?? [];
-        const rowColorists = row.colorists ?? [];
-        const hasDetailedRoles =
-          rowScriptwriters.length > 0 || rowIllustrators.length > 0 || rowColorists.length > 0;
-        if (rowScriptwriters.length > 0) overridesPatch.scriptwriters = rowScriptwriters;
-        if (rowIllustrators.length > 0) overridesPatch.illustrators = rowIllustrators;
-        if (rowColorists.length > 0) overridesPatch.colorists = rowColorists;
-
-        if (hasDetailedRoles) {
-          const mergedAuthors: string[] = [];
-          const seenAuthorKeys = new Set<string>();
-          const pushAuthor = (name: string) => {
-            const k = normalizeTextKey(name);
-            if (!k || seenAuthorKeys.has(k)) return;
-            seenAuthorKeys.add(k);
-            mergedAuthors.push(name);
-          };
-          for (const n of rowScriptwriters) pushAuthor(n);
-          for (const n of rowIllustrators) pushAuthor(n);
-          for (const n of rowColorists) pushAuthor(n);
-          for (const n of item.book.authors) pushAuthor(n);
-          if (mergedAuthors.length > 0) overridesPatch.authors = mergedAuthors;
-        } else if (row.author && item.book.authors.length === 0) {
-          const parsedFallbackAuthors = parseCreatorNames(row.author);
-          if (parsedFallbackAuthors.length > 0) overridesPatch.authors = parsedFallbackAuthors;
-        }
-
-        const rowMainCat = row.mainCategory ?? null;
-        const rowGenres = row.genres ?? [];
-        if (rowMainCat) {
-          overridesPatch.mainCategory = rowMainCat;
-        }
-        if (rowMainCat || rowGenres.length > 0) {
-          const effectiveCat = rowMainCat ?? item.book.mainCategory;
-          const oldMainCatKey = rowMainCat ? normalizeTextKey(item.book.mainCategory) : '';
-          const mergedGenres: string[] = [];
-          const seenGenreKeys = new Set<string>();
-          const pushGenre = (g: string) => {
-            const k = normalizeTextKey(g);
-            if (!k || seenGenreKeys.has(k)) return;
-            seenGenreKeys.add(k);
-            mergedGenres.push(g);
-          };
-          pushGenre(effectiveCat);
-          for (const g of item.book.genres) {
-            if (oldMainCatKey && normalizeTextKey(g) === oldMainCatKey && normalizeTextKey(effectiveCat) !== oldMainCatKey) {
-              continue;
-            }
-            pushGenre(g);
-          }
-          for (const g of rowGenres) pushGenre(g);
-          overridesPatch.genres = mergedGenres;
-        }
-
-        // Héritage Couche 3 Foyer pour notices préliminaires BnF (ex. dépôt légal 938$n=COM sans série ni tome, tel Alix T.45)
-        // ou notice sans numéro de tome (ex. Inventaire sans P1545, tel Achille Talon T.9) :
-        // uniquement si l'ouvrage trouvé concorde sur le titre et l'auteur avec la ligne du fichier.
-        const resolvedBook = item.book;
-        if (row.series?.trim() && !row.isIntegral && !resolvedBook.isIntegral) {
-          const isBarePreliminaryBook =
-            !resolvedBook.seriesId && !resolvedBook.seriesName && resolvedBook.volumeNumber === null;
-          const isSameSeriesMissingVolume =
-            Boolean(resolvedBook.seriesId && resolvedBook.seriesName) &&
-            resolvedBook.volumeNumber === null &&
-            isCompatibleSeriesName(row.series.trim(), resolvedBook.seriesName!);
-
-          if (isBarePreliminaryBook || isSameSeriesMissingVolume) {
-            const rowTitleClean = (row.title ?? '').replace(/\s*\(\d{1,3}\)\s*$/g, '').trim();
-            const titleConfirmed =
-              Boolean(rowTitleClean) &&
-              !isGenericVolumeTitle(rowTitleClean, row.series) &&
-              (normalizeTextKey(rowTitleClean) === normalizeTextKey(resolvedBook.title) ||
-                tokenOverlapRatio(rowTitleClean, resolvedBook.title) >= 0.7);
-            const rowAuthorsParsed = extractAuthorComparisonParts(row.author);
-            const authorConfirmed =
-              rowAuthorsParsed.length === 0 ||
-              resolvedBook.authors.length === 0 ||
-              rowAuthorsParsed.some((ra) => resolvedBook.authors.some((ba) => matchesAuthorName(ba, ra)));
-
-            if (titleConfirmed && authorConfirmed) {
-              if (isBarePreliminaryBook) {
-                overridesPatch.seriesName = cleanSeriesName(row.series.trim()) || row.series.trim();
-              }
-              const normVol = normalizeSeriesNumber(row.volumeNumber);
-              if (normVol && /^\d+$/.test(normVol)) {
-                const parsedVol = parseInt(normVol, 10);
-                if (Number.isFinite(parsedVol) && parsedVol > 0) {
-                  overridesPatch.volumeNumber = parsedVol;
-                  overridesPatch.volumeLabel = String(parsedVol);
-                  overridesPatch.sortOrder = parsedVol;
-                }
-              }
-            }
-          }
-        }
-
-        let effectiveBook = item.book;
-        if (Object.keys(overridesPatch).length > 0) {
-          effectiveBook = this.libraryService.updateBookOverrides(
-            payload.libraryId,
-            payload.userId,
-            item.book.id,
-            overridesPatch,
-            { skipIntegralCoverage: true }
-          );
-        }
+        const effectiveBook = applyRowOverridesAndReading(row, item.book);
 
         result.importedCount++;
         if (resolvedViaSearch) result.resolvedBySearchCount++;
@@ -810,40 +932,100 @@ export class CollectionImportService {
           durationMs: Math.max(0, Date.now() - rowStartedAt),
           resolvedBookId: effectiveBook.id,
           resolvedIsbn13: effectiveBook.primaryIsbn13 ?? item.isbn13 ?? isbn13,
-          snapshot: {
-            title: effectiveBook.title,
-            seriesId: effectiveBook.seriesId,
-            seriesName: effectiveBook.seriesName,
-            volumeNumber: effectiveBook.volumeNumber,
-            isIntegral: effectiveBook.isIntegral,
-            includedVolumes: effectiveBook.includedVolumes,
-            authors: effectiveBook.authors,
-            publisher: effectiveBook.publisher,
-            mainCategory: effectiveBook.mainCategory,
-            coverUrl: effectiveBook.coverUrl
-          }
+          snapshot: buildComparisonSnapshot(effectiveBook)
         });
-
-        // Restauration optionnelle de la lecture / note / notes personnelles (strictement user_id)
-        const hasReadingData =
-          (row.readingStatus !== null && row.readingStatus !== 'none') ||
-          (row.rating !== null && row.rating > 0) ||
-          (row.notes !== null && row.notes.length > 0);
-
-        if (hasReadingData) {
-          this.readingService.saveReadingState({
-            userId: payload.userId,
-            bookId: effectiveBook.id,
-            status: row.readingStatus ?? 'none',
-            rating: row.rating ?? 0,
-            notes: row.notes ?? ''
-          });
-        }
       } catch {
         recordUnmatched(row, 'catalog_not_found', rowStartedAt);
       }
 
       reportRowProgress(i + 1);
+    }
+
+    // Passe locale de rattrapage en fin d'import (0 appel réseau si œuvre officielle sans ISBN ;
+    // sinon résolution de l'ISBN découvert entre-temps par `series_expand` lancé sur les autres tomes de la série).
+    if (!ctx.isCancelled?.() && this.catalogRepo && result.unmatched.length > 0 && Array.isArray(result.items)) {
+      const rowByNumber = new Map(rows.map((r) => [r.rowNumber, r]));
+      const recoveredRowNumbers = new Set<number>();
+
+      for (let idx = 0; idx < result.items.length; idx++) {
+        if (ctx.isCancelled?.()) break;
+        const entry = result.items[idx];
+        if (entry.status !== 'unmatched') continue;
+        const row = rowByNumber.get(entry.rowNumber);
+        if (!row) continue;
+
+        const graphBook = findOfficialGraphCatalogMatchForRow(row);
+        if (!graphBook) continue;
+
+        const targetStatus: 'owned' | 'wish' =
+          row.ownershipStatus === 'wish' || row.ownershipStatus === 'owned'
+            ? row.ownershipStatus
+            : payload.defaultStatus;
+        const catchupStartedAt = Date.now();
+
+        try {
+          const editions = this.catalogRepo.listEditionsByBookId(graphBook.id);
+          const bestEdition =
+            editions.find((e) => e.isbn13.startsWith('9782') || e.isbn13.startsWith('97910')) ?? editions[0] ?? null;
+
+          let resolvedBook: ReturnType<IngestionService['buildMergedBookView']> | null = null;
+          let resolvedIsbn13: string | null = null;
+
+          if (bestEdition) {
+            const committed = await this.ingestionService.resolveIsbns({
+              rawIsbns: [bestEdition.isbn13],
+              channel: 'import',
+              action: targetStatus,
+              userId: payload.userId,
+              libraryId: payload.libraryId
+            });
+            const committedItem = committed.results[0];
+            if (committedItem?.found && committedItem.book && !isCollisionWithEarlierRow(committedItem.book.id, row)) {
+              resolvedBook = committedItem.book;
+              resolvedIsbn13 = committedItem.book.primaryIsbn13 ?? committedItem.isbn13 ?? bestEdition.isbn13;
+            }
+          } else {
+            // Œuvre officielle du graphe sans ISBN (ex. album BD classique pré-1975) :
+            // rattachement direct à la bibliothèque du foyer sans créer de fiche manuelle parasite.
+            this.libraryService.applyBatchStatus({
+              libraryId: payload.libraryId,
+              userId: payload.userId,
+              bookIds: [graphBook.id],
+              status: targetStatus
+            });
+            const libRow = this.libraryRepo?.findLibraryBook(payload.libraryId, graphBook.id) ?? null;
+            resolvedBook = this.ingestionService.buildMergedBookView(graphBook, libRow);
+            resolvedIsbn13 = resolvedBook.primaryIsbn13 ?? null;
+          }
+
+          if (!resolvedBook) continue;
+
+          claimedBooks.set(resolvedBook.id, rowSignature(row));
+          const effectiveBook = applyRowOverridesAndReading(row, resolvedBook);
+
+          result.items[idx] = {
+            rowNumber: row.rowNumber,
+            input: buildInputTrace(row),
+            status: 'matched',
+            resolutionChannel: 'cache',
+            unmatchedReason: null,
+            durationMs: entry.durationMs + Math.max(0, Date.now() - catchupStartedAt),
+            resolvedBookId: effectiveBook.id,
+            resolvedIsbn13: effectiveBook.primaryIsbn13 ?? resolvedIsbn13,
+            snapshot: buildComparisonSnapshot(effectiveBook)
+          };
+          recoveredRowNumbers.add(row.rowNumber);
+          result.importedCount++;
+          result.resolvedBySearchCount++;
+        } catch {
+          // Best-effort : laisser en échec si le rattachement échoue
+        }
+      }
+
+      if (recoveredRowNumbers.size > 0) {
+        result.unmatched = result.unmatched.filter((u) => !recoveredRowNumbers.has(u.rowNumber));
+        result.unmatchedCount = result.unmatched.length;
+      }
     }
 
     // Calcule le résumé final Succès certains / Doutes / Échecs pour affichage immédiat dans le bandeau & notification push

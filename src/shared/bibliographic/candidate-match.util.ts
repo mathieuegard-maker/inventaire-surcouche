@@ -141,8 +141,44 @@ export function extractAuthorComparisonParts(raw: string | null | undefined, ext
   return out;
 }
 
+const FRENCH_NUMBER_WORD_MAP: Record<string, string> = {
+  deux: '2',
+  trois: '3',
+  quatre: '4',
+  cinq: '5',
+  six: '6',
+  sept: '7',
+  huit: '8',
+  neuf: '9',
+  dix: '10',
+  onze: '11',
+  douze: '12',
+  premier: '1e',
+  premiere: '1e',
+  deuxieme: '2e',
+  seconde: '2e',
+  troisieme: '3e',
+  quatrieme: '4e',
+  cinquieme: '5e',
+  sixieme: '6e',
+  septieme: '7e',
+  huitieme: '8e',
+  neuvieme: '9e',
+  dixieme: '10e'
+};
+
+function normalizeFrenchNumbersAndOrdinals(normText: string): string {
+  return normText
+    .replace(/\b(\d+)(?:er|ere|eme|e)\b/g, '$1e')
+    .split(' ')
+    .map((w) => FRENCH_NUMBER_WORD_MAP[w] ?? w)
+    .join(' ');
+}
+
 function getDistinctiveTokens(normText: string, seriesTokens: Set<string>): string[] {
-  const allTokens = normText.split(' ').filter((w) => w.length >= 3 && !MATCH_TITLE_STOP_WORDS.has(w));
+  const allTokens = normalizeFrenchNumbersAndOrdinals(normText)
+    .split(' ')
+    .filter((w) => (w.length >= 3 || /^\d+e?$/.test(w)) && !MATCH_TITLE_STOP_WORDS.has(w));
   if (seriesTokens.size === 0) return allTokens;
   const dist = allTokens.filter(
     (w) =>
@@ -150,6 +186,52 @@ function getDistinctiveTokens(normText: string, seriesTokens: Set<string>): stri
       ![...seriesTokens].some((st) => st.length >= 5 && getLevenshteinDistance(w, st) <= 1)
   );
   return dist;
+}
+
+function tokenMatchesFuzzy(tok: string, otherTokens: string[]): boolean {
+  return otherTokens.some((ct) => {
+    if (ct === tok) return true;
+    if (tok.length >= 7 && ct.length >= 7 && getLevenshteinDistance(tok, ct) <= 2) return true;
+    if (tok.length >= 4 && ct.length >= 4 && getLevenshteinDistance(tok, ct) <= 1) return true;
+    return false;
+  });
+}
+
+/**
+ * Validation renforcée du titre lorsqu'il y a contradiction explicite de numéro de tome (`reqVol !== candVol`,
+ * ex. rééditions Dargaud/Lombard à numérotation décalée vs faux match sur 1 seul mot commun tel
+ * "Le monde de la cité" T.1 vs "L'autre monde" T.6).
+ */
+export function hasStrongBidirectionalTitleMatchForVolumeShift(
+  inputTitle: string,
+  rowSeries: string,
+  candTitleFull: string
+): boolean {
+  const normIn = normalizeFrenchNumbersAndOrdinals(normalizeTextKey(inputTitle));
+  const normCand = normalizeFrenchNumbersAndOrdinals(normalizeTextKey(candTitleFull));
+  if (!normIn || !normCand) return false;
+  if (normIn === normCand) return true;
+
+  const seriesTokens = new Set(
+    normalizeTextKey(rowSeries)
+      .split(' ')
+      .filter((w) => w.length >= 3 && !MATCH_TITLE_STOP_WORDS.has(w))
+  );
+  const distIn = getDistinctiveTokens(normIn, seriesTokens);
+  const distCand = getDistinctiveTokens(normCand, seriesTokens);
+  if (distIn.length === 0 || distCand.length === 0) return false;
+
+  const inMatched = distIn.filter((t) => tokenMatchesFuzzy(t, distCand)).length;
+  const candMatched = distCand.filter((t) => tokenMatchesFuzzy(t, distIn)).length;
+  const inCov = inMatched / distIn.length;
+  const candCov = candMatched / distCand.length;
+
+  // Les 2 côtés doivent concorder fortement : empêche un unique mot commun ("monde")
+  // de masquer deux titres distincts ("Le monde de la cité" vs "L'autre monde").
+  if (inCov >= 0.7 && candCov >= 0.6) return true;
+  if (inCov === 1 && distIn.length >= 2 && candCov >= 0.5) return true;
+  if (candCov === 1 && distCand.length >= 2 && inCov >= 0.5) return true;
+  return false;
 }
 
 /**
@@ -307,6 +389,14 @@ export function isCandidateMatchAcceptable(
     }
   }
 
+  // 1b. Séparation stricte Unitaire vs Intégrale : une demande non-intégrale ne doit jamais matcher une intégrale
+  const queryWantsIntegral =
+    query.isIntegral === true ||
+    /\b(?:integrale|omnibus|coffret|compilation)\b/i.test(normalizeTextKey(`${query.series ?? ''} ${query.title ?? ''}`));
+  if (!queryWantsIntegral && cand.isIntegral === true) {
+    return false;
+  }
+
   const reqVol = normalizeSeriesNumber(query.volumeNumber != null ? String(query.volumeNumber) : '');
   const candVol = normalizeSeriesNumber(cand.volumeNumber != null ? String(cand.volumeNumber) : '');
   const rowSeries = (query.series ?? '').trim();
@@ -355,7 +445,9 @@ export function isCandidateMatchAcceptable(
     // Si le numéro de tome existe des deux côtés et diverge (hors intégrale) :
     // - rejeter si la demande précise une partie ("Première partie", "épisode 1") absente du candidat ;
     // - rejeter si la demande précise une année ("1947") absente du candidat ;
-    // - rejeter si le titre seul du candidat ne correspond pas fortement.
+    // - exiger une concordance bidirectionnelle forte du titre (empêche un unique mot commun tel "monde"
+    //   de marier "Le monde de la cité" T.1 avec "L'autre monde" T.6, tout en acceptant les rééditions
+    //   à numérotation décalée dont le titre d'album est identique ex. Luc Orient Dargaud/Lombard).
     if (reqVol && !query.isIntegral && !cand.isIntegral && candVol && candVol !== reqVol) {
       const inPart = extractPartHint(rowTitle);
       const candPart = extractPartHint(candTitleFull);
@@ -367,11 +459,7 @@ export function isCandidateMatchAcceptable(
       if (inYears.length > 0 && !inYears.some((y) => candYears.includes(y))) {
         return false;
       }
-      const strongOv = Math.max(
-        tokenOverlapRatio(rowTitle, candTitleFull),
-        tokenOverlapRatio(candTitleFull, rowTitle)
-      );
-      if (strongOv < 0.5 && !titleOk) {
+      if (!hasStrongBidirectionalTitleMatchForVolumeShift(rowTitle, rowSeries, candTitleFull)) {
         return false;
       }
     }
