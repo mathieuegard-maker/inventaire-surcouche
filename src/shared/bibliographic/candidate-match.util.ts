@@ -4,14 +4,17 @@
 // des fiches manuelles (ManualBookMatchService) et le scoring du résolveur texte (TextBookResolverService).
 
 import {
+  extractFranchiseBaseName,
   getLevenshteinDistance,
   isCompatibleSeriesName,
   isGenericVolumeTitle,
   matchesAuthorName,
   normalizeSeriesNumber,
   normalizeTextKey,
+  stripLeadingArticles,
   tokenOverlapRatio
 } from './text-normalize.util';
+import type { BookMainCategory } from '../types/domain.types';
 
 export interface CandidateMatchQuery {
   title?: string | null;
@@ -20,6 +23,7 @@ export interface CandidateMatchQuery {
   author?: string | null;
   authors?: string[];
   isIntegral?: boolean | null;
+  mainCategory?: BookMainCategory | null;
 }
 
 export interface CandidateMatchTarget {
@@ -31,6 +35,8 @@ export interface CandidateMatchTarget {
   authors: string[];
   isIntegral?: boolean;
   language?: string | null;
+  mainCategory?: BookMainCategory | null;
+  pageCount?: number | null;
 }
 
 export interface CandidateMatchOptions {
@@ -329,15 +335,50 @@ function compactSeriesAcronym(s: string): string {
   return normalizeTextKey(s.replace(/\$/g, 's')).replace(/\s+/g, '');
 }
 
+const ARTBOOK_OR_DERIVATIVE_CANDIDATE_RE =
+  /\b(art\s*books?|beaux[- ]livres?(?:\s+d['’]art)?|color\s+walk|data\s*books?|character\s+books?|fan\s*books?|guide\s+(?:officiel|complet|de\s+lecture))\b/i;
+
+function isGraphicCategory(cat?: BookMainCategory | null): boolean {
+  return cat === 'BD' || cat === 'Manga' || cat === 'Comics';
+}
+
+function isProseCategory(cat?: BookMainCategory | null): boolean {
+  return cat === 'Roman' || cat === 'Essai' || cat === 'Poésie / Théâtre';
+}
+
 /**
- * Détermine si un titre candidat est purement générique "<Série> [T<N>]"
- * (fréquent sur Google Books BD ou sur les notices préliminaires BnF avant catalogage complet).
+ * Détecte qu'un nom de série candidat prolonge la série demandée par des mots lexicaux supplémentaires
+ * propres à un spin-off ou une série dérivée (ex. "One Piece Party" ou "One Piece Episode A" pour "One Piece",
+ * "Thorgal Kriss de Valnor" pour "Thorgal"), tout en ignorant articles et suffixes de collection entre parenthèses.
+ */
+export function isSpinOffSeriesExtension(requestedSeries: string, candidateSeries: string): boolean {
+  if (!requestedSeries.trim() || !candidateSeries.trim()) return false;
+  const cleanedCand = candidateSeries
+    .replace(/(?:\s*[-–—:,]\s*|\s+)(?:t|tome|vol|volume|n°?|#)\.?\s*\d{1,3}\s*$/i, '')
+    .trim();
+  const reqBase = normalizeTextKey(stripLeadingArticles(extractFranchiseBaseName(requestedSeries).baseName));
+  const candBase = normalizeTextKey(stripLeadingArticles(extractFranchiseBaseName(cleanedCand).baseName));
+  if (!reqBase || !candBase || reqBase === candBase) return false;
+  if (!candBase.startsWith(`${reqBase} `)) return false;
+
+  const extra = candBase
+    .slice(reqBase.length)
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !MATCH_TITLE_STOP_WORDS.has(w) && !/^\d+$/.test(w));
+  return extra.length > 0;
+}
+
+/**
+ * Détermine si un titre candidat est purement générique "<Série> [T<N>]" ou purement numérique ("02", "Tome 2")
+ * lorsque la série et le numéro de tome concordent (fréquent sur les notices BnF de collections BD/Manga, ex. Rahan Soleil).
  */
 export function isGenericSeriesVolumeCandidateTitle(
   candTitle: string,
   rowSeries: string,
   candVol: string,
-  reqVol: string
+  reqVol: string,
+  candSeriesName?: string | null
 ): boolean {
   if (!rowSeries || !reqVol) return false;
   const normCandT = normalizeTextKey(candTitle);
@@ -349,7 +390,16 @@ export function isGenericSeriesVolumeCandidateTitle(
   const strippedCandTitle = normCandT
     .replace(/\b(?:t|tome|vol|volume|n|numero)?\s*\d{1,3}\s*$/g, '')
     .trim();
-  if (!strippedCandTitle) return false;
+
+  // Cas 1 : titre purement numérique / générique ("02", "Tome 2", "Vol. 2") -> accepter si la série du candidat concorde
+  if (!strippedCandTitle) {
+    const candSer = (candSeriesName ?? '').trim();
+    if (!candSer) return false;
+    if (isSpinOffSeriesExtension(rowSeries, candSer)) return false;
+    return isCompatibleSeriesName(rowSeries, candSer) || tokenOverlapRatio(candSer, rowSeries) >= 0.8;
+  }
+
+  if (isSpinOffSeriesExtension(rowSeries, strippedCandTitle)) return false;
 
   const compactRow = compactSeriesAcronym(rowSeries);
   const compactCand = compactSeriesAcronym(strippedCandTitle);
@@ -397,6 +447,30 @@ export function isCandidateMatchAcceptable(
     return false;
   }
 
+  // 1c. Protection anti-artbook / beau livre dérivé (ex. One Piece Color Walk vs One Piece manga T.3/4/9)
+  const queryAsksForArtbook =
+    query.mainCategory === 'Art / Beau livre' ||
+    ARTBOOK_OR_DERIVATIVE_CANDIDATE_RE.test(`${query.series ?? ''} ${query.title ?? ''}`);
+  const candIsArtbook =
+    cand.mainCategory === 'Art / Beau livre' ||
+    ARTBOOK_OR_DERIVATIVE_CANDIDATE_RE.test(`${cand.title} ${cand.subtitle ?? ''}`);
+  if (!queryAsksForArtbook && candIsArtbook) {
+    return false;
+  }
+
+  // 1d. Séparation média Graphique (BD/Manga/Comics) <-> Prose (Roman/Essai/Poésie)
+  // Empêche qu'un import BD ne matche un roman poche homonyme (ex. Nestor Burma 224 p. 10/18),
+  // tout en tolérant une BD courte (<= 80 p.) classée Roman par défaut BnF (ex. Les Maîtres cartographes T.5).
+  if (isGraphicCategory(query.mainCategory) && isProseCategory(cand.mainCategory)) {
+    const looksLikeShortGraphicFallback =
+      !cand.isIntegral && typeof cand.pageCount === 'number' && cand.pageCount > 0 && cand.pageCount <= 80;
+    if (!looksLikeShortGraphicFallback) {
+      return false;
+    }
+  } else if (isProseCategory(query.mainCategory) && isGraphicCategory(cand.mainCategory)) {
+    return false;
+  }
+
   const reqVol = normalizeSeriesNumber(query.volumeNumber != null ? String(query.volumeNumber) : '');
   const candVol = normalizeSeriesNumber(cand.volumeNumber != null ? String(cand.volumeNumber) : '');
   const rowSeries = (query.series ?? '').trim();
@@ -421,10 +495,16 @@ export function isCandidateMatchAcceptable(
     const fullOk = titleOk || titlesCompatibleForMatch(rowTitle, rowSeries, candFullText);
 
     if (!fullOk) {
+      const strippedCand = normalizeTextKey(cand.title)
+        .replace(/\b(?:t|tome|vol|volume|n|numero)?\s*\d{1,3}\s*$/g, '')
+        .trim();
+      const authorVerifiedForBareNumber =
+        strippedCand.length > 0 || rowAuthors.length === 0 || (cand.authors.length > 0 && authorMatches);
       const acceptedGeneric =
         allowGenericSeriesVolumeTitle &&
         authorMatches &&
-        isGenericSeriesVolumeCandidateTitle(cand.title, rowSeries, candVol, reqVol);
+        authorVerifiedForBareNumber &&
+        isGenericSeriesVolumeCandidateTitle(cand.title, rowSeries, candVol, reqVol, cand.seriesName);
       if (!acceptedGeneric) {
         return false;
       }
@@ -464,8 +544,11 @@ export function isCandidateMatchAcceptable(
       }
     }
   } else if (rowSeries) {
-    // 3. Titre générique ("Tome 1") ou absent : exiger série compatible + auteur concordant + tome exact
+    // 3. Titre générique ("Tome 1") ou absent : exiger série compatible (sans spin-off dérivé) + auteur concordant + tome exact
     const candSeriesLabel = (cand.seriesName || cand.title || '').trim();
+    if (candSeriesLabel && isSpinOffSeriesExtension(rowSeries, candSeriesLabel)) {
+      return false;
+    }
     const seriesOk =
       Boolean(candSeriesLabel) &&
       (isCompatibleSeriesName(rowSeries, candSeriesLabel) ||

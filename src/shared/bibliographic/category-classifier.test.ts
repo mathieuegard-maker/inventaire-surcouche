@@ -106,4 +106,37 @@ describe('Vague 4 — Classification média (Jeunesse, BD/Comics, Roman/ill.) & 
     expect(normalizeTextKey('Aqua™')).toBe('aqua');
     expect(normalizeTextKey('On Mars_')).toBe('on mars');
   });
+
+  it('classe un artbook manga BnF (689$q Art book / Beaux livres + 245$e color walk) en Art / Beau livre plutôt que Manga', () => {
+    const xml = `
+      <mxc:record xmlns:mxc="info:lc/xmlns/marcxchange-v2">
+        <mxc:controlfield tag="008">120720s 2012                 frfre     b  001 </mxc:controlfield>
+        <mxc:datafield tag="020"><mxc:subfield code="a">978-2-7234-8413-8</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="041"><mxc:subfield code="a">fre</mxc:subfield><mxc:subfield code="c">jpn</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="245">
+          <mxc:subfield code="a">One piece</mxc:subfield>
+          <mxc:subfield code="e">color walk</mxc:subfield>
+          <mxc:subfield code="h">3</mxc:subfield>
+          <mxc:subfield code="i">Lion</mxc:subfield>
+        </mxc:datafield>
+        <mxc:datafield tag="460"><mxc:subfield code="3">40924513</mxc:subfield><mxc:subfield code="t">One piece</mxc:subfield><mxc:subfield code="v">3</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="676"><mxc:subfield code="i">741.595 2</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="689"><mxc:subfield code="q">Bandes dessinées - 9e art, études et techniques graphiques - Art book</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="689"><mxc:subfield code="q">Beaux livres - Beaux livres d'art</mxc:subfield></mxc:datafield>
+      </mxc:record>
+    `;
+    const parsed = parseMarcRecord(xml);
+    expect(parsed?.deweyCode).toBe('741.595 2');
+    expect(parsed?.rawSubjects.some((s) => /Art book/i.test(s))).toBe(true);
+    expect(
+      classifyBookMetadata({
+        title: parsed!.title,
+        subtitle: parsed!.subtitle,
+        series: parsed!.ensembleSeriesName,
+        deweyCode: parsed!.deweyCode,
+        rawSubjects: parsed!.rawSubjects,
+        originalLanguage: parsed!.originalLanguage
+      }).mainCategory
+    ).toBe('Art / Beau livre');
+  });
 });

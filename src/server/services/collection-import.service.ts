@@ -21,6 +21,7 @@ import {
   extractAuthorComparisonParts,
   hasStrongBidirectionalTitleMatchForVolumeShift,
   isCandidateMatchAcceptable,
+  isSpinOffSeriesExtension,
   titlesCompatibleForMatch
 } from '../../shared/bibliographic/candidate-match.util';
 import {
@@ -568,7 +569,9 @@ export class CollectionImportService {
               volumeNumber: previewItem.book.volumeNumber,
               authors: previewItem.book.authors,
               isIntegral: previewItem.book.isIntegral,
-              language: previewItem.book.language
+              language: previewItem.book.language,
+              mainCategory: previewItem.book.mainCategory,
+              pageCount: previewItem.book.pageCount
             },
             { allowGenericSeriesVolumeTitle: true }
           );
@@ -772,14 +775,17 @@ export class CollectionImportService {
       }
 
       const matchingSeries = this.catalogRepo.listAllSeries().filter((s) => {
+        if (isSpinOffSeriesExtension(rowSeries, s.canonical_name)) return false;
         if (isCompatibleSeriesName(rowSeries, s.canonical_name)) return true;
         const aliases = parseStoredAuthors(s.aliases_json);
-        return aliases.some((al) => isCompatibleSeriesName(rowSeries, al));
+        return aliases.some((al) => !isSpinOffSeriesExtension(rowSeries, al) && isCompatibleSeriesName(rowSeries, al));
       });
       if (matchingSeries.length === 0) return null;
 
       const reqVol = normalizeSeriesNumber(row.volumeNumber ?? '');
       const rowAuthors = extractAuthorComparisonParts(row.author);
+      const rowIsGraphic =
+        row.mainCategory === 'BD' || row.mainCategory === 'Manga' || row.mainCategory === 'Comics';
       let bestBook: BookRow | null = null;
       let bestScore = -1;
 
@@ -790,17 +796,40 @@ export class CollectionImportService {
           if (b.source_origin !== 'auto') continue;
           if (b.is_integral === 1) continue;
           if (isCollisionWithEarlierRow(b.id, row)) continue;
-          if (isGenericVolumeTitle(b.title, ser.canonical_name)) continue;
+          if (rowIsGraphic && b.main_category === 'Art / Beau livre') continue;
+          if (
+            rowIsGraphic &&
+            (b.main_category === 'Roman' || b.main_category === 'Essai' || b.main_category === 'Poésie / Théâtre') &&
+            (b.page_count == null || b.page_count > 80)
+          ) {
+            continue;
+          }
+
+          const bookAuthors = parseStoredAuthors(b.authors_json);
+          const authorOk =
+            rowAuthors.length === 0 ||
+            (bookAuthors.length > 0 && rowAuthors.some((ra) => bookAuthors.some((ba) => matchesAuthorName(ba, ra))));
+          if (rowAuthors.length > 0 && bookAuthors.length > 0 && !authorOk) continue;
+
+          const candVol = normalizeSeriesNumber(b.volume_number != null ? String(b.volume_number) : '');
+          const isGenericCatalogTitle = isGenericVolumeTitle(b.title, ser.canonical_name);
+
+          if (isGenericCatalogTitle) {
+            // Notice BnF purement numérotée ("02", "Tome 2", ex. Rahan Soleil) :
+            // autoriser uniquement si le n° de tome concorde exactement ET l'auteur est vérifié.
+            if (!reqVol || !candVol || candVol !== reqVol) continue;
+            if (rowAuthors.length > 0 && (bookAuthors.length === 0 || !authorOk)) continue;
+            const editions = this.catalogRepo.listEditionsByBookId(b.id);
+            const score = 80 + (editions.length > 0 ? 15 : 0);
+            if (score > bestScore) {
+              bestScore = score;
+              bestBook = b;
+            }
+            continue;
+          }
 
           if (!titlesCompatibleForMatch(rowTitle, rowSeries, b.title)) continue;
 
-          const bookAuthors = parseStoredAuthors(b.authors_json);
-          if (rowAuthors.length > 0 && bookAuthors.length > 0) {
-            const authorOk = rowAuthors.some((ra) => bookAuthors.some((ba) => matchesAuthorName(ba, ra)));
-            if (!authorOk) continue;
-          }
-
-          const candVol = normalizeSeriesNumber(b.volume_number != null ? String(b.volume_number) : '');
           const volMismatch = Boolean(reqVol && candVol && candVol !== reqVol);
           if (!hasStrongBidirectionalTitleMatchForVolumeShift(rowTitle, rowSeries, b.title)) {
             continue;

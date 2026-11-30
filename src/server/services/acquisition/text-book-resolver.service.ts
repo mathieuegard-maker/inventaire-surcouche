@@ -11,7 +11,7 @@
 // 4. Regroupement par Œuvre abstraite (séparation stricte Média & Unitaires vs Intégrales),
 // 5. Scoring déterministe + verdict explicite (`unambiguous` | `ambiguous` | `unresolved`) pour arbitrage utilisateur.
 
-import { extractPartHint } from '../../../shared/bibliographic/candidate-match.util';
+import { extractPartHint, isSpinOffSeriesExtension } from '../../../shared/bibliographic/candidate-match.util';
 import { classifyBookMetadata } from '../../../shared/bibliographic/category-classifier';
 import { hammingDistanceHex } from '../../../shared/bibliographic/cover-dhash.util';
 import { parseIncludedVolumeNumbers } from '../../../shared/bibliographic/integral.util';
@@ -66,6 +66,7 @@ export interface ResolvedBookCandidate {
   isIntegral?: boolean;
   includedVolumes?: string[];
   mainCategory?: BookMainCategory;
+  pageCount?: number | null;
   language?: string | null;
   source: string;
 }
@@ -196,6 +197,7 @@ function toResolvedCandidate(rec: SourceCandidateRecord): ResolvedBookCandidate 
 
   const classified = classifyBookMetadata({
     title: rec.title,
+    subtitle: rec.subtitle,
     series: rec.seriesName,
     publisher: rec.publisher,
     collection: rec.collectionName,
@@ -224,6 +226,7 @@ function toResolvedCandidate(rec: SourceCandidateRecord): ResolvedBookCandidate 
     isIntegral,
     includedVolumes: incVols,
     mainCategory: classified.mainCategory,
+    pageCount: rec.pageCount ?? null,
     language: rec.language ?? null,
     source: rec.source
   };
@@ -367,6 +370,7 @@ export class TextBookResolverService {
       isIntegral: b.is_integral === 1,
       includedVolumes: parseJsonStringArray(b.included_volumes_json),
       mainCategory: b.main_category,
+      pageCount: b.page_count ?? null,
       language: b.language ?? 'fr',
       source: 'local'
     };
@@ -1017,6 +1021,14 @@ export class TextBookResolverService {
         if (volNumStr && !wantsIntegral && normalizeSeriesNumber(o.volumeNumber) !== volNumStr) return false;
         if (intent.allAuthorParts.length > 0 && o.authors.length > 0 && !matchesAuthorParts(o)) return false;
         if (normCol && !matchesEditionHints(o)) return false;
+        if (
+          !hasDistinctiveTitle &&
+          (relaxedSeries || cleanSeries) &&
+          o.seriesName &&
+          isSpinOffSeriesExtension(relaxedSeries || cleanSeries, o.seriesName)
+        ) {
+          return false;
+        }
         if (hasDistinctiveTitle) {
           const optTitleFull = `${o.title} ${o.subtitle ?? ''}`.trim();
           return tokenOverlapRatio(distinctiveTitleCore, optTitleFull) >= 0.65;
@@ -1534,11 +1546,28 @@ export class TextBookResolverService {
         const optBucket = getBookOptionMediaBucket(opt.mainCategory);
         if (optBucket === requestedMedia) {
           score += 45;
+        } else if (opt.mainCategory === 'Art / Beau livre') {
+          score -= 55;
         } else if (optBucket) {
           const wantsGraphic = requestedMedia !== 'Roman';
           const isOptGraphic = optBucket !== 'Roman';
           score += wantsGraphic !== isOptGraphic ? -50 : -15;
         }
+      } else if (
+        opt.mainCategory === 'Art / Beau livre' &&
+        !/\b(?:art\s*books?|beaux[- ]livres?|color\s+walk|data\s*books?|character\s+books?)\b/i.test(rawQueryCombined)
+      ) {
+        score -= 25;
+      }
+
+      // Pénaliser fortement un spin-off dont le nom prolonge la série demandée sur requête générique (ex. One Piece Party vs One Piece T.6)
+      if (
+        !hasDistinctiveTitle &&
+        (relaxedSeries || cleanSeries) &&
+        opt.seriesName &&
+        isSpinOffSeriesExtension(relaxedSeries || cleanSeries, opt.seriesName)
+      ) {
+        score -= 55;
       }
 
       const normOptTitle = normalizeTextKey(opt.title);

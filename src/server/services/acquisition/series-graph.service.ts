@@ -746,13 +746,15 @@ export class SeriesGraphService {
         }))
       );
       const isGraphicCut = incomingMedia === 'graphic' || this.getSeriesMediaFamily(cutBooks) === 'graphic';
+      const incomingHasRecutTag = Boolean(incomingSig && DISTINCT_EDITION_TAG_RE.test(incomingSig));
       const needsPaginationCheck =
         isGraphicCut && Boolean(incomingSig) && input.volumeNumber !== null && !input.isHorsSerie && !input.isIntegral;
+      const maxAllowedPageRatio = incomingHasRecutTag ? 1.3 : 1.55;
       const paginationCompatible =
         !needsPaginationCheck ||
         !medianPages ||
         !input.pageCount ||
-        Math.max(medianPages, input.pageCount) / Math.min(medianPages, input.pageCount) < 1.3;
+        Math.max(medianPages, input.pageCount) / Math.min(medianPages, input.pageCount) < maxAllowedPageRatio;
 
       const exactSignatureMatch = Boolean(incomingSig && cut.edition_signature === incomingSig);
       const defaultCutCompatible = cut.edition_signature === '' && paginationCompatible;
@@ -915,6 +917,40 @@ export class SeriesGraphService {
     const isCompatibleMediaWork = (work: GraphSeriesWork): boolean => {
       if (seriesMediaFamily === 'graphic' && work.contentKind === 'text_only') return false;
       if (seriesMediaFamily === 'prose' && work.contentKind === 'illustrated') return false;
+
+      if (
+        seriesMediaFamily !== 'neutral' &&
+        (work.deweyCode || (work.rawSubjects && work.rawSubjects.length > 0) || work.contentKind)
+      ) {
+        const cls = classifyBookMetadata({
+          title: work.title,
+          series: series.canonical_name,
+          publisher: work.publisher ?? undefined,
+          collection: work.collectionName ?? undefined,
+          deweyCode: work.deweyCode ?? undefined,
+          rawSubjects: work.rawSubjects,
+          contentKind: work.contentKind,
+          originalLanguage: work.originalLanguage ?? undefined
+        });
+        if (seriesMediaFamily === 'graphic') {
+          // Rejette les artbooks / beaux livres (ex. One Piece Color Walk) des séries Manga/BD
+          if (cls.mainCategory === 'Art / Beau livre') return false;
+          // Rejette les romans explicites longs (ex. Nestor Burma Presses de la Cité 222 p.) d'une série BD Casterman
+          if (
+            cls.confidence === 'explicit' &&
+            getCategoryMediaFamily(cls.mainCategory) === 'prose' &&
+            (work.illustrators?.length ?? 0) === 0 &&
+            (work.pageCount == null || work.pageCount > 80)
+          ) {
+            return false;
+          }
+        } else if (seriesMediaFamily === 'prose') {
+          if (cls.confidence === 'explicit' && getCategoryMediaFamily(cls.mainCategory) === 'graphic') {
+            return false;
+          }
+        }
+      }
+
       return true;
     };
 

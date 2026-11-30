@@ -106,7 +106,13 @@ const PRATIQUE_SIGNAL_RE =
   /\b(cuisine|recettes|p[âa]tisserie|gastronomie|jardinage|permaculture|bricolage|couture|tricot|guide\s+pratique|tourisme|guide\s+de\s+voyage|manuel\s+pratique)\b/i;
 
 const ART_SIGNAL_RE =
-  /\b(beaux[- ]arts|histoire\s+de\s+l['’]art|peinture|sculpture|photographie|architecture|catalogue\s+d['’]exposition|monographie\s+d['’]art|art\s+contemporain)\b/i;
+  /\b(beaux[- ]arts|beaux[- ]livres?(?:\s+d['’]art)?|art\s*books?|histoire\s+de\s+l['’]art|peinture|sculpture|photographie|architecture|catalogue\s+d['’]exposition|monographie\s+d['’]art|art\s+contemporain)\b/i;
+
+// Marqueurs explicites d'artbook / beau livre illustré / databook dérivé (prioritaires sur Manga/BD/Comics
+// afin qu'un artbook BnF catalogué en Dewey 741.5952 + sujet "Art book / Beaux livres d'art", ex. One Piece Color Walk,
+// ne soit pas confondu avec un tome de série manga/BD).
+const ARTBOOK_EXPLICIT_RE =
+  /\b(art\s*books?|beaux[- ]livres?(?:\s+d['’]art)?|color\s+walk|illustrations?\s+officiell?es?|data\s*books?|character\s+books?|fan\s*books?)\b/i;
 
 const NOVEL_STRUCTURAL_RE =
   /\b(romans?|fiction|nouvelles|thrillers?|polars?|policiers?|fantasy|science[- ]fiction|contes)\b/i;
@@ -116,6 +122,7 @@ const ESSAI_STRUCTURAL_RE =
 
 export function classifyBookMetadata(input: {
   title?: string;
+  subtitle?: string;
   series?: string;
   publisher?: string;
   collection?: string;
@@ -217,8 +224,12 @@ export function classifyBookMetadata(input: {
   let mainCategory: BookMainCategory = 'Autre';
   let confidence: 'explicit' | 'fallback' = 'explicit';
 
+  const artbookScope = [input.title || '', input.subtitle || '', subjectsText].join(' | ');
+
   // === TIER 1 : Signaux structurels fiables (Dewey, RAMEAU, langue originale MARC 041$h/101$c/ISBD, titre/collection) ===
-  if (
+  if (ARTBOOK_EXPLICIT_RE.test(artbookScope)) {
+    mainCategory = 'Art / Beau livre';
+  } else if (
     MANGA_SIGNAL_RE.test(structuralText) ||
     /^741\.595\s*[12]/.test(dewey) ||
     (isGraphicSignal && isJapaneseOrKorean)

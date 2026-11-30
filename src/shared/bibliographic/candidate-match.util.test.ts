@@ -131,4 +131,124 @@ describe('candidate-match.util — garde-fous partagés Import & Rattrapage manu
       )
     ).toBe(true);
   });
+
+  it('accepte un titre BnF purement numérique (ex. Rahan T.2 = "02") si série + tome + auteur concordent, mais rejette un autre tome titré', () => {
+    expect(
+      isCandidateMatchAcceptable(
+        { title: 'La jeunesse de Rahan…', series: 'Rahan', volumeNumber: '2', author: 'Lecureux, Cheret', mainCategory: 'BD' },
+        {
+          isbn13: '9782877647755',
+          title: '02',
+          seriesName: 'Rahan',
+          volumeNumber: 2,
+          authors: ['Roger Lécureux', 'André Chéret'],
+          mainCategory: 'BD'
+        },
+        { allowGenericSeriesVolumeTitle: true }
+      )
+    ).toBe(true);
+
+    // En revanche un album nommé différemment au même tome (ex. L'Île des morts-vivants T.2) reste rejeté
+    expect(
+      isCandidateMatchAcceptable(
+        { title: 'La jeunesse de Rahan…', series: 'Rahan', volumeNumber: '2', author: 'Lecureux, Cheret', mainCategory: 'BD' },
+        {
+          isbn13: '9782302075085',
+          title: "L'Île des morts-vivants",
+          seriesName: 'Rahan',
+          volumeNumber: 2,
+          authors: ['Roger Lécureux', 'André Chéret'],
+          mainCategory: 'BD'
+        },
+        { allowGenericSeriesVolumeTitle: true }
+      )
+    ).toBe(false);
+  });
+
+  it('rejette les spin-offs (One Piece Party), les artbooks (Color Walk) et les romans longs sur import BD (Nestor Burma)', () => {
+    // 1. Spin-off sur titre générique : One Piece T.6 ne doit PAS matcher One Piece Party T.6
+    expect(
+      isCandidateMatchAcceptable(
+        { title: 'tome 6', series: 'One Piece', volumeNumber: '6', author: 'Eiichiro Oda', mainCategory: 'Manga' },
+        {
+          isbn13: '9782344044704',
+          title: '06',
+          seriesName: 'One piece party',
+          volumeNumber: 6,
+          authors: ['Ei Andō', 'Eiichirō Oda'],
+          mainCategory: 'Manga'
+        }
+      )
+    ).toBe(false);
+
+    // Mais la vraie série One Piece (même avec suffixe collection) reste acceptée
+    expect(
+      isCandidateMatchAcceptable(
+        { title: 'tome 6', series: 'One Piece', volumeNumber: '6', author: 'Eiichiro Oda', mainCategory: 'Manga' },
+        {
+          isbn13: '9782723435604',
+          title: 'Le serment',
+          seriesName: 'One piece (Shonen manga)',
+          volumeNumber: 6,
+          authors: ['Eiichirō Oda'],
+          mainCategory: 'Manga'
+        }
+      )
+    ).toBe(true);
+
+    // 2. Artbook Color Walk rejeté sur demande Manga T.3
+    expect(
+      isCandidateMatchAcceptable(
+        { title: 'tome 3', series: 'One Piece', volumeNumber: '3', author: 'Eiichiro Oda', mainCategory: 'Manga' },
+        {
+          isbn13: '9782723484138',
+          title: 'Lion',
+          subtitle: 'color walk',
+          seriesName: 'One piece',
+          volumeNumber: 3,
+          authors: ['Eiichirō Oda'],
+          mainCategory: 'Art / Beau livre',
+          pageCount: 107
+        }
+      )
+    ).toBe(false);
+
+    // 3. Roman 224 p. Nestor Burma rejeté sur import BD
+    expect(
+      isCandidateMatchAcceptable(
+        {
+          title: 'Nestor Burma contre C.Q.F.D.',
+          series: 'Nestor Burma',
+          volumeNumber: '10',
+          author: 'Leo malet, Moynot',
+          mainCategory: 'BD'
+        },
+        {
+          isbn13: '9782264012784',
+          title: 'Nestor Burma contre "CQFD"',
+          seriesName: null,
+          volumeNumber: null,
+          authors: ['Léo Malet', 'Francis Lacassin'],
+          mainCategory: 'Roman',
+          pageCount: 224
+        }
+      )
+    ).toBe(false);
+
+    // Mais une BD courte (48 p.) classée Roman par défaut BnF reste tolérée
+    expect(
+      isCandidateMatchAcceptable(
+        { title: 'Le cri du plouillon', series: 'Les Maîtres cartographes', volumeNumber: '5', author: 'Arleston, Glaudel', mainCategory: 'BD' },
+        {
+          isbn13: '9782877648110',
+          title: 'Le cri du plouillon',
+          seriesName: 'Les Maîtres cartographes',
+          volumeNumber: 5,
+          authors: ['Christophe Arleston', 'Paul Glaudel'],
+          mainCategory: 'Roman',
+          pageCount: 48
+        }
+      )
+    ).toBe(true);
+  });
 });

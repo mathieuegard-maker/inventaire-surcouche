@@ -538,15 +538,19 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
       if (desc.length >= 15) description = desc;
     }
 
-    // Dewey & Sujets RAMEAU
+    // Dewey (676$a ou 676$i en InterMARC BnF) & Sujets RAMEAU / Electre-CLIL (606, 608, 610, 689$q)
     if (f.tag === '676' && !deweyCode) {
-      deweyCode = sf('a') || undefined;
+      deweyCode = sf('a') || sf('i') || undefined;
     }
     if (f.tag === '606' || f.tag === '608' || f.tag === '610') {
       const a = sf('a');
       const x = sf('x');
       if (a) rawSubjects.push(a);
       if (x) rawSubjects.push(x);
+    }
+    if (f.tag === '689') {
+      const q = sf('q') || sf('a');
+      if (q) rawSubjects.push(q);
     }
   }
 

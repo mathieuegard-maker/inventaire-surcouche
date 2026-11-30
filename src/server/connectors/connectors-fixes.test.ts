@@ -1132,4 +1132,81 @@ describe('Connecteurs V2 — Corrections terrain (Inventaire, Gemini)', () => {
       full: 'A, B, C, D'
     });
   });
+
+  it('nettoie la ponctuation CQL BnF (Pokemon - La Grande Aventure), extrait tome Google Books et filtre une collision ISBN intra-tableau (Peter Pan T.3 vs Épée de Cristal)', async () => {
+    const { sanitizeBnfCqlTerm } = await import('./bnf.connector');
+    expect(sanitizeBnfCqlTerm('Pokemon - La Grande Aventure')).toBe('Pokemon La Grande Aventure');
+    expect(sanitizeBnfCqlTerm('La jeunesse de Rahan… (Soleil) !')).toBe('La jeunesse de Rahan Soleil');
+
+    const { createGoogleBooksConnector } = await import('./google-books.connector');
+    const gbFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              volumeInfo: {
+                title: 'Pokémon - La Grande Aventure - tome 2',
+                authors: ['Hidenori Kusaka'],
+                language: 'fr',
+                industryIdentifiers: [{ type: 'ISBN_13', identifier: '9782823873917' }]
+              }
+            },
+            {
+              volumeInfo: {
+                title: 'Pokémon - Intégrale Tomes 1 à 3',
+                authors: ['Hidenori Kusaka'],
+                language: 'fr',
+                industryIdentifiers: [{ type: 'ISBN_13', identifier: '9782368520130' }]
+              }
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    );
+    const gb = createGoogleBooksConnector(new HttpClient({ fetchImpl: gbFetch as typeof fetch }));
+    const gbHits = await gb.searchByText!('Pokemon La Grande Aventure 2', 4);
+    expect(gbHits[0].volumeNumber).toBe('2');
+    expect(gbHits[1].volumeNumber).toBeUndefined();
+
+    const { filterContradictoryIsbnColumns } = await import('../services/acquisition/comparison-table.service');
+    const filtered = filterContradictoryIsbnColumns([
+      {
+        source: 'bnf',
+        isbn13: '9782869672925',
+        title: 'Tempête',
+        seriesName: 'Peter Pan',
+        seriesLinkKind: 'marc_ensemble_460',
+        volumeNumber: '3',
+        authors: ['Régis Loisel', 'James Matthew Barrie'],
+        scriptwriters: [],
+        illustrators: [],
+        rawSubjects: []
+      },
+      {
+        source: 'inventaire',
+        isbn13: '9782869672925',
+        title: 'Le Goût de Sulfur',
+        seriesName: "L'Épée de Cristal",
+        seriesLinkKind: 'graph_p179',
+        volumeNumber: '5',
+        authors: ['Crisse', 'Jacky Goupil'],
+        scriptwriters: [],
+        illustrators: [],
+        rawSubjects: []
+      },
+      {
+        source: 'openlibrary',
+        isbn13: '9782869672925',
+        title: "L'épée de Cristal, tome 5",
+        authors: ['Jacky Goupil', 'Crisse'],
+        scriptwriters: [],
+        illustrators: [],
+        rawSubjects: []
+      }
+    ]);
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0].source).toBe('bnf');
+    expect(filtered[0].seriesName).toBe('Peter Pan');
+  });
 });

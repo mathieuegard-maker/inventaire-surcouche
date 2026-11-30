@@ -11,6 +11,7 @@ import {
   cleanTitle,
   isCompatibleSeriesName,
   isGenericVolumeTitle,
+  matchesAuthorName,
   normalizeSeriesNumber,
   normalizeTextKey,
   tokenOverlapRatio
@@ -113,6 +114,48 @@ function stripRedundantSeriesPrefix(title: string, seriesName: string | null): s
   return stripped.length >= 2 ? stripped : title;
 }
 
+/**
+ * Filtre les colonnes issues d'une collision/erreur d'ISBN dans une base tierce
+ * (ex. ISBN 9782869672925 = Peter Pan T.3 Tempête de Loisel à la BnF vs L'Épée de Cristal T.5 de Crisse/Goupil sur Inventaire/OL) :
+ * si l'ancre nationale (BnF / SUDOC) porte un titre et des auteurs complets, toute colonne de priorité inférieure
+ * totalement disjointe à la fois sur les auteurs ET sur le titre/série est écartée avant arbitrage.
+ */
+export function filterContradictoryIsbnColumns(columns: SourceCandidateRecord[]): SourceCandidateRecord[] {
+  if (columns.length <= 1) return columns;
+  const sorted = [...columns].sort(
+    (a, b) => (SOURCE_PRIORITY_TEXT[b.source] ?? 0) - (SOURCE_PRIORITY_TEXT[a.source] ?? 0)
+  );
+  const anchor = sorted[0];
+  if (anchor.source !== 'bnf' && anchor.source !== 'sudoc') return columns;
+  if (!anchor.title?.trim() || anchor.authors.length === 0) return columns;
+
+  const anchorWeight = SOURCE_PRIORITY_TEXT[anchor.source] ?? 0;
+  const anchorTitleGeneric = isGenericVolumeTitle(anchor.title, anchor.seriesName ?? '');
+  const anchorText = `${anchor.seriesName ?? ''} ${anchor.title} ${anchor.subtitle ?? ''}`.trim();
+
+  return columns.filter((col) => {
+    if (col === anchor) return true;
+    const colWeight = SOURCE_PRIORITY_TEXT[col.source] ?? 0;
+    if (colWeight >= anchorWeight) return true;
+    if (col.authors.length === 0 || !col.title?.trim()) return true;
+
+    const sharesAuthor = col.authors.some((ca) => anchor.authors.some((aa) => matchesAuthorName(aa, ca)));
+    if (sharesAuthor) return true;
+
+    const colSeriesCompatible = Boolean(
+      anchor.seriesName && col.seriesName && isCompatibleSeriesName(col.seriesName, anchor.seriesName)
+    );
+    if (colSeriesCompatible) return true;
+
+    const colTitleGeneric = isGenericVolumeTitle(col.title, col.seriesName ?? '');
+    if (anchorTitleGeneric || colTitleGeneric) return true;
+
+    const colText = `${col.seriesName ?? ''} ${col.title} ${col.subtitle ?? ''}`.trim();
+    const overlap = Math.max(tokenOverlapRatio(anchorText, colText), tokenOverlapRatio(colText, anchorText));
+    return overlap >= 0.2;
+  });
+}
+
 export class ComparisonTableService {
   private readonly connectors: BibliographicConnectors;
   private readonly collectionGuard: CollectionGuardService;
@@ -193,7 +236,9 @@ export class ComparisonTableService {
   /**
    * Arbitre déterministement un Tableau Comparatif déjà collecté (100 % testable unitairement).
    */
-  async arbitrateColumns(isbn13: string, columns: SourceCandidateRecord[]): Promise<ConsolidatedBookDraft | null> {
+  async arbitrateColumns(isbn13: string, rawColumns: SourceCandidateRecord[]): Promise<ConsolidatedBookDraft | null> {
+    if (rawColumns.length === 0) return null;
+    const columns = filterContradictoryIsbnColumns(rawColumns);
     if (columns.length === 0) return null;
 
     // 1. Sélection et validation algorithmique du candidat Série vs Collection éditoriale
@@ -377,8 +422,10 @@ export class ComparisonTableService {
     const allCollectionSignals = Array.from(
       new Set([collectionName, ...orderedCols.map((c) => c.collectionName)].filter((x): x is string => Boolean(x?.trim())))
     ).join(' | ');
+    const bestSubtitle = pickBestString(columns, (c) => c.subtitle) ?? undefined;
     const classification = classifyBookMetadata({
       title,
+      subtitle: bestSubtitle,
       series: seriesName ?? undefined,
       publisher: publisher ?? undefined,
       collection: allCollectionSignals || undefined,

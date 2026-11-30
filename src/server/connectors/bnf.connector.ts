@@ -30,6 +30,19 @@ import type {
 
 const BNF_SRU_BASE = 'https://catalogue.bnf.fr/api/SRU';
 
+/**
+ * Nettoie un terme de recherche avant injection dans une clause CQL BnF `all "..."` :
+ * supprime guillemets et ponctuation isolée (`-`, `:`, `!`, `?`, `…`, `/`, parenthèses) qui cassent
+ * la tokenisation SRU BnF (ex. "Pokemon - La Grande Aventure" -> "Pokemon La Grande Aventure").
+ */
+export function sanitizeBnfCqlTerm(raw: string): string {
+  return raw
+    .replace(/["«»“”]/g, ' ')
+    .replace(/[-–—:;!?/()[\]…,]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function toCandidate(parsed: ParsedMarcRecord, fallbackIsbn13: string): SourceCandidateRecord {
   const hasEnsemble = Boolean(parsed.ensembleSeriesName);
   const seriesName = parsed.ensembleSeriesName ?? parsed.collectionName;
@@ -210,12 +223,12 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
       maxRecords = 50,
       editionFilter?: string
     ): Promise<BnfSeriesDiscoveryResult> {
-      const safeSeries = seriesName.replace(/"/g, ' ').trim();
+      const safeSeries = sanitizeBnfCqlTerm(seriesName);
       if (!safeSeries) return { works: [], discoveredEnsembleIds: [] };
 
       const normSeries = normalizeTextKey(safeSeries);
       const lastName = extractAuthorLastNameForQuery(author);
-      const safeEdition = editionFilter?.replace(/"/g, ' ').trim() || '';
+      const safeEdition = editionFilter ? sanitizeBnfCqlTerm(editionFilter) : '';
       const normEdition = safeEdition ? normalizeTextKey(safeEdition) : '';
 
       const parts = [`bib.title all "${safeSeries}"`];
@@ -270,7 +283,7 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
       volumeNumber: number,
       author?: string
     ): Promise<GraphSeriesWork[]> {
-      const safeSeries = seriesName.replace(/"/g, ' ').trim();
+      const safeSeries = sanitizeBnfCqlTerm(seriesName);
       if (!safeSeries || !Number.isInteger(volumeNumber) || volumeNumber <= 0) return [];
 
       const lastName = extractAuthorLastNameForQuery(author);
@@ -301,7 +314,7 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
     },
 
     async searchSeriesIntegrals(seriesName: string, maxRecords = 20): Promise<GraphSeriesWork[]> {
-      const safeSeries = seriesName.replace(/"/g, ' ').trim();
+      const safeSeries = sanitizeBnfCqlTerm(seriesName);
       if (!safeSeries) return [];
 
       const baseKey = extractFranchiseBaseName(safeSeries).normalizedKey;
@@ -436,7 +449,7 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
     },
 
     async sampleByCollectionName(collectionName: string, maxRecords = 10): Promise<CollectionSampleItem[]> {
-      const safe = collectionName.replace(/"/g, ' ').trim();
+      const safe = sanitizeBnfCqlTerm(collectionName);
       if (!safe) return [];
       const records = await querySru(
         `bib.title all "${safe}"`,
@@ -451,7 +464,7 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
     },
 
     async searchByTitleAndAuthor(title: string, author?: string, maxRecords = 10): Promise<SourceCandidateRecord[]> {
-      const safeTitle = title.replace(/"/g, ' ').trim();
+      const safeTitle = sanitizeBnfCqlTerm(title);
       const lastName = extractAuthorLastNameForQuery(author);
       if (!safeTitle && !lastName) return [];
 
@@ -468,7 +481,7 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
     },
 
     async searchAnywhere(query: string, maxRecords = 12): Promise<SourceCandidateRecord[]> {
-      const safeQuery = query.replace(/"/g, ' ').trim();
+      const safeQuery = sanitizeBnfCqlTerm(query);
       if (!safeQuery) return [];
       const cql = `bib.anywhere all "${safeQuery}" and bib.doctype any "a"`;
       const records = await querySru(cql, maxRecords, `bnf:anywhere:${safeQuery.toLowerCase()}:${maxRecords}`);

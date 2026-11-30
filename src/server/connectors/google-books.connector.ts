@@ -36,11 +36,25 @@ interface GoogleBooksResponse {
   }>;
 }
 
+function extractVolumeNumberFromTitle(title: string, subtitle?: string): string | undefined {
+  const full = `${title} ${subtitle ?? ''}`.trim();
+  if (!full) return undefined;
+  // Ne pas extraire de tome unitaire depuis une plage d'intégrale ("Tomes 1 à 3", "Tomes 1-3")
+  if (/\b(?:tomes?|vol(?:umes?)?)\s*\d{1,3}\s*(?:[-–—à&]|et)\s*\d{1,3}\b/i.test(full)) {
+    return undefined;
+  }
+  const m = full.match(/\b(?:tome|vol\.?|volume|t\.?)\s*(\d{1,3})\b/i);
+  if (!m) return undefined;
+  const n = parseInt(m[1], 10);
+  return Number.isFinite(n) && n > 0 && n <= 200 ? String(n) : undefined;
+}
+
 function mapVolumeInfoToCandidate(info: GoogleBooksVolumeInfo, fallbackIsbn13 = ''): SourceCandidateRecord | null {
   if (!info?.title) return null;
   const cleanedTitle = cleanTitle(info.title);
   if (!cleanedTitle || !isLatinScriptLabel(cleanedTitle)) return null;
 
+  const cleanedSubtitle = info.subtitle ? cleanTitle(info.subtitle) : undefined;
   const rawThumb = info.imageLinks?.thumbnail ?? info.imageLinks?.smallThumbnail;
   const coverUrl = rawThumb ? rawThumb.replace(/^http:\/\//i, 'https://').replace('&edge=curl', '') : undefined;
 
@@ -54,7 +68,8 @@ function mapVolumeInfoToCandidate(info: GoogleBooksVolumeInfo, fallbackIsbn13 = 
     source: 'google_books',
     isbn13,
     title: cleanedTitle,
-    subtitle: info.subtitle ? cleanTitle(info.subtitle) : undefined,
+    subtitle: cleanedSubtitle,
+    volumeNumber: extractVolumeNumberFromTitle(cleanedTitle, cleanedSubtitle),
     authors: (info.authors ?? []).map((a) => a.trim()).filter(Boolean),
     scriptwriters: [],
     illustrators: [],
