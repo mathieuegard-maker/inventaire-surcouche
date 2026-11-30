@@ -5,6 +5,7 @@ import AppHeader from './components/base/AppHeader.vue';
 import ActivityBanner from './components/base/ActivityBanner.vue';
 import PwaReloadPrompt from './components/base/PwaReloadPrompt.vue';
 import NotificationOnboardingModal from './components/modals/NotificationOnboardingModal.vue';
+import ManualBookMatchModal from './components/modals/ManualBookMatchModal.vue';
 import { useAuthStore } from './stores/auth.store';
 import { useUiStore } from './stores/ui.store';
 import { useJobsStore } from './stores/jobs.store';
@@ -24,6 +25,8 @@ watch(
     if (loggedIn) {
       await libraryStore.hydrateFromLocalCache();
       void libraryStore.syncNow();
+      const onboardingOpen = Boolean(authStore.profile && !authStore.profile.user.onboardingNotifSeen);
+      void libraryStore.fetchManualMatches({ autoOpenIfPending: !onboardingOpen });
       jobsStore.connectStream();
     } else {
       jobsStore.disconnectStream();
@@ -64,6 +67,7 @@ onBeforeUnmount(() => {
     <NotificationOnboardingModal
       :open="Boolean(authStore.isAuthenticated && authStore.profile && !authStore.profile.user.onboardingNotifSeen)"
     />
+    <ManualBookMatchModal v-if="authStore.isAuthenticated" />
   </div>
 </template>
 

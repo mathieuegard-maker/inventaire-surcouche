@@ -24,6 +24,7 @@ import PaginationBar from '../components/base/PaginationBar.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useAuthStore } from '../stores/auth.store';
+import { useLibraryStore } from '../stores/library.store';
 import { useUiStore } from '../stores/ui.store';
 import { t } from '../../shared/locales';
 import { APP_VERSION, APP_VERSION_LABEL } from '../../shared/version';
@@ -108,6 +109,7 @@ const MAIN_CATEGORIES: BookMainCategory[] = [
 ];
 
 const authStore = useAuthStore();
+const libraryStore = useLibraryStore();
 const uiStore = useUiStore();
 const activeTab = ref<AdminTab>('stats');
 
@@ -546,7 +548,12 @@ async function handleUnbanUser(user: AdminUserItem): Promise<void> {
 }
 
 async function runMaintenance(
-  task: 'release_sweep' | 'purge_orphan_covers' | 'purge_logs' | 'backfill_creator_roles'
+  task:
+    | 'release_sweep'
+    | 'purge_orphan_covers'
+    | 'purge_logs'
+    | 'backfill_creator_roles'
+    | 'manual_book_matches'
 ): Promise<void> {
   maintenanceBusy.value = true;
   try {
@@ -554,11 +561,13 @@ async function runMaintenance(
       ok: true;
       result?: {
         updatedBooks?: number;
+        checkedCount?: number;
+        foundCount?: number;
         after?: { withColorists?: number; withIllustrators?: number };
       };
     }>(`/api/admin/maintenance/${task}`, {
       method: 'POST',
-      timeoutMs: task === 'backfill_creator_roles' ? 180000 : 45000
+      timeoutMs: task === 'backfill_creator_roles' || task === 'manual_book_matches' ? 180000 : 45000
     });
     if (task === 'backfill_creator_roles' && res.result) {
       uiStore.pushToast(
@@ -569,8 +578,20 @@ async function runMaintenance(
         }),
         'success'
       );
+    } else if (task === 'manual_book_matches' && res.result) {
+      uiStore.pushToast(
+        t('admin.manualMatchesDoneToast', {
+          checked: res.result.checkedCount ?? 0,
+          found: res.result.foundCount ?? 0
+        }),
+        'success'
+      );
+      void libraryStore.fetchManualMatches({ autoOpenIfPending: false });
     } else {
       uiStore.pushToast(t('admin.maintenanceDoneToast'), 'success');
+      if (task === 'release_sweep') {
+        void libraryStore.fetchManualMatches({ autoOpenIfPending: false });
+      }
     }
     await loadOverview();
   } catch (err) {
@@ -985,6 +1006,18 @@ onMounted(() => {
               {{ t('admin.runNightlySweepBtn') }}
             </button>
             <HelpTooltip :title="t('admin.runNightlySweepBtn')" :text="t('admin.runNightlySweepHelp')" />
+          </div>
+
+          <div class="admin-maintenance-item">
+            <button
+              type="button"
+              class="ds-btn"
+              :disabled="maintenanceBusy"
+              @click="runMaintenance('manual_book_matches')"
+            >
+              {{ t('admin.runManualMatchesBtn') }}
+            </button>
+            <HelpTooltip :title="t('admin.runManualMatchesBtn')" :text="t('admin.runManualMatchesHelp')" />
           </div>
 
           <div class="admin-maintenance-item">

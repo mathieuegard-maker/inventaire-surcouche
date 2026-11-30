@@ -7,6 +7,7 @@ import { computed, ref } from 'vue';
 import { AlertCircle, CheckCircle2, Info, Loader2, WifiOff, X } from '@lucide/vue';
 import { useAuthStore } from '../../stores/auth.store';
 import { useJobsStore } from '../../stores/jobs.store';
+import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
 import { t } from '../../../shared/locales';
 
@@ -14,6 +15,7 @@ const DISMISSED_IMPORT_BANNER_KEY = 'biblio_dismissed_import_banner_id';
 
 const authStore = useAuthStore();
 const jobsStore = useJobsStore();
+const libraryStore = useLibraryStore();
 const uiStore = useUiStore();
 
 const dismissedImportJobId = ref<string>(
@@ -35,10 +37,11 @@ const latestToast = computed(() => {
 });
 
 interface BannerItem {
-  kind: 'offline' | 'toast' | 'job';
+  kind: 'offline' | 'toast' | 'job' | 'manual_match';
   tone: 'info' | 'success' | 'warning' | 'danger';
   text: string;
   to?: string;
+  onClick?: () => void;
   spinning?: boolean;
   toastId?: number;
   dismissImportJobId?: string;
@@ -195,6 +198,20 @@ const activeBanner = computed<BannerItem | null>(() => {
             : t('app.seriesEnrichQueuedBanner', { total })
       };
     }
+
+    // 5. Fiches manuelles retrouvées dans les catalogues gratuits (rappel discret pour rouvrir la modale)
+    const pendingManualCount = libraryStore.manualMatches.length;
+    if (pendingManualCount > 0) {
+      return {
+        kind: 'manual_match',
+        tone: 'info',
+        onClick: () => libraryStore.openManualMatchModal(),
+        text:
+          pendingManualCount === 1
+            ? t('manualMatch.bannerSingle')
+            : t('manualMatch.bannerMulti', { count: pendingManualCount })
+      };
+    }
   }
 
   // 5. Messages ponctuels info / succès intégrés sous le header (jamais en overlay flottant)
@@ -220,9 +237,12 @@ const activeBanner = computed<BannerItem | null>(() => {
     aria-live="polite"
   >
     <component
-      :is="activeBanner.to ? 'router-link' : 'div'"
+      :is="activeBanner.to ? 'router-link' : activeBanner.onClick ? 'button' : 'div'"
       :to="activeBanner.to"
+      :type="activeBanner.onClick ? 'button' : undefined"
       class="activity-banner__body"
+      :class="{ 'activity-banner__body--btn': Boolean(activeBanner.onClick) }"
+      @click="activeBanner.onClick?.()"
     >
       <WifiOff v-if="activeBanner.kind === 'offline'" :size="15" aria-hidden="true" class="activity-banner__icon" />
       <Loader2
@@ -308,6 +328,18 @@ const activeBanner = computed<BannerItem | null>(() => {
   color: inherit;
   text-decoration: none;
   text-align: center;
+}
+
+.activity-banner__body--btn {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.activity-banner__body--btn:hover {
+  text-decoration: underline;
 }
 
 .activity-banner__body:hover {

@@ -49,6 +49,7 @@ import type { ReadingRepository } from '../repositories/reading.repo';
 import type { UserRepository } from '../repositories/user.repo';
 import type { CollectionImportResultPayload } from './collection-import.service';
 import type { CoverService } from './cover.service';
+import type { ManualBookMatchService } from './manual-book-match.service';
 import type { CronScheduler } from '../workers/cron-scheduler';
 
 const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
@@ -98,6 +99,7 @@ export class AdminService {
   private readonly logRepo: LogRepository;
   private readonly coverService: CoverService;
   private readonly cronScheduler: CronScheduler;
+  private readonly manualBookMatchService?: ManualBookMatchService;
   private readonly connectors?: BibliographicConnectors;
   private readonly reportsDir: string;
   private readonly onCatalogReset?: () => void;
@@ -113,6 +115,7 @@ export class AdminService {
     logRepo: LogRepository;
     coverService: CoverService;
     cronScheduler: CronScheduler;
+    manualBookMatchService?: ManualBookMatchService;
     connectors?: BibliographicConnectors;
     reportsDir?: string;
     onCatalogReset?: () => void;
@@ -127,6 +130,7 @@ export class AdminService {
     this.logRepo = deps.logRepo;
     this.coverService = deps.coverService;
     this.cronScheduler = deps.cronScheduler;
+    this.manualBookMatchService = deps.manualBookMatchService;
     this.connectors = deps.connectors;
     this.reportsDir = path.resolve(deps.reportsDir ?? path.join(process.cwd(), 'data', 'benchmark-reports'));
     this.onCatalogReset = deps.onCatalogReset;
@@ -352,11 +356,23 @@ export class AdminService {
   }
 
   async runMaintenanceTask(
-    task: 'release_sweep' | 'sister_editions' | 'purge_orphan_covers' | 'purge_logs' | 'backfill_creator_roles',
+    task:
+      | 'release_sweep'
+      | 'sister_editions'
+      | 'purge_orphan_covers'
+      | 'purge_logs'
+      | 'backfill_creator_roles'
+      | 'manual_book_matches',
     options?: { dryRun?: boolean; allowNetworkFetch?: boolean }
   ): Promise<unknown> {
     if (task === 'release_sweep') {
       return this.cronScheduler.runNightlyPass(new Date(), { force: true });
+    }
+    if (task === 'manual_book_matches') {
+      if (!this.manualBookMatchService) {
+        return { checkedCount: 0, foundCount: 0, skippedCount: 0 };
+      }
+      return this.manualBookMatchService.runCatchupPass({ nowDate: new Date(), force: true });
     }
     if (task === 'purge_orphan_covers') {
       return this.coverService.purgeOrphanCovers(30);

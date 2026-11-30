@@ -28,6 +28,7 @@ import { NotificationRepository } from './repositories/notification.repo';
 import { SocialRepository } from './repositories/social.repo';
 import { AdminRepository } from './repositories/admin.repo';
 import { SecurityRepository } from './repositories/security.repo';
+import { ManualBookMatchRepository } from './repositories/manual-match.repo';
 import { AuthService } from './services/auth.service';
 import { CoverService } from './services/cover.service';
 import { CollectionGuardService } from './services/acquisition/collection-guard.service';
@@ -40,6 +41,7 @@ import { SeriesGraphService } from './services/acquisition/series-graph.service'
 import { IngestionService } from './services/acquisition/ingestion.service';
 import { LoanService } from './services/loan.service';
 import { LibraryService } from './services/library.service';
+import { ManualBookMatchService } from './services/manual-book-match.service';
 import { SyncService } from './services/sync.service';
 import { ReadingService } from './services/reading.service';
 import { PhotoAiService } from './services/photo-ai.service';
@@ -132,6 +134,7 @@ export function createApp(options: CreateAppOptions) {
   const socialRepo = new SocialRepository(options.db);
   const adminRepo = new AdminRepository(options.db);
   const securityRepo = new SecurityRepository(options.db);
+  const manualMatchRepo = new ManualBookMatchRepository(options.db);
 
   // Référence différée vers securityMonitor (instancié après notificationService) et déconnexion SSE au ban (BB-07)
   let securityMonitorRef: SecurityMonitorService | null = null;
@@ -284,6 +287,7 @@ export function createApp(options: CreateAppOptions) {
     libraryRepo,
     loanRepo,
     readingRepo,
+    socialRepo,
     jobRepo,
     ingestionService,
     comparisonService,
@@ -445,6 +449,17 @@ export function createApp(options: CreateAppOptions) {
     onJobChanged: (row) => worker.notifyJobRow(row)
   });
 
+  const manualBookMatchService = new ManualBookMatchService({
+    manualMatchRepo,
+    catalogRepo,
+    libraryRepo,
+    textBookResolver,
+    ingestionService,
+    libraryService,
+    coverService,
+    logRepo
+  });
+
   const cronScheduler = new CronScheduler({
     config: options.config,
     jobRepo,
@@ -453,6 +468,7 @@ export function createApp(options: CreateAppOptions) {
     notificationService,
     coverService,
     catalogRepo,
+    manualBookMatchService,
     securityMonitor,
     securityRepo,
     onJobEnqueued: () => worker.nudge()
@@ -498,6 +514,7 @@ export function createApp(options: CreateAppOptions) {
     logRepo,
     coverService,
     cronScheduler,
+    manualBookMatchService,
     connectors,
     reportsDir: path.resolve(path.dirname(options.config.coversDir), 'benchmark-reports'),
     onCatalogReset: () => worker.cancelActiveJobs(),
@@ -663,6 +680,7 @@ export function createApp(options: CreateAppOptions) {
     textBookResolver,
     syncService,
     libraryService,
+    manualBookMatchService,
     loanService,
     readingService,
     photoAiService,
@@ -711,6 +729,7 @@ export function createApp(options: CreateAppOptions) {
       ingestionService,
       loanService,
       libraryService,
+      manualBookMatchService,
       syncService,
       readingService,
       photoAiService,

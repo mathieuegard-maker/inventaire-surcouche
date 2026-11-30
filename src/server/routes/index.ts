@@ -13,6 +13,7 @@ import type { JobRepository } from '../repositories/job.repo';
 import type { BackgroundWorker } from '../workers/background-worker';
 import type { SyncService } from '../services/sync.service';
 import type { LibraryService } from '../services/library.service';
+import type { ManualBookMatchService } from '../services/manual-book-match.service';
 import type { LoanService } from '../services/loan.service';
 import type { ReadingService } from '../services/reading.service';
 import type { PhotoAiService } from '../services/photo-ai.service';
@@ -59,6 +60,7 @@ export interface ApiRouterDeps {
   textBookResolver: TextBookResolverService;
   syncService: SyncService;
   libraryService: LibraryService;
+  manualBookMatchService?: ManualBookMatchService;
   loanService: LoanService;
   readingService: ReadingService;
   photoAiService: PhotoAiService;
@@ -162,7 +164,14 @@ export function createApiRouter(deps: ApiRouterDeps) {
     })
   );
   api.route('/sync', createSyncRoutes({ syncService: deps.syncService, requireAuth }));
-  api.route('/library', createLibraryRoutes({ libraryService: deps.libraryService, requireAuth }));
+  api.route(
+    '/library',
+    createLibraryRoutes({
+      libraryService: deps.libraryService,
+      manualBookMatchService: deps.manualBookMatchService,
+      requireAuth
+    })
+  );
   api.route('/loans', createLoansRoutes({ loanService: deps.loanService, requireAuth }));
   api.route('/reading', createReadingRoutes({ readingService: deps.readingService, requireAuth }));
   api.route(

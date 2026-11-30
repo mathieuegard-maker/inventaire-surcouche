@@ -11,6 +11,7 @@
 // 4. Regroupement par Œuvre abstraite (séparation stricte Média & Unitaires vs Intégrales),
 // 5. Scoring déterministe + verdict explicite (`unambiguous` | `ambiguous` | `unresolved`) pour arbitrage utilisateur.
 
+import { extractPartHint } from '../../../shared/bibliographic/candidate-match.util';
 import { classifyBookMetadata } from '../../../shared/bibliographic/category-classifier';
 import { hammingDistanceHex } from '../../../shared/bibliographic/cover-dhash.util';
 import { parseIncludedVolumeNumbers } from '../../../shared/bibliographic/integral.util';
@@ -92,6 +93,10 @@ export interface TextBookQuery {
   includeCoveringIntegrals?: boolean;
   /** Saute le téléchargement / déduplication dHash des couvertures WebP (ex. Import CSV ou recherche externe légère). */
   skipCoverHydration?: boolean;
+  /** Autorise l'appel Google Books en dernier recours (défaut : true ; false pour les passes CRON nocturnes afin d'économiser le quota). */
+  allowGoogleBooks?: boolean;
+  /** Ignore les fiches créées manuellement (`source_origin === 'manual'`) lors du court-circuit local SQLite. */
+  excludeManualBooks?: boolean;
 }
 
 export interface TextBookResolutionResult {
@@ -167,25 +172,6 @@ function isExplicitNonFrenchCandidate(opt: Pick<ResolvedBookCandidate, 'language
   if (lang === 'fr' || lang === 'fre' || lang === 'fra') return false;
   if (isFrancophoneIsbn(opt.isbn13)) return false;
   return true;
-}
-
-/**
- * Extrait un indice de partie dans un diptyque/triptyque (ex. "première partie", "tome 2", "seconde partie", "partie II")
- * afin de distinguer la partie 1 de la partie 2 au scoring sans confondre les tomes.
- */
-function extractPartHint(text: string): number | null {
-  const norm = normalizeTextKey(text);
-  if (!norm) return null;
-  if (/\b(?:premiere|1re|1ere|1er)\s+partie\b|\b(?:partie|part|tome|vol|volume)\s+(?:1|i)\b/.test(norm)) {
-    return 1;
-  }
-  if (/\b(?:deuxieme|seconde|2e|2eme|2nde)\s+partie\b|\b(?:partie|part|tome|vol|volume)\s+(?:2|ii)\b/.test(norm)) {
-    return 2;
-  }
-  if (/\b(?:troisieme|3e|3eme)\s+partie\b|\b(?:partie|part|tome|vol|volume)\s+(?:3|iii)\b/.test(norm)) {
-    return 3;
-  }
-  return null;
 }
 
 function toResolvedCandidate(rec: SourceCandidateRecord): ResolvedBookCandidate | null {
@@ -634,6 +620,8 @@ export class TextBookResolverService {
     const options: ResolvedBookCandidate[] = [];
     const maxLimit = Math.max(1, Math.min(25, query.limit ?? 6));
     const skipCovers = Boolean(query.skipCoverHydration || query.mode === 'fast' || !this.coverService);
+    const allowGoogleBooks = query.allowGoogleBooks !== false;
+    const excludeManualBooks = Boolean(query.excludeManualBooks);
 
     // 1. Pré-nettoyage d'intention unique : extrait (BD)/(manga)/(comics), "Tome N"/"t2"/"Tome II", intégrales et éditions
     const intent = parseSearchIntent({
@@ -669,7 +657,7 @@ export class TextBookResolverService {
       if (cleanIsbn) {
         if (!query.skipLocal) {
           const localBook = this.catalogRepo.findBookByIsbn13(cleanIsbn);
-          if (localBook) {
+          if (localBook && (!excludeManualBooks || localBook.source_origin !== 'manual')) {
             const localOpt = this.buildLocalAbstractOption(localBook);
             if (localOpt) {
               pushOpt(localOpt);
@@ -683,7 +671,7 @@ export class TextBookResolverService {
           }
         }
         // Sources gratuites/illimitées d'abord (BnF, SUDOC, Inventaire, Open Library) ;
-        // Google Books (quota journalier 1 000 req/j) uniquement en dernier recours si aucune des 4 n'a trouvé l'ISBN.
+        // Google Books (quota journalier 1 000 req/j) uniquement en dernier recours si autorisé et si aucune des 4 n'a trouvé l'ISBN.
         const [bnfRes, sudocRes, invRes, olRes] = await Promise.allSettled([
           this.connectors.bnf.lookupByIsbn(cleanIsbn),
           this.connectors.sudoc.lookupByIsbn(cleanIsbn),
@@ -695,7 +683,7 @@ export class TextBookResolverService {
             pushOpt(toResolvedCandidate(res.value));
           }
         }
-        if (options.length === 0) {
+        if (options.length === 0 && allowGoogleBooks) {
           try {
             const gbRec = await this.connectors.googleBooks.lookupByIsbn(cleanIsbn);
             if (gbRec) pushOpt(toResolvedCandidate(gbRec));
@@ -780,6 +768,7 @@ export class TextBookResolverService {
         limit: 8
       });
       for (const b of local.books) {
+        if (excludeManualBooks && b.source_origin === 'manual') continue;
         pushOpt(this.buildLocalAbstractOption(b));
       }
 
@@ -1378,7 +1367,7 @@ export class TextBookResolverService {
           tryOfficialHits(olHits);
         }
 
-        if (omniboxCandidates.length === 0) {
+        if (omniboxCandidates.length === 0 && allowGoogleBooks) {
           if (officialQuery && this.connectors.googleBooks.searchByText) {
             const gbHits = await this.connectors.googleBooks.searchByText(officialQuery, 6).catch(() => []);
             tryOfficialHits(gbHits);
@@ -1445,7 +1434,7 @@ export class TextBookResolverService {
               ...(await this.connectors.bnf.searchByTitleAndAuthor(relaxedKeywords, undefined, 8).catch(() => []))
             );
           }
-          if (hits.length === 0 && query.mode !== 'fast' && this.connectors.googleBooks.searchByText) {
+          if (hits.length === 0 && allowGoogleBooks && query.mode !== 'fast' && this.connectors.googleBooks.searchByText) {
             hits.push(...(await this.connectors.googleBooks.searchByText(relaxedKeywords, 6).catch(() => [])));
           }
           for (const hit of hits) {

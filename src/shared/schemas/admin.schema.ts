@@ -22,7 +22,8 @@ export const adminMaintenanceTaskSchema = z.enum([
   'sister_editions',
   'purge_orphan_covers',
   'purge_logs',
-  'backfill_creator_roles'
+  'backfill_creator_roles',
+  'manual_book_matches'
 ]);
 
 export const adminResetCatalogSchema = z.object({

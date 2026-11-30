@@ -32,6 +32,7 @@ const EXPECTED_TABLES = [
   'cron_runs',
   'pipeline_logs',
   'security_events',
+  'manual_book_matches',
   'schema_migrations'
 ];
 
@@ -49,6 +50,7 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(firstRun.applied).toContain('0005_colorists.sql');
       expect(firstRun.applied).toContain('0006_security_hardening.sql');
       expect(firstRun.applied).toContain('0007_private_manual_books.sql');
+      expect(firstRun.applied).toContain('0008_manual_book_matches.sql');
       expect(firstRun.skipped).toBe(0);
 
       // Vérifie les colonnes ajoutées par les migrations 0002 à 0007

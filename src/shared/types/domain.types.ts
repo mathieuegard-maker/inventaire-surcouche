@@ -763,3 +763,44 @@ export interface PhotoSeriesGroup {
   warningMessage?: string | null;
   committedCount?: number;
 }
+
+// ==================== RATTRAPAGE NOCTURNE DES FICHES MANUELLES ====================
+
+export interface ManualBookMatchCandidateSnapshot {
+  isbn13: string;
+  title: string;
+  subtitle?: string | null;
+  seriesName: string | null;
+  volumeNumber: number | null;
+  authors: string[];
+  publisher: string | null;
+  publishYear: string | null;
+  mainCategory: BookMainCategory;
+  coverUrl: string | null;
+  isIntegral: boolean;
+  includedVolumes: string[];
+  source: string;
+}
+
+export interface ManualBookMatchSuggestionView {
+  manualBookId: string;
+  foundAt: string;
+  manualBook: {
+    id: string;
+    title: string;
+    seriesName: string | null;
+    volumeNumber: number | null;
+    authors: string[];
+    publisher: string | null;
+    publishYear: string | null;
+    primaryIsbn13: string | null;
+    mainCategory: BookMainCategory;
+    coverKey: string | null;
+    coverUrl: string | null;
+    isIntegral: boolean;
+    includedVolumes: string[];
+    ownershipStatus: OwnershipStatus;
+    createdAt: string;
+  };
+  candidate: ManualBookMatchCandidateSnapshot;
+}

@@ -1336,6 +1336,11 @@ export const fr = {
       'Ré-analyse les notices BnF/SUDOC/Wikidata pour compléter les scénaristes, dessinateurs et coloristes des œuvres existantes, sans jamais écraser les fiches verrouillées ni les choix des foyers.',
     backfillRolesDoneToast:
       '{updated} œuvre(s) mise(s) à jour ({colorists} avec coloriste, {illustrators} avec dessinateur).',
+    runManualMatchesBtn: 'Rattraper les fiches manuelles (0 Google Books)',
+    runManualMatchesHelp:
+      'Interroge les catalogues gratuits (BnF, SUDOC, Inventaire, Open Library) pour les livres créés manuellement depuis moins de 60 jours afin de proposer une fusion aux foyers concernés.',
+    manualMatchesDoneToast:
+      'Rattrapage terminé : {checked} fiche(s) vérifiée(s), {found} correspondance(s) proposée(s).',
     maintenanceDoneToast: 'Tâche de maintenance exécutée.',
     logsFilterStage: 'Étape',
     logsFilterStatus: 'Statut',
@@ -1386,6 +1391,33 @@ export const fr = {
     successBanner: 'Votre message a bien été envoyé ! Vous recevrez une réponse par e-mail dès que possible.',
     successToast: 'Message envoyé à l’administrateur.',
     closeAfterSuccessBtn: 'Fermer'
+  },
+  manualMatch: {
+    modalTitle: 'Livre manuel retrouvé dans le catalogue',
+    modalSubtitle:
+      'Votre fiche créée manuellement correspond à un ouvrage désormais présent dans les bases officielles. Choisissez les champs à conserver puis fusionnez sans perdre vos notes, lectures ni prêts.',
+    progressBadge: '{current} / {total}',
+    manualCol: 'Votre fiche manuelle',
+    catalogCol: 'Catalogue officiel trouvé',
+    takeAllManual: 'Tout prendre (fiche manuelle)',
+    takeAllCatalog: 'Tout prendre (catalogue officiel)',
+    coverField: 'Couverture',
+    keepManualCover: 'Conserver ma photo',
+    takeCatalogCover: 'Couverture officielle',
+    mergeBtn: 'Fusionner avec cette fiche',
+    mergingBtn: 'Fusion en cours…',
+    laterBtn: 'Plus tard',
+    notRightBookBtn: 'Ce n’est pas le bon livre',
+    lookupOtherBtn: 'Chercher une autre édition',
+    muteBtn: 'Ne plus rechercher ce livre',
+    mergedToast: 'Fiche manuelle fusionnée avec « {title} » sans perte de données.',
+    rejectedToast: 'Proposition écartée — cet ISBN ne vous sera plus proposé.',
+    mutedToast: 'Suivi automatique désactivé pour « {title} ».',
+    bannerSingle: '1 livre créé manuellement a été retrouvé dans le catalogue — Cliquer pour vérifier et fusionner',
+    bannerMulti: '{count} livres créés manuellement ont été retrouvés dans le catalogue — Cliquer pour vérifier et fusionner',
+    lookupModalTitle: 'Choisir une autre édition officielle',
+    lookupModalSubtitle:
+      'Recherchez directement l’ouvrage exact pour fusionner votre fiche manuelle sans perdre vos données personnelles.'
   }
 } as const;
 

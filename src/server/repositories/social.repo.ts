@@ -147,4 +147,25 @@ export class SocialRepository {
     ]);
     return true;
   }
+
+  /**
+   * Transfère une éventuelle réservation cadeau (anti-spoiler) d'un ancien livre vers un nouveau livre
+   * au sein du même foyer (remplacement ou fusion d'une fiche manuelle).
+   */
+  transferReservationForBook(libraryId: string, oldBookId: string, newBookId: string): boolean {
+    if (oldBookId === newBookId) return false;
+    const existing = this.findReservation(libraryId, oldBookId);
+    if (!existing) return false;
+    this.db.run(
+      `INSERT INTO wishlist_reservations (library_id, book_id, reserved_by_user_id, reserved_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (library_id, book_id) DO NOTHING`,
+      [libraryId, newBookId, existing.reserved_by_user_id, existing.reserved_at]
+    );
+    this.db.run('DELETE FROM wishlist_reservations WHERE library_id = ? AND book_id = ?', [
+      libraryId,
+      oldBookId
+    ]);
+    return true;
+  }
 }

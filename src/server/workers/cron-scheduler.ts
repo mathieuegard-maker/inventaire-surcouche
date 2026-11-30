@@ -9,6 +9,7 @@ import type { JobRepository } from '../repositories/job.repo';
 import type { LogRepository } from '../repositories/log.repo';
 import type { NotificationRepository } from '../repositories/notification.repo';
 import type { CoverService } from '../services/cover.service';
+import type { ManualBookMatchService } from '../services/manual-book-match.service';
 import type { NotificationService } from '../services/notification.service';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
 import type { SecurityRepository } from '../repositories/security.repo';
@@ -30,6 +31,8 @@ export interface NightlyCronReport {
   logsPurged: number;
   orphanCoversDeleted: number;
   coverCatchupJobsEnqueued: number;
+  manualMatchesChecked?: number;
+  manualMatchesFound?: number;
 }
 
 export class CronScheduler {
@@ -40,6 +43,7 @@ export class CronScheduler {
   private readonly notificationService: NotificationService;
   private readonly coverService: CoverService;
   private readonly catalogRepo?: CatalogRepository;
+  private readonly manualBookMatchService?: ManualBookMatchService;
   private readonly securityMonitor?: SecurityMonitorService;
   private readonly securityRepo?: SecurityRepository;
   private readonly onJobEnqueued?: () => void;
@@ -53,6 +57,7 @@ export class CronScheduler {
     notificationService: NotificationService;
     coverService: CoverService;
     catalogRepo?: CatalogRepository;
+    manualBookMatchService?: ManualBookMatchService;
     securityMonitor?: SecurityMonitorService;
     securityRepo?: SecurityRepository;
     onJobEnqueued?: () => void;
@@ -64,6 +69,7 @@ export class CronScheduler {
     this.notificationService = deps.notificationService;
     this.coverService = deps.coverService;
     this.catalogRepo = deps.catalogRepo;
+    this.manualBookMatchService = deps.manualBookMatchService;
     this.securityMonitor = deps.securityMonitor;
     this.securityRepo = deps.securityRepo;
     this.onJobEnqueued = deps.onJobEnqueued;
@@ -192,12 +198,29 @@ export class CronScheduler {
       }
     }
 
+    // Rattrapage nocturne (fenêtre 60j, cooldown 7j, 0 appel Google Books) des fiches créées manuellement
+    let manualMatchesChecked = 0;
+    let manualMatchesFound = 0;
+    if (this.manualBookMatchService) {
+      try {
+        const res = await runWithRequestPriority('low', () =>
+          this.manualBookMatchService!.runCatchupPass({ nowDate, force: options?.force })
+        );
+        manualMatchesChecked = res.checkedCount;
+        manualMatchesFound = res.foundCount;
+      } catch {
+        // non bloquant pour la passe nocturne
+      }
+    }
+
     const summary = {
       librariesChecked: libraryIds.length,
       newAlertsCount,
       logsPurged,
       orphanCoversDeleted: coverPurge.deletedCount,
-      coverCatchupJobsEnqueued
+      coverCatchupJobsEnqueued,
+      manualMatchesChecked,
+      manualMatchesFound
     };
 
     this.jobRepo.upsertCronRun({

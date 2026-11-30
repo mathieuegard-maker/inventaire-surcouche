@@ -4,13 +4,13 @@
      Les choix issus du fichier sont enregistrés en Couche 3 Foyer (sans modifier le Catalogue Central). -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { BookOpen, Check, ExternalLink } from '@lucide/vue';
+import { BellOff, BookOpen, Check, ExternalLink, Search, XCircle } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
 import { normalizeSeriesNumber, normalizeTextKey } from '../../../shared/bibliographic/text-normalize.util';
 import type { ImportReportItemView, LibraryBookOverrides } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
 
-type FieldKey = 'title' | 'series' | 'volume' | 'authors' | 'publisher' | 'integral';
+type FieldKey = 'title' | 'series' | 'volume' | 'authors' | 'publisher' | 'integral' | 'cover';
 type ChoiceSide = 'file' | 'online';
 
 interface CompareRow {
@@ -20,17 +20,35 @@ interface CompareRow {
   onlineDisplay: string;
   fileAvailable: boolean;
   isDifferent: boolean;
+  fileImageUrl?: string | null;
+  onlineImageUrl?: string | null;
 }
 
 const props = defineProps<{
   open: boolean;
   item: ImportReportItemView | null;
   busy?: boolean;
+  mode?: 'import' | 'manual_match';
+  titleOverride?: string;
+  subtitleOverride?: string;
+  leftLabel?: string;
+  rightLabel?: string;
+  takeAllLeftLabel?: string;
+  takeAllRightLabel?: string;
+  leftCoverUrl?: string | null;
+  leftCoverKey?: string | null;
+  saveLabel?: string;
+  savingLabel?: string;
+  cancelLabel?: string;
+  progressLabel?: string;
 }>();
 
 const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'save', payload: { overrides: LibraryBookOverrides; hasOverrides: boolean }): void;
+  (e: 'reject'): void;
+  (e: 'lookup'): void;
+  (e: 'mute'): void;
 }>();
 
 const choices = ref<Record<FieldKey, ChoiceSide>>({
@@ -39,8 +57,18 @@ const choices = ref<Record<FieldKey, ChoiceSide>>({
   volume: 'online',
   authors: 'online',
   publisher: 'online',
-  integral: 'online'
+  integral: 'online',
+  cover: 'online'
 });
+
+const isManualMatchMode = computed(() => props.mode === 'manual_match');
+const effectiveLeftLabel = computed(() => props.leftLabel || t('profile.importCompareFileCol'));
+const effectiveRightLabel = computed(() => props.rightLabel || t('profile.importCompareOnlineCol'));
+const effectiveTakeAllLeftLabel = computed(() => props.takeAllLeftLabel || t('profile.importCompareTakeAllFile'));
+const effectiveTakeAllRightLabel = computed(() => props.takeAllRightLabel || t('profile.importCompareTakeAllOnline'));
+const effectiveSaveLabel = computed(() => props.saveLabel || t('profile.importCompareSaveBtn'));
+const effectiveSavingLabel = computed(() => props.savingLabel || t('profile.importCompareSavingBtn'));
+const effectiveCancelLabel = computed(() => props.cancelLabel || t('app.cancel'));
 
 function parseFileAuthors(raw: string | null | undefined): string[] {
   if (!raw?.trim()) return [];
@@ -156,18 +184,33 @@ const allRows = computed<CompareRow[]>(() => {
     });
   }
 
+  // 7. Couverture (uniquement si la fiche gauche possède une couverture perso distincte)
+  if (props.leftCoverUrl && props.leftCoverKey && props.leftCoverUrl !== it.matched.coverUrl) {
+    rows.push({
+      key: 'cover',
+      label: t('manualMatch.coverField'),
+      fileDisplay: t('manualMatch.keepManualCover'),
+      onlineDisplay: it.matched.coverUrl ? t('manualMatch.takeCatalogCover') : t('profile.importCompareEmptyValue'),
+      fileAvailable: true,
+      isDifferent: true,
+      fileImageUrl: props.leftCoverUrl,
+      onlineImageUrl: it.matched.coverUrl
+    });
+  }
+
   return rows;
 });
 
 const diffRows = computed(() => allRows.value.filter((r) => r.isDifferent));
 const identicalRows = computed(() => allRows.value.filter((r) => !r.isDifferent));
 
-const modalTitle = computed(() =>
-  props.item ? t('profile.importCompareTitle', { row: props.item.rowNumber }) : ''
-);
+const modalTitle = computed(() => {
+  if (props.titleOverride) return props.titleOverride;
+  return props.item ? t('profile.importCompareTitle', { row: props.item.rowNumber }) : '';
+});
 
 watch(
-  () => [props.open, props.item?.rowNumber] as const,
+  () => [props.open, props.item?.rowNumber, props.item?.resolvedBookId, props.item?.resolvedIsbn13] as const,
   ([isOpen]) => {
     if (!isOpen) return;
     choices.value = {
@@ -176,7 +219,8 @@ watch(
       volume: 'online',
       authors: 'online',
       publisher: 'online',
-      integral: 'online'
+      integral: 'online',
+      cover: props.leftCoverKey && !props.item?.matched?.coverUrl ? 'file' : 'online'
     };
   },
   { immediate: true }
@@ -226,6 +270,8 @@ function handleSave(): void {
       if (it.input.isIntegral && it.input.includedVolumes.length > 0) {
         overrides.includedVolumes = it.input.includedVolumes;
       }
+    } else if (row.key === 'cover' && props.leftCoverKey) {
+      overrides.coverKey = props.leftCoverKey;
     }
   }
 
@@ -257,8 +303,9 @@ function handleSave(): void {
         </div>
 
         <div class="import-compare__head-body">
-          <p class="import-compare__subtitle">{{ t('profile.importCompareSubtitle') }}</p>
+          <p class="import-compare__subtitle">{{ subtitleOverride || t('profile.importCompareSubtitle') }}</p>
           <div class="ds-row import-compare__meta-row">
+            <span v-if="progressLabel" class="ds-badge ds-badge--accent">{{ progressLabel }}</span>
             <span v-if="item.resolvedIsbn13" class="ds-badge">ISBN {{ item.resolvedIsbn13 }}</span>
             <span v-if="item.matched.mainCategory" class="ds-badge ds-badge--accent">
               {{ item.matched.mainCategory }}
@@ -275,7 +322,7 @@ function handleSave(): void {
           :disabled="busy"
           @click="selectAll('file')"
         >
-          {{ t('profile.importCompareTakeAllFile') }}
+          {{ effectiveTakeAllLeftLabel }}
         </button>
         <button
           type="button"
@@ -283,14 +330,14 @@ function handleSave(): void {
           :disabled="busy"
           @click="selectAll('online')"
         >
-          {{ t('profile.importCompareTakeAllOnline') }}
+          {{ effectiveTakeAllRightLabel }}
         </button>
       </div>
 
       <!-- En-têtes de colonnes -->
       <div v-if="diffRows.length > 0" class="import-compare__col-headers" aria-hidden="true">
-        <span>{{ t('profile.importCompareFileCol') }}</span>
-        <span>{{ t('profile.importCompareOnlineCol') }}</span>
+        <span>{{ effectiveLeftLabel }}</span>
+        <span>{{ effectiveRightLabel }}</span>
       </div>
 
       <!-- Champs en divergence : choix côte à côte net (gardé) vs grisé (écarté) -->
@@ -313,7 +360,7 @@ function handleSave(): void {
               @click="setFieldChoice(row.key, 'file')"
             >
               <span class="compare-choice__top">
-                <span class="compare-choice__origin">{{ t('profile.importCompareFileCol') }}</span>
+                <span class="compare-choice__origin">{{ effectiveLeftLabel }}</span>
                 <span class="compare-choice__state">
                   <Check v-if="choices[row.key] === 'file'" :size="13" aria-hidden="true" />
                   <span>
@@ -325,7 +372,17 @@ function handleSave(): void {
                   </span>
                 </span>
               </span>
-              <span class="compare-choice__value">{{ row.fileDisplay }}</span>
+              <span class="compare-choice__value">
+                <img
+                  v-if="row.fileImageUrl"
+                  :src="row.fileImageUrl"
+                  :alt="row.fileDisplay"
+                  width="36"
+                  height="52"
+                  class="compare-choice__thumb"
+                />
+                <span>{{ row.fileDisplay }}</span>
+              </span>
             </button>
 
             <button
@@ -337,7 +394,7 @@ function handleSave(): void {
               @click="setFieldChoice(row.key, 'online')"
             >
               <span class="compare-choice__top">
-                <span class="compare-choice__origin">{{ t('profile.importCompareOnlineCol') }}</span>
+                <span class="compare-choice__origin">{{ effectiveRightLabel }}</span>
                 <span class="compare-choice__state">
                   <Check v-if="choices[row.key] === 'online'" :size="13" aria-hidden="true" />
                   <span>
@@ -349,7 +406,17 @@ function handleSave(): void {
                   </span>
                 </span>
               </span>
-              <span class="compare-choice__value">{{ row.onlineDisplay }}</span>
+              <span class="compare-choice__value">
+                <img
+                  v-if="row.onlineImageUrl"
+                  :src="row.onlineImageUrl"
+                  :alt="row.onlineDisplay"
+                  width="36"
+                  height="52"
+                  class="compare-choice__thumb"
+                />
+                <span>{{ row.onlineDisplay }}</span>
+              </span>
             </button>
           </div>
         </div>
@@ -371,12 +438,27 @@ function handleSave(): void {
           </div>
         </dl>
       </details>
+      <!-- Actions alternatives en mode rattrapage de fiche manuelle -->
+      <div v-if="isManualMatchMode" class="ds-row import-compare__alt-actions">
+        <button type="button" class="ds-btn ds-btn--ghost ds-btn--sm" :disabled="busy" @click="emit('reject')">
+          <XCircle :size="14" aria-hidden="true" />
+          <span>{{ t('manualMatch.notRightBookBtn') }}</span>
+        </button>
+        <button type="button" class="ds-btn ds-btn--ghost ds-btn--sm" :disabled="busy" @click="emit('lookup')">
+          <Search :size="14" aria-hidden="true" />
+          <span>{{ t('manualMatch.lookupOtherBtn') }}</span>
+        </button>
+        <button type="button" class="ds-btn ds-btn--ghost ds-btn--sm" :disabled="busy" @click="emit('mute')">
+          <BellOff :size="14" aria-hidden="true" />
+          <span>{{ t('manualMatch.muteBtn') }}</span>
+        </button>
+      </div>
     </div>
 
     <template #footer>
       <div class="ds-row ds-row--between import-compare__footer">
         <router-link
-          v-if="item?.resolvedBookId"
+          v-if="!isManualMatchMode && item?.resolvedBookId"
           :to="`/book/${encodeURIComponent(item.resolvedBookId)}/edit`"
           class="ds-btn ds-btn--ghost ds-btn--sm"
           @click="emit('close')"
@@ -388,11 +470,11 @@ function handleSave(): void {
 
         <div class="ds-row">
           <button type="button" class="ds-btn ds-btn--ghost" :disabled="busy" @click="emit('close')">
-            {{ t('app.cancel') }}
+            {{ effectiveCancelLabel }}
           </button>
           <button type="button" class="ds-btn ds-btn--primary" :disabled="busy" @click="handleSave">
             <Check :size="15" aria-hidden="true" />
-            <span>{{ busy ? t('profile.importCompareSavingBtn') : t('profile.importCompareSaveBtn') }}</span>
+            <span>{{ busy ? effectiveSavingLabel : effectiveSaveLabel }}</span>
           </button>
         </div>
       </div>
@@ -649,6 +731,24 @@ function handleSave(): void {
 
 .import-compare__identical-row dd {
   margin: 0;
+}
+
+.compare-choice__thumb {
+  width: 36px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: var(--radius-xs, 4px);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  vertical-align: middle;
+  margin-right: var(--space-2);
+}
+
+.import-compare__alt-actions {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .import-compare__footer {

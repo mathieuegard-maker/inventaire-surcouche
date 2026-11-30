@@ -18,12 +18,15 @@ import {
 } from '../../shared/bibliographic/collection-import.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
 import {
+  extractAuthorComparisonParts,
+  isCandidateMatchAcceptable
+} from '../../shared/bibliographic/candidate-match.util';
+import {
   buildImportReportCsv,
   classifyImportReportItem
 } from '../../shared/bibliographic/import-report.util';
 import {
   cleanSeriesName,
-  getLevenshteinDistance,
   isCompatibleSeriesName,
   isGenericVolumeTitle,
   matchesAuthorName,
@@ -49,7 +52,7 @@ import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
 import type { IngestionService } from './acquisition/ingestion.service';
-import type { ResolvedBookCandidate, TextBookResolverService } from './acquisition/text-book-resolver.service';
+import type { TextBookResolverService } from './acquisition/text-book-resolver.service';
 import type { LibraryService } from './library.service';
 import type { ReadingService } from './reading.service';
 
@@ -482,147 +485,103 @@ export class CollectionImportService {
       });
     };
 
-    const IMPORT_TITLE_STOP_WORDS = new Set([
-      'le', 'la', 'les', 'de', 'du', 'des', 'un', 'une', 'et', 'ou', 'au', 'aux',
-      'en', 'dans', 'sur', 'par', 'pour', 'avec', 'sans', 'sous', 'vers', 'chez',
-      'tome', 'volume', 'vol', 'partie', 'premiere', 'deuxieme', 'seconde'
-    ]);
-
-    const titlesCompatibleForImport = (inputTitle: string, rowSeries: string, candTitleFull: string): boolean => {
-      const normIn = normalizeTextKey(inputTitle);
-      const normCand = normalizeTextKey(candTitleFull);
-      if (!normIn || !normCand) return false;
-      if (normIn === normCand) return true;
-      if (normIn.length >= 4 && normCand.length >= 4 && (normCand.includes(normIn) || normIn.includes(normCand))) {
-        return true;
+    // Suivi anti-collision intra-import : empêche 2 lignes distinctes (ex. Tome 1 vs Tome 2 ou Saison 1 vs Saison 2)
+    // de pointer silencieusement sur le même bookId et d'écraser leurs surcharges Couche 3 mutuelles.
+    const rowSignature = (r: { title?: string | null; volumeNumber?: string | null }) => ({
+      titleKey: normalizeTextKey((r.title ?? '').replace(/\s*\(\d{1,3}\)\s*$/g, '')),
+      volKey: normalizeSeriesNumber(r.volumeNumber ?? '')
+    });
+    const claimedBooks = new Map<string, { titleKey: string; volKey: string }>();
+    for (const prev of result.items ?? []) {
+      if (prev.status === 'matched' && prev.resolvedBookId) {
+        claimedBooks.set(prev.resolvedBookId, rowSignature(prev.input));
       }
-      const ov = Math.max(tokenOverlapRatio(inputTitle, candTitleFull), tokenOverlapRatio(candTitleFull, inputTitle));
-      if (ov >= 0.45) return true;
-
-      // Tolérance aux fautes de frappe légères (ex. "daimant" <-> "diamant", "milles" <-> "mille")
-      // en excluant les mots déjà portés par le nom de série (évite qu'un mauvais album Astérix passe sur le mot "Astérix")
-      const seriesTokens = new Set(normalizeTextKey(rowSeries).split(' ').filter((w) => w.length >= 2));
-      const allInTokens = normIn.split(' ').filter((w) => w.length >= 3 && !IMPORT_TITLE_STOP_WORDS.has(w));
-      const distInTokens = allInTokens.filter(
-        (w) => !seriesTokens.has(w) && ![...seriesTokens].some((st) => st.length >= 5 && getLevenshteinDistance(w, st) <= 1)
-      );
-      const targetTokens = distInTokens.length > 0 ? distInTokens : allInTokens;
-      const candTokens = normCand.split(' ').filter((w) => w.length >= 3 && !IMPORT_TITLE_STOP_WORDS.has(w));
-      if (targetTokens.length === 0 || candTokens.length === 0) return false;
-
-      let matched = 0;
-      for (const t of targetTokens) {
-        const ok = candTokens.some((ct) => {
-          if (ct === t) return true;
-          // Distance 2 réservée aux mots longs (>= 7 car., ex. "daimant" <-> "diamant") pour ne pas confondre
-          // deux mots courts différents ("tigre" <-> "terre" ou "anges" <-> "angel").
-          if (t.length >= 7 && ct.length >= 7 && getLevenshteinDistance(t, ct) <= 2) return true;
-          if (t.length >= 4 && ct.length >= 4 && getLevenshteinDistance(t, ct) <= 1) return true;
-          return false;
-        });
-        if (ok) matched++;
-      }
-      return matched >= 1 && matched / targetTokens.length >= 0.5;
-    };
-
-    const extractAuthorComparisonParts = (raw: string | null | undefined): string[] => {
-      if (!raw?.trim()) return [];
-      return raw
-        .split(/[,;/|&\n]+|\s+et\s+/i)
-        .map((p) => p.trim())
-        .filter((p) => p.length >= 2);
-    };
-
-    const isImportCandidateAcceptable = (row: ImportedBookRow, cand: ResolvedBookCandidate): boolean => {
-      if (!cand.isbn13) return false;
-
-      // 1. Rejeter toute édition non francophone (ex. ISBN espagnol 97884* ou anglais 9781* même sans champ language)
-      // lors d'une résolution texte FR, sauf si la notice déclare explicitement language=fr/fre/fra.
-      const candLang = (cand.language ?? '').trim().toLowerCase();
-      const isFrIsbn = cand.isbn13.startsWith('9782') || cand.isbn13.startsWith('97910');
-      const isExplicitFrLang = candLang === 'fr' || candLang === 'fre' || candLang === 'fra';
-      if (!isFrIsbn && !isExplicitFrLang) {
-        return false;
-      }
-      if (candLang && !isExplicitFrLang && !isFrIsbn) {
-        return false;
-      }
-
-      const reqVol = normalizeSeriesNumber(row.volumeNumber);
-      const candVol = normalizeSeriesNumber(cand.volumeNumber);
-      const rowSeries = (row.series ?? '').trim();
-      const rowTitle = (row.title ?? '').replace(/\s*\(\d{1,3}\)\s*$/g, '').trim();
-      const candTitleFull = `${cand.title} ${cand.subtitle ?? ''}`.trim();
-      const candFullText = `${cand.seriesName ?? ''} ${candTitleFull}`.trim();
-
-      const hasDistTitle = Boolean(
-        rowTitle &&
-          !isGenericVolumeTitle(rowTitle, rowSeries) &&
-          !(rowSeries && isCompatibleSeriesName(rowTitle, rowSeries))
-      );
-
-      // 2. Si le fichier donne un titre distinctif d'album : exiger une concordance réelle de titre
-      // (même si candVol === null ou candVol === reqVol — élimine L53, L111, L154, L191, L194-196, L294, L297)
-      // Exception propre : un titre purement générique "<Série> T<N>" (fréquent sur Google Books BD, ex. "L'Ange d'Yeu T1")
-      // est accepté UNIQUEMENT si Série + N° de tome + Auteur concordent tous.
-      if (hasDistTitle) {
-        const titleOk = titlesCompatibleForImport(rowTitle, rowSeries, candTitleFull);
-        if (!titleOk) {
-          const fullOk = titlesCompatibleForImport(rowTitle, rowSeries, candFullText);
-          if (!fullOk) {
-            const normCandT = normalizeTextKey(cand.title);
-            const candTitleVolMatch = normCandT.match(/\b(?:t|tome|vol|volume|n|numero)?\s*(\d{1,3})\s*$/);
-            const candExtractedVol = candVol || (candTitleVolMatch ? normalizeSeriesNumber(candTitleVolMatch[1]) : '');
-            const strippedCandTitle = normCandT
-              .replace(/\b(?:t|tome|vol|volume|n|numero)?\s*\d{1,3}\s*$/g, '')
-              .trim();
-            const isGenericSeriesTitle =
-              Boolean(rowSeries && strippedCandTitle) &&
-              (isCompatibleSeriesName(rowSeries, strippedCandTitle) ||
-                tokenOverlapRatio(strippedCandTitle, rowSeries) >= 0.8);
-            const rowAuthors = extractAuthorComparisonParts(row.author);
-            const authorMatchesGeneric =
-              rowAuthors.length === 0 ||
-              cand.authors.length === 0 ||
-              rowAuthors.some((ra) => cand.authors.some((ca) => matchesAuthorName(ca, ra)));
-            const acceptedGenericSeriesVol =
-              isGenericSeriesTitle &&
-              Boolean(reqVol && candExtractedVol && candExtractedVol === reqVol) &&
-              authorMatchesGeneric;
-            if (!acceptedGenericSeriesVol) return false;
-          }
-        }
-        // Si le numéro de tome existe des deux côtés et diverge, le titre doit être très solide
-        if (reqVol && !row.isIntegral && !cand.isIntegral && candVol && candVol !== reqVol) {
-          const strongOv = Math.max(
-            tokenOverlapRatio(rowTitle, candTitleFull),
-            tokenOverlapRatio(candTitleFull, rowTitle)
-          );
-          if (strongOv < 0.5 && !titlesCompatibleForImport(rowTitle, rowSeries, candTitleFull)) {
-            return false;
-          }
-        }
-      } else if (rowSeries) {
-        // 3. Titre générique ("Tome 1") ou absent : exiger série compatible + auteur concordant + numéro de tome exact
-        const candSeriesLabel = (cand.seriesName || cand.title || '').trim();
-        const seriesOk =
-          Boolean(candSeriesLabel) &&
-          (isCompatibleSeriesName(rowSeries, candSeriesLabel) ||
-            tokenOverlapRatio(candSeriesLabel, rowSeries) >= 0.6);
-        if (!seriesOk) return false;
-
-        const rowAuthors = extractAuthorComparisonParts(row.author);
-        if (rowAuthors.length > 0 && cand.authors.length > 0) {
-          const authorOk = rowAuthors.some((ra) => cand.authors.some((ca) => matchesAuthorName(ca, ra)));
-          if (!authorOk) return false;
-        }
-
-        if (reqVol && !row.isIntegral && !cand.isIntegral) {
-          if (!candVol || candVol !== reqVol) return false;
-        }
-      }
-
+    }
+    const isCollisionWithEarlierRow = (bookId: string, row: ImportedBookRow): boolean => {
+      const prev = claimedBooks.get(bookId);
+      if (!prev) return false;
+      const cur = rowSignature(row);
+      const sameTitle = Boolean(prev.titleKey && cur.titleKey && prev.titleKey === cur.titleKey);
+      const sameVol = prev.volKey === cur.volKey;
+      // Doublon exact volontaire dans le fichier -> autorisé ; titres ou tomes distincts -> collision à rejeter !
+      if (sameTitle && sameVol) return false;
       return true;
+    };
+
+    const resolveViaTextSearchWithValidation = async (
+      row: ImportedBookRow,
+      initialExcludedIsbns: Set<string>
+    ): Promise<{ isbn13: string; item: Awaited<ReturnType<IngestionService['resolveIsbns']>>['results'][0] } | null> => {
+      const excluded = new Set<string>(initialExcludedIsbns);
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const resolution = await this.textBookResolver.resolve({
+          title: row.title ?? undefined,
+          series: row.series ?? undefined,
+          volumeNumber: row.volumeNumber ?? undefined,
+          author: row.author ?? undefined,
+          publisher: row.publisher ?? undefined,
+          isIntegral: row.isIntegral ?? undefined,
+          mediaHint: row.mainCategory ?? undefined,
+          mode: 'fast',
+          skipCoverHydration: true,
+          excludeIsbns: excluded.size > 0 ? excluded : undefined
+        });
+
+        if (ctx.isCancelled?.()) return null;
+        if (resolution.approximateMatch) return null;
+
+        const acceptedCandidates = resolution.options.filter(
+          (c) => !excluded.has(c.isbn13) && isCandidateMatchAcceptable(row, c)
+        );
+        if (acceptedCandidates.length === 0) return null;
+
+        let retryNeeded = false;
+        for (const cand of acceptedCandidates.slice(0, 2)) {
+          if (ctx.isCancelled?.()) return null;
+          const previewRes = await this.ingestionService.resolveIsbns({
+            rawIsbns: [cand.isbn13],
+            channel: 'import',
+            action: 'preview',
+            userId: payload.userId,
+            libraryId: payload.libraryId
+          });
+          const previewItem = previewRes.results[0];
+          if (!previewItem?.found || !previewItem.book) {
+            excluded.add(cand.isbn13);
+            continue;
+          }
+
+          // Re-validation post-ingestion sur le VRAI titre catalogue (ex. candidat générique "Insiders 1"
+          // révélé être "Narco business" alors que le fichier demande "Guérilla Tchétchène") + anti-collision intra-import.
+          const postOk = isCandidateMatchAcceptable(
+            row,
+            {
+              isbn13: previewItem.book.primaryIsbn13 ?? previewItem.isbn13 ?? cand.isbn13,
+              title: previewItem.book.title,
+              seriesName: previewItem.book.seriesName,
+              volumeNumber: previewItem.book.volumeNumber,
+              authors: previewItem.book.authors,
+              isIntegral: previewItem.book.isIntegral,
+              language: previewItem.book.language
+            },
+            { allowGenericSeriesVolumeTitle: true }
+          );
+          const collides = isCollisionWithEarlierRow(previewItem.book.id, row);
+          if (postOk && !collides) {
+            return { isbn13: cand.isbn13, item: previewItem };
+          }
+
+          excluded.add(cand.isbn13);
+          if (previewItem.book.primaryIsbn13) excluded.add(previewItem.book.primaryIsbn13);
+          for (const sib of cand.siblingIsbns ?? []) excluded.add(sib);
+          retryNeeded = true;
+        }
+
+        if (!retryNeeded) break;
+      }
+
+      return null;
     };
 
     const persistStep = total > 500 ? 25 : total > 50 ? 10 : 1;
@@ -644,84 +603,75 @@ export class CollectionImportService {
         // Règle absolue : pivot ISBN-13 obligatoire (zéro création sans ISBN).
         let isbn13 = row.isbn ? isbnUtil.normalizeToIsbn13(row.isbn) : null;
         let resolvedViaSearch = false;
+        let item: Awaited<ReturnType<IngestionService['resolveIsbns']>>['results'][0] | undefined;
 
         if (!isbn13 && (row.title || row.series)) {
-          const resolution = await this.textBookResolver.resolve({
-            title: row.title ?? undefined,
-            series: row.series ?? undefined,
-            volumeNumber: row.volumeNumber ?? undefined,
-            author: row.author ?? undefined,
-            publisher: row.publisher ?? undefined,
-            isIntegral: row.isIntegral ?? undefined,
-            mediaHint: row.mainCategory ?? undefined,
-            mode: 'fast',
-            skipCoverHydration: true
+          const searchMatch = await resolveViaTextSearchWithValidation(row, new Set());
+          if (ctx.isCancelled?.()) break;
+          if (!searchMatch) {
+            recordUnmatched(row, 'isbn_not_found', rowStartedAt);
+            reportRowProgress(i + 1);
+            continue;
+          }
+          isbn13 = searchMatch.isbn13;
+          resolvedViaSearch = true;
+          const committed = await this.ingestionService.resolveIsbns({
+            rawIsbns: [isbn13],
+            channel: 'import',
+            action: targetStatus,
+            userId: payload.userId,
+            libraryId: payload.libraryId
           });
-          // Anti-hallucination : ne jamais importer automatiquement un résultat approximatif F4
-          // ni un autre tome contradictoire de la même série.
-          const acceptedCandidate = resolution.approximateMatch
-            ? null
-            : (resolution.options.find((c) => isImportCandidateAcceptable(row, c)) ?? null);
-          isbn13 = acceptedCandidate?.isbn13 ?? null;
-          if (isbn13) resolvedViaSearch = true;
-        }
+          item = committed.results[0];
+        } else {
+          if (!isbn13) {
+            recordUnmatched(row, 'isbn_not_found', rowStartedAt);
+            reportRowProgress(i + 1);
+            continue;
+          }
 
-        if (ctx.isCancelled?.()) break;
-
-        if (!isbn13) {
-          recordUnmatched(row, 'isbn_not_found', rowStartedAt);
-          reportRowProgress(i + 1);
-          continue;
-        }
-
-        let resolved = await this.ingestionService.resolveIsbns({
-          rawIsbns: [isbn13],
-          channel: 'import',
-          action: targetStatus,
-          userId: payload.userId,
-          libraryId: payload.libraryId
-        });
-
-        if (ctx.isCancelled?.()) break;
-
-        let item = resolved.results[0];
-
-        // Si l'ISBN du fichier n'a rien donné mais qu'un titre/série est présent, tenter de trouver un autre ISBN-13 valide.
-        if ((!item?.found || !item.book) && !resolvedViaSearch && (row.title || row.series)) {
-          const resolution = await this.textBookResolver.resolve({
-            title: row.title ?? undefined,
-            series: row.series ?? undefined,
-            volumeNumber: row.volumeNumber ?? undefined,
-            author: row.author ?? undefined,
-            publisher: row.publisher ?? undefined,
-            isIntegral: row.isIntegral ?? undefined,
-            mediaHint: row.mainCategory ?? undefined,
-            mode: 'fast',
-            skipCoverHydration: true
+          let resolved = await this.ingestionService.resolveIsbns({
+            rawIsbns: [isbn13],
+            channel: 'import',
+            action: targetStatus,
+            userId: payload.userId,
+            libraryId: payload.libraryId
           });
-          const altIsbn = resolution.approximateMatch
-            ? null
-            : (resolution.options.find((c) => c.isbn13 !== isbn13 && isImportCandidateAcceptable(row, c))?.isbn13 ?? null);
-          if (altIsbn) {
-            resolved = await this.ingestionService.resolveIsbns({
-              rawIsbns: [altIsbn],
-              channel: 'import',
-              action: targetStatus,
-              userId: payload.userId,
-              libraryId: payload.libraryId
-            });
-            item = resolved.results[0];
-            if (item?.found && item.book) {
-              resolvedViaSearch = true;
+
+          if (ctx.isCancelled?.()) break;
+
+          item = resolved.results[0];
+
+          // Si l'ISBN du fichier n'a rien donné mais qu'un titre/série est présent, tenter de trouver un autre ISBN-13 valide.
+          if ((!item?.found || !item.book) && (row.title || row.series)) {
+            const altMatch = await resolveViaTextSearchWithValidation(row, new Set([isbn13]));
+            if (ctx.isCancelled?.()) break;
+            if (altMatch) {
+              isbn13 = altMatch.isbn13;
+              resolved = await this.ingestionService.resolveIsbns({
+                rawIsbns: [isbn13],
+                channel: 'import',
+                action: targetStatus,
+                userId: payload.userId,
+                libraryId: payload.libraryId
+              });
+              item = resolved.results[0];
+              if (item?.found && item.book) {
+                resolvedViaSearch = true;
+              }
             }
           }
         }
+
+        if (ctx.isCancelled?.()) break;
 
         if (!item?.found || !item.book) {
           recordUnmatched(row, 'catalog_not_found', rowStartedAt);
           reportRowProgress(i + 1);
           continue;
         }
+
+        claimedBooks.set(item.book.id, rowSignature(row));
 
         // Application Couche 3 Foyer (Option 1A) : rôles créateurs, genre principal, sous-genres et intégrale issus du fichier priment pour le foyer
         const overridesPatch: LibraryBookOverrides = {};

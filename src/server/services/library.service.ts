@@ -29,6 +29,7 @@ import type { BookRow, CatalogRepository } from '../repositories/catalog.repo';
 import type { LibraryBookRow, LibraryRepository } from '../repositories/library.repo';
 import type { LoanRepository } from '../repositories/loan.repo';
 import type { ReadingRepository } from '../repositories/reading.repo';
+import type { SocialRepository } from '../repositories/social.repo';
 import type { JobRepository } from '../repositories/job.repo';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { ComparisonTableService } from './acquisition/comparison-table.service';
@@ -97,6 +98,7 @@ export class LibraryService {
   private readonly libraryRepo: LibraryRepository;
   private readonly loanRepo: LoanRepository;
   private readonly readingRepo: ReadingRepository;
+  private readonly socialRepo?: SocialRepository;
   private readonly jobRepo: JobRepository;
   private readonly ingestionService: IngestionService;
   private readonly comparisonService: ComparisonTableService;
@@ -112,6 +114,7 @@ export class LibraryService {
     libraryRepo: LibraryRepository;
     loanRepo: LoanRepository;
     readingRepo: ReadingRepository;
+    socialRepo?: SocialRepository;
     jobRepo: JobRepository;
     ingestionService: IngestionService;
     comparisonService: ComparisonTableService;
@@ -126,6 +129,7 @@ export class LibraryService {
     this.libraryRepo = deps.libraryRepo;
     this.loanRepo = deps.loanRepo;
     this.readingRepo = deps.readingRepo;
+    this.socialRepo = deps.socialRepo;
     this.jobRepo = deps.jobRepo;
     this.ingestionService = deps.ingestionService;
     this.comparisonService = deps.comparisonService;
@@ -1216,16 +1220,21 @@ export class LibraryService {
   }
 
   /**
-   * Remplace une fiche erronée dans le Foyer par le bon ouvrage identifié via son ISBN-13
-   * ("Ce n'est pas le bon livre") : ne corrompt jamais l'ancien livre du Catalogue Central,
-   * transfère statut foyer, état de lecture/notes perso et prêts actifs vers le nouveau livre,
-   * puis retire l'ancien livre du foyer.
+   * Remplace une fiche erronée ou manuelle dans le Foyer par le bon ouvrage identifié via son ISBN-13
+   * ("Ce n'est pas le bon livre" / fusion d'une fiche manuelle retrouvée) :
+   * - ne corrompt jamais l'ancien livre du Catalogue Central ;
+   * - transfère statut foyer, états de lecture/notes perso de TOUS les membres du foyer,
+   *   prêts actifs et réservations cadeaux anti-spoiler vers le nouveau livre ;
+   * - applique éventuellement en Couche 3 les champs choisis par l'utilisateur (`overrides`) ;
+   * - retire l'ancien livre du foyer et supprime proprement une ancienne fiche manuelle devenue orpheline.
    */
   async replaceBookInLibrary(input: {
     libraryId: string;
     userId: string;
     oldBookId: string;
     targetIsbn13: string;
+    overrides?: LibraryBookOverrides;
+    deleteOrphanManual?: boolean;
   }): Promise<{ oldBookId: string; book: BookView }> {
     const oldBook = this.catalogRepo.findBookById(input.oldBookId);
     if (!oldBook) {
@@ -1236,26 +1245,74 @@ export class LibraryService {
     const targetStatus: 'owned' | 'wish' =
       oldLib && !oldLib.deleted_at && oldLib.status === 'wish' ? 'wish' : 'owned';
 
-    const resolved = await this.ingestionService.resolveIsbns({
-      rawIsbns: [input.targetIsbn13],
-      channel: 'manual_isbn',
-      action: targetStatus,
-      userId: input.userId,
-      libraryId: input.libraryId
-    });
+    const cleanTargetIsbn = isbnUtil.normalizeToIsbn13(input.targetIsbn13);
+    if (!cleanTargetIsbn) {
+      throw new AppError(400, 'INVALID_ISBN', 'ISBN-13 cible invalide.');
+    }
 
-    const newBook = resolved.results[0]?.book;
+    // Si la fiche manuelle d'origine portait déjà cet ISBN-13 en `book_editions`, on la détache temporairement
+    // pour que `resolveIsbns` ingère la véritable fiche du Catalogue Central (et on restaure en cas d'échec).
+    const detachedManualEdition =
+      oldBook.source_origin === 'manual'
+        ? this.catalogRepo.detachManualEdition(cleanTargetIsbn, oldBook.id)
+        : null;
+
+    let newBook: BookView | null = null;
+    try {
+      const resolved = await this.ingestionService.resolveIsbns({
+        rawIsbns: [cleanTargetIsbn],
+        channel: 'manual_isbn',
+        action: targetStatus,
+        userId: input.userId,
+        libraryId: input.libraryId
+      });
+      newBook = resolved.results[0]?.book ?? null;
+    } catch (err) {
+      if (detachedManualEdition) {
+        this.catalogRepo.upsertBookEdition({
+          isbn13: detachedManualEdition.isbn13,
+          bookId: detachedManualEdition.book_id,
+          publisher: detachedManualEdition.publisher,
+          collectionName: detachedManualEdition.collection_name,
+          publishYear: detachedManualEdition.publish_year,
+          pageCount: detachedManualEdition.page_count,
+          coverKey: detachedManualEdition.cover_key,
+          source: detachedManualEdition.source,
+          now: detachedManualEdition.created_at
+        });
+      }
+      throw err;
+    }
+
     if (!newBook) {
+      if (detachedManualEdition) {
+        this.catalogRepo.upsertBookEdition({
+          isbn13: detachedManualEdition.isbn13,
+          bookId: detachedManualEdition.book_id,
+          publisher: detachedManualEdition.publisher,
+          collectionName: detachedManualEdition.collection_name,
+          publishYear: detachedManualEdition.publish_year,
+          pageCount: detachedManualEdition.page_count,
+          coverKey: detachedManualEdition.cover_key,
+          source: detachedManualEdition.source,
+          now: detachedManualEdition.created_at
+        });
+      }
       throw new AppError(404, 'REPLACEMENT_BOOK_NOT_FOUND', 'Impossible de résoudre le nouvel ISBN sélectionné.');
     }
 
     if (newBook.id !== input.oldBookId) {
       const now = new Date().toISOString();
+      const householdUserIds = new Set<string>([
+        input.userId,
+        ...this.libraryRepo.listMembers(input.libraryId).map((m) => m.user_id)
+      ]);
+
       this.db.transaction(() => {
         if (targetStatus === 'wish' && oldLib?.wished_by_user_id) {
           this.libraryRepo.upsertLibraryBookStatusLww({
             libraryId: input.libraryId,
-            bookId: newBook.id,
+            bookId: newBook!.id,
             status: 'wish',
             wishedByUserId: oldLib.wished_by_user_id,
             timestamp: now
@@ -1263,24 +1320,30 @@ export class LibraryService {
         }
 
         // Transférer un éventuel prêt actif vers le nouveau livre
-        this.loanRepo.transferActiveLoans(input.libraryId, input.oldBookId, newBook.id, now);
+        this.loanRepo.transferActiveLoans(input.libraryId, input.oldBookId, newBook!.id, now);
 
-        // Transférer l'état de lecture individuel de l'utilisateur s'il existe et que le nouveau livre n'en a pas
-        const oldReading = this.readingRepo.findByUserAndBook(input.userId, input.oldBookId);
-        const existingNewReading = this.readingRepo.findByUserAndBook(input.userId, newBook.id);
-        if (
-          oldReading &&
-          !existingNewReading &&
-          (oldReading.status !== 'none' || oldReading.rating > 0 || oldReading.notes.trim().length > 0)
-        ) {
-          this.readingRepo.upsertReadingState({
-            userId: input.userId,
-            bookId: newBook.id,
-            status: oldReading.status,
-            rating: oldReading.rating,
-            notes: oldReading.notes,
-            timestamp: now
-          });
+        // Transférer une éventuelle réservation cadeau anti-spoiler sur la wishlist
+        if (targetStatus === 'wish') {
+          this.socialRepo?.transferReservationForBook(input.libraryId, input.oldBookId, newBook!.id);
+        }
+
+        // Transférer l'état de lecture individuel de TOUS les membres du foyer (sans écraser un état déjà saisi)
+        for (const oldReading of this.readingRepo.listByBook(input.oldBookId)) {
+          if (!householdUserIds.has(oldReading.user_id)) continue;
+          const existingNewReading = this.readingRepo.findByUserAndBook(oldReading.user_id, newBook!.id);
+          if (
+            !existingNewReading &&
+            (oldReading.status !== 'none' || oldReading.rating > 0 || oldReading.notes.trim().length > 0)
+          ) {
+            this.readingRepo.upsertReadingState({
+              userId: oldReading.user_id,
+              bookId: newBook!.id,
+              status: oldReading.status,
+              rating: oldReading.rating,
+              notes: oldReading.notes,
+              timestamp: now
+            });
+          }
         }
 
         // Retirer l'ancien livre du foyer (Couche 3)
@@ -1290,7 +1353,17 @@ export class LibraryService {
           status: 'none',
           timestamp: now
         });
+
+        // Supprimer proprement l'ancienne fiche manuelle devenue orpheline (zéro doublon)
+        if (oldBook.source_origin === 'manual' && input.deleteOrphanManual !== false) {
+          this.catalogRepo.deleteOrphanManualBook(input.oldBookId, now);
+        }
       });
+    }
+
+    // Appliquer les éventuelles surcharges Couche 3 choisies par l'utilisateur lors de la comparaison/fusion
+    if (input.overrides && Object.keys(input.overrides).length > 0) {
+      this.updateBookOverrides(input.libraryId, input.userId, newBook.id, input.overrides);
     }
 
     const detail = this.getBookDetail(input.libraryId, input.userId, newBook.id);

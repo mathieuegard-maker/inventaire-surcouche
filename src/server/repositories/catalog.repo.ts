@@ -730,6 +730,51 @@ export class CatalogRepository {
   }
 
   /**
+   * Détache temporairement une édition manuelle avant ingestion officielle de son ISBN-13
+   * afin d'éviter que `findBookByIsbn13` ne court-circuite sur l'ancienne fiche manuelle.
+   */
+  detachManualEdition(isbn13: string, bookId: string): BookEditionRow | null {
+    const existing = this.db.get<BookEditionRow>(
+      "SELECT * FROM book_editions WHERE isbn13 = ? AND book_id = ? AND source = 'manual' LIMIT 1",
+      [isbn13, bookId]
+    );
+    if (!existing) return null;
+    this.db.run("DELETE FROM book_editions WHERE isbn13 = ? AND book_id = ? AND source = 'manual'", [
+      isbn13,
+      bookId
+    ]);
+    return existing;
+  }
+
+  /**
+   * Supprime proprement une fiche créée manuellement (`source_origin = 'manual'`) devenue orpheline
+   * après fusion/remplacement (aucun foyer actif ni prêt actif ne la référence).
+   */
+  deleteOrphanManualBook(bookId: string, now: string): boolean {
+    const book = this.findBookById(bookId);
+    if (!book || book.source_origin !== 'manual') return false;
+
+    const activeLib = this.db.get<{ cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM library_books WHERE book_id = ? AND status != 'none' AND deleted_at IS NULL",
+      [bookId]
+    );
+    if ((activeLib?.cnt ?? 0) > 0) return false;
+
+    const activeLoans = this.db.get<{ cnt: number }>(
+      'SELECT COUNT(*) AS cnt FROM loans WHERE book_id = ? AND returned_at IS NULL',
+      [bookId]
+    );
+    if ((activeLoans?.cnt ?? 0) > 0) return false;
+
+    const seriesId = book.series_id;
+    const res = this.db.run("DELETE FROM books WHERE id = ? AND source_origin = 'manual'", [bookId]);
+    if (res.changes > 0 && seriesId) {
+      this.recountSeriesVolumes(seriesId, now);
+    }
+    return res.changes > 0;
+  }
+
+  /**
    * Recherche SQLite exhaustive et propre sur le Catalogue Central (`books` + `book_editions` + `series`).
    * Filtre strictement les livres manuels privés d'autres foyers (SEC-09) : seuls les livres centraux
    * (`private_library_id IS NULL`) et ceux du foyer appelant (`viewerLibraryId`) sont visibles.

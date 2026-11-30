@@ -15,6 +15,7 @@ import type {
   BookView,
   CoverCandidateItem,
   LibraryBookOverrides,
+  ManualBookMatchSuggestionView,
   OwnershipStatus,
   ReadingStatus,
   SeriesCoverPropagationScope,
@@ -80,6 +81,9 @@ export const useLibraryStore = defineStore('library', () => {
   const lastSyncAt = ref<string | null>(null);
   const isSyncing = ref(false);
   const isHydrated = ref(false);
+  const manualMatches = ref<ManualBookMatchSuggestionView[]>([]);
+  const manualMatchModalOpen = ref(false);
+  const manualMatchAutoPrompted = ref(false);
 
   // Contexte de navigation ordonné des livres (Collection, Wishlist, Prêts, Série, Auteur, Rafale) pour les flèches ‹ / ›
   const navBookIds = ref<string[]>([]);
@@ -561,6 +565,76 @@ export const useLibraryStore = defineStore('library', () => {
     return { book: res.book, enqueuedSeriesExpandJobId: res.enqueuedSeriesExpandJobId };
   }
 
+  async function fetchManualMatches(options?: { autoOpenIfPending?: boolean }): Promise<ManualBookMatchSuggestionView[]> {
+    try {
+      const res = await apiRequest<{ ok: true; matches: ManualBookMatchSuggestionView[] }>(
+        '/api/library/manual-matches'
+      );
+      manualMatches.value = res.matches;
+      if (options?.autoOpenIfPending && res.matches.length > 0 && !manualMatchAutoPrompted.value) {
+        manualMatchAutoPrompted.value = true;
+        manualMatchModalOpen.value = true;
+      }
+      return res.matches;
+    } catch {
+      return manualMatches.value;
+    }
+  }
+
+  function openManualMatchModal(): void {
+    if (manualMatches.value.length > 0) {
+      manualMatchModalOpen.value = true;
+    }
+  }
+
+  function closeManualMatchModal(): void {
+    manualMatchModalOpen.value = false;
+  }
+
+  async function mergeManualMatch(
+    manualBookId: string,
+    payload: { targetIsbn13?: string; overrides?: LibraryBookOverrides }
+  ): Promise<{ oldBookId: string; book: BookView }> {
+    const res = await apiRequest<{ ok: true; oldBookId: string; book: BookView }>(
+      `/api/library/manual-matches/${encodeURIComponent(manualBookId)}/merge`,
+      {
+        method: 'POST',
+        body: payload,
+        timeoutMs: 45000
+      }
+    );
+    manualMatches.value = manualMatches.value.filter((m) => m.manualBookId !== manualBookId);
+    if (manualMatches.value.length === 0) {
+      manualMatchModalOpen.value = false;
+    }
+    await localDb.mirror_books.delete(manualBookId).catch(() => {});
+    await localDb.mirror_books.put(res.book);
+    await syncNow();
+    return { oldBookId: res.oldBookId, book: res.book };
+  }
+
+  async function rejectManualMatch(manualBookId: string): Promise<void> {
+    await apiRequest<{ ok: true }>(
+      `/api/library/manual-matches/${encodeURIComponent(manualBookId)}/reject`,
+      { method: 'POST' }
+    );
+    manualMatches.value = manualMatches.value.filter((m) => m.manualBookId !== manualBookId);
+    if (manualMatches.value.length === 0) {
+      manualMatchModalOpen.value = false;
+    }
+  }
+
+  async function muteManualMatch(manualBookId: string): Promise<void> {
+    await apiRequest<{ ok: true }>(
+      `/api/library/manual-matches/${encodeURIComponent(manualBookId)}/mute`,
+      { method: 'POST' }
+    );
+    manualMatches.value = manualMatches.value.filter((m) => m.manualBookId !== manualBookId);
+    if (manualMatches.value.length === 0) {
+      manualMatchModalOpen.value = false;
+    }
+  }
+
   return {
     books,
     series,
@@ -571,6 +645,14 @@ export const useLibraryStore = defineStore('library', () => {
     lastSyncAt,
     isSyncing,
     isHydrated,
+    manualMatches,
+    manualMatchModalOpen,
+    fetchManualMatches,
+    openManualMatchModal,
+    closeManualMatchModal,
+    mergeManualMatch,
+    rejectManualMatch,
+    muteManualMatch,
     navBookIds,
     setNavigationList,
     clearNavigationList,

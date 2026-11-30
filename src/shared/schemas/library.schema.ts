@@ -48,3 +48,8 @@ export const createLoanSchema = z.object({
 export const returnLoanSchema = z.object({
   bookIds: z.array(z.string().trim().min(1)).min(1).max(100)
 });
+
+export const manualBookMatchMergeSchema = z.object({
+  targetIsbn13: z.string().trim().min(10).max(20).optional(),
+  overrides: libraryBookOverridePatchSchema.optional()
+});

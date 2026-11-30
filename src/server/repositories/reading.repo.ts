@@ -27,6 +27,13 @@ export class ReadingRepository {
     );
   }
 
+  listByBook(bookId: string): ReadingStateRow[] {
+    return this.db.all<ReadingStateRow>(
+      'SELECT * FROM user_reading_states WHERE book_id = ?',
+      [bookId]
+    );
+  }
+
   listByUser(userId: string, since?: string): ReadingStateRow[] {
     if (since) {
       return this.db.all<ReadingStateRow>(
