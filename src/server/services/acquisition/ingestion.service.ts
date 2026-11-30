@@ -330,7 +330,7 @@ export class IngestionService {
         // 2. Étage 3 : Résolution Franchise -> Découpage Éditorial
         let resolvedSeriesId: string | null = null;
         if (draft.seriesName) {
-          const { series } = this.seriesGraphService.resolveOrCreateSeriesCut({
+          const { series, addedNewDiscoverySignal } = this.seriesGraphService.resolveOrCreateSeriesCut({
             seriesName: draft.seriesName,
             wikidataSeriesQid: draft.wikidataSeriesQid,
             bnfEnsembleId: draft.bnfEnsembleId,
@@ -349,8 +349,9 @@ export class IngestionService {
           });
           resolvedSeriesId = series.id;
 
-          // Déclenche une expansion de série en tâche de fond si pas encore étendue
-          if (series.is_complete_expanded === 0) {
+          // Déclenche une expansion de série en tâche de fond si pas encore étendue OU si ce tome apporte
+          // un nouvel identifiant d'ensemble BnF (460$3) / Q-ID Wikidata jusque-là absent de la série.
+          if (series.is_complete_expanded === 0 || addedNewDiscoverySignal) {
             const activeJob = this.jobRepo.findActiveJobByTypeAndPayloadKey('series_expand', series.id);
             if (!activeJob) {
               const job = this.jobRepo.createJob({

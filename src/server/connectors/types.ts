@@ -69,6 +69,8 @@ export interface GraphWorkEditionRecord {
  */
 export interface GraphSeriesWork {
   title: string;
+  /** Nom de série porté par la notice externe (ex. `245$a` / `460$t` BnF) pour bloquer les spin-offs/artbooks rattachés au même ensemble. */
+  seriesName?: string | null;
   volumeNumber?: number | null;
   volumeLabel?: string | null;
   hasStructuredEnsembleVolume?: boolean;

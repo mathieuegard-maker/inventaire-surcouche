@@ -346,6 +346,7 @@ export function createApp(options: CreateAppOptions) {
     readingRepo,
     ingestionService,
     seriesGraphService,
+    comparisonService,
     connectors,
     jobRepo,
     onJobEnqueued: () => worker.nudge(),

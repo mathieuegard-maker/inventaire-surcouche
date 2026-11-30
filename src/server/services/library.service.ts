@@ -233,6 +233,17 @@ export class LibraryService {
 
     const annotatedActiveViews = annotateIntegralCoverage(rawActiveViews, rawActiveViews);
 
+    const overrideLibRows = this.libraryRepo.listLibraryBooksWithOverrides(libraryId);
+    const overrideLibRowsBySeries = new Map<string, LibraryBookRow[]>();
+    for (const lr of overrideLibRows) {
+      const ov = parseOverrides(lr.overrides_json);
+      if (!ov.oneShotForced && ov.seriesId) {
+        const arr = overrideLibRowsBySeries.get(ov.seriesId) ?? [];
+        arr.push(lr);
+        overrideLibRowsBySeries.set(ov.seriesId, arr);
+      }
+    }
+
     // 5. Construction des SeriesView pour les séries présentes dans le foyer
     // Règle stricte : les intégrales sont exclues du total de tomes unitaires et comptent par les tomes unitaires qu'elles couvrent (ex. Int. 1-3 -> 3 / 6).
     const seriesViews: SeriesView[] = [];
@@ -249,6 +260,15 @@ export class LibraryService {
             catalogSeriesBooks.push(extraRow);
             seenBookIds.add(extraRow.id);
           }
+        }
+      }
+      // Inclut aussi les tomes non possédés rattachés en Couche 3 (ex. fusion de séries sans perte)
+      for (const lr of overrideLibRowsBySeries.get(sId) ?? []) {
+        if (seenBookIds.has(lr.book_id)) continue;
+        const extraRow = this.catalogRepo.findAccessibleBookById(lr.book_id, libraryId);
+        if (extraRow) {
+          catalogSeriesBooks.push(extraRow);
+          seenBookIds.add(extraRow.id);
         }
       }
 
@@ -539,8 +559,8 @@ export class LibraryService {
       if (seriesRow) {
         const seriesBooks = [...this.catalogRepo.listBooksBySeriesId(seriesRow.id, libraryId)];
         const seenSeriesBookIds = new Set(seriesBooks.map((sb) => sb.id));
-        // Inclure aussi les livres rattachés à cette série uniquement en Couche 3 Foyer (`overrides_json.seriesId`, ex. Alix T.45)
-        for (const lr of this.libraryRepo.listLibraryBooks(libraryId)) {
+        // Inclure aussi les livres rattachés à cette série uniquement en Couche 3 Foyer (`overrides_json.seriesId`, y compris non possédés)
+        for (const lr of this.libraryRepo.listLibraryBooksWithOverrides(libraryId)) {
           if (seenSeriesBookIds.has(lr.book_id)) continue;
           const ov = parseOverrides(lr.overrides_json);
           if (!ov.oneShotForced && ov.seriesId === seriesRow.id) {

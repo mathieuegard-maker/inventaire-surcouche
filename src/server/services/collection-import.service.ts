@@ -660,6 +660,21 @@ export class CollectionImportService {
         overridesPatch.genres = mergedGenres;
       }
 
+      // Préservation Couche 3 Foyer du titre réel du fichier quand la notice catalogue n'a qu'un titre générique
+      // purement numérique (ex. Rahan Soleil "01", "02" -> conserve "La jeunesse de Rahan..." pour ce foyer sans muter le Catalogue Central).
+      if (!row.isIntegral && !resolvedBook.isIntegral && row.title?.trim()) {
+        const effectiveSeriesLabel = resolvedBook.seriesName ?? row.series ?? '';
+        const rowTitleClean = row.title.replace(/\s*\(\d{1,3}\)\s*$/g, '').trim();
+        if (
+          rowTitleClean &&
+          isGenericVolumeTitle(resolvedBook.title, effectiveSeriesLabel) &&
+          !isGenericVolumeTitle(rowTitleClean, effectiveSeriesLabel) &&
+          !(effectiveSeriesLabel && isCompatibleSeriesName(rowTitleClean, effectiveSeriesLabel))
+        ) {
+          overridesPatch.title = rowTitleClean;
+        }
+      }
+
       // Héritage Couche 3 Foyer pour notices préliminaires BnF (ex. dépôt légal 938$n=COM sans série ni tome, tel Alix T.45)
       // ou notice sans numéro de tome (ex. Inventaire/Wikidata sans P1545, tel Achille Talon T.9 ou Luc Orient pré-1975) :
       // uniquement si l'ouvrage trouvé concorde sur le titre et l'auteur avec la ligne du fichier.

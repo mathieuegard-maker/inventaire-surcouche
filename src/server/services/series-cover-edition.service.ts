@@ -141,7 +141,7 @@ export class SeriesCoverEditionService {
     const catalogBooks = [...this.catalogRepo.listBooksBySeriesId(seriesId)];
     const seenIds = new Set(catalogBooks.map((b) => b.id));
 
-    const allLibRows = this.libraryRepo.listLibraryBooks(libraryId);
+    const allLibRows = this.libraryRepo.listLibraryBooksWithOverrides(libraryId);
     for (const lr of allLibRows) {
       if (seenIds.has(lr.book_id)) continue;
       const ov = parseOverrides(lr.overrides_json);

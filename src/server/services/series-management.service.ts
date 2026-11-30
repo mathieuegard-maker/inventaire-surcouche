@@ -13,17 +13,20 @@ import {
   cleanSeriesName,
   cleanTitle,
   extractFranchiseBaseName,
+  isCompatibleSeriesName,
   isGenericVolumeTitle,
   matchesAuthorName,
   normalizeTextKey
 } from '../../shared/bibliographic/text-normalize.util';
 import type { BookView, LibraryBookOverrides, SeriesView } from '../../shared/types/domain.types';
+import { runWithCacheBypass } from '../connectors/request-priority';
 import type { BibliographicConnectors } from '../connectors/types';
 import type { DatabaseAdapter } from '../db/database.adapter';
-import type { CatalogRepository, SeriesRow } from '../repositories/catalog.repo';
+import type { BookRow, CatalogRepository, SeriesRow } from '../repositories/catalog.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import type { LoanRepository } from '../repositories/loan.repo';
 import type { ReadingRepository } from '../repositories/reading.repo';
+import type { ComparisonTableService } from './acquisition/comparison-table.service';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { SeriesExpansionReport, SeriesGraphService } from './acquisition/series-graph.service';
 import { mapLoanRowToView } from './loan.service';
@@ -93,6 +96,7 @@ export class SeriesManagementService {
   private readonly readingRepo: ReadingRepository;
   private readonly ingestionService: IngestionService;
   private readonly seriesGraphService: SeriesGraphService;
+  private readonly comparisonService?: ComparisonTableService;
   private readonly connectors?: BibliographicConnectors;
   private readonly jobRepo?: JobRepository;
   private readonly onJobEnqueued?: () => void;
@@ -106,6 +110,7 @@ export class SeriesManagementService {
     readingRepo: ReadingRepository;
     ingestionService: IngestionService;
     seriesGraphService: SeriesGraphService;
+    comparisonService?: ComparisonTableService;
     connectors?: BibliographicConnectors;
     jobRepo?: JobRepository;
     onJobEnqueued?: () => void;
@@ -118,6 +123,7 @@ export class SeriesManagementService {
     this.readingRepo = deps.readingRepo;
     this.ingestionService = deps.ingestionService;
     this.seriesGraphService = deps.seriesGraphService;
+    this.comparisonService = deps.comparisonService;
     this.connectors = deps.connectors;
     this.jobRepo = deps.jobRepo;
     this.onJobEnqueued = deps.onJobEnqueued;
@@ -128,13 +134,14 @@ export class SeriesManagementService {
     const catalogBooks = this.catalogRepo.listBooksBySeriesId(seriesId, libraryId);
     const seenIds = new Set(catalogBooks.map((b) => b.id));
 
-    // Inclut aussi les livres rattachés à cette série uniquement en Couche 3 Foyer (`overrides_json.seriesId`)
-    const allLibRows = this.libraryRepo.listLibraryBooks(libraryId);
-    for (const lr of allLibRows) {
+    // Inclut aussi les livres rattachés à cette série uniquement en Couche 3 Foyer (`overrides_json.seriesId`,
+    // y compris les tomes non possédés `status = 'none'` déplacés lors d'une fusion de séries).
+    const overrideLibRows = this.libraryRepo.listLibraryBooksWithOverrides(libraryId);
+    for (const lr of overrideLibRows) {
       if (seenIds.has(lr.book_id)) continue;
       const ov = parseOverrides(lr.overrides_json);
       if (!ov.oneShotForced && ov.seriesId === seriesId) {
-        const br = this.catalogRepo.findBookById(lr.book_id);
+        const br = this.catalogRepo.findAccessibleBookById(lr.book_id, libraryId);
         if (br) {
           catalogBooks.push(br);
           seenIds.add(br.id);
@@ -252,7 +259,118 @@ export class SeriesManagementService {
     if (!sRow) {
       throw new AppError(404, 'SERIES_NOT_FOUND', 'Série introuvable.');
     }
-    const report = await this.seriesGraphService.expandSeriesByGraph(seriesId);
+
+    const report = await runWithCacheBypass(async () => {
+      const now = new Date().toISOString();
+      // 1. Recenser TOUS les livres visibles de cette série pour ce foyer (Catalogue + rattachés Couche 3 après fusion)
+      const catalogBooks = this.catalogRepo.listBooksBySeriesId(seriesId, libraryId);
+      const bookById = new Map<string, BookRow>(catalogBooks.map((b) => [b.id, b]));
+      const activeLibRows = this.libraryRepo.listLibraryBooks(libraryId);
+      const overrideLibRows = this.libraryRepo.listLibraryBooksWithOverrides(libraryId);
+      const libRowByBookId = new Map(activeLibRows.map((lr) => [lr.book_id, lr]));
+      for (const lr of overrideLibRows) libRowByBookId.set(lr.book_id, lr);
+      const layer3AttachedBooks: BookRow[] = [];
+
+      for (const lr of overrideLibRows) {
+        const ov = parseOverrides(lr.overrides_json);
+        if (!ov.oneShotForced && ov.seriesId === seriesId && !(ov.hiddenSeriesIds ?? []).includes(seriesId)) {
+          if (!bookById.has(lr.book_id)) {
+            const br = this.catalogRepo.findAccessibleBookById(lr.book_id, libraryId);
+            if (br) {
+              bookById.set(br.id, br);
+              layer3AttachedBooks.push(br);
+            }
+          }
+        }
+      }
+
+      const activeBooks = Array.from(bookById.values()).filter((b) => {
+        const lr = libRowByBookId.get(b.id);
+        const ov = parseOverrides(lr?.overrides_json);
+        if (ov.oneShotForced) return false;
+        if (ov.seriesId && ov.seriesId !== seriesId) return false;
+        if ((ov.hiddenSeriesIds ?? []).includes(seriesId)) return false;
+        return true;
+      });
+
+      // 2. Re-seed Phase 2 depuis jusqu'à 4 ISBN-13 représentatifs (début, milieu, fin + fusion Couche 3)
+      //    en contournant le cache SQLite afin de redécouvrir tout ensemble BnF (460$3) ou Q-ID Wikidata manquant.
+      if (this.comparisonService && activeBooks.length > 0) {
+        const unitaryCandidates = activeBooks
+          .filter((b) => b.is_integral === 0)
+          .map((b) => {
+            const lr = libRowByBookId.get(b.id);
+            const isTracked = Boolean(lr && !lr.deleted_at && (lr.status === 'owned' || lr.status === 'wish'));
+            const isFromLayer3 = b.series_id !== seriesId;
+            const editions = this.catalogRepo.listEditionsByBookId(b.id);
+            const isbn13 = editions[0]?.isbn13 ?? null;
+            return { book: b, isTracked, isFromLayer3, isbn13 };
+          })
+          .filter(
+            (entry): entry is { book: BookRow; isTracked: boolean; isFromLayer3: boolean; isbn13: string } =>
+              Boolean(entry.isbn13)
+          );
+
+        const chosenIsbns: string[] = [];
+        const seenIsbns = new Set<string>();
+        const pushIsbn = (isbn: string) => {
+          if (!seenIsbns.has(isbn) && chosenIsbns.length < 4) {
+            seenIsbns.add(isbn);
+            chosenIsbns.push(isbn);
+          }
+        };
+
+        const layer3Tracked = unitaryCandidates.filter((c) => c.isFromLayer3 && c.isTracked);
+        if (layer3Tracked.length > 0) pushIsbn(layer3Tracked[0].isbn13);
+
+        const trackedSorted = unitaryCandidates
+          .filter((c) => c.isTracked)
+          .sort((a, b) => (a.book.volume_number ?? 9999) - (b.book.volume_number ?? 9999));
+        if (trackedSorted.length > 0) {
+          pushIsbn(trackedSorted[0].isbn13);
+          if (trackedSorted.length >= 3) {
+            pushIsbn(trackedSorted[Math.floor(trackedSorted.length / 2)].isbn13);
+          }
+          pushIsbn(trackedSorted[trackedSorted.length - 1].isbn13);
+        }
+
+        if (chosenIsbns.length < 2) {
+          const allSorted = [...unitaryCandidates].sort(
+            (a, b) => (a.book.volume_number ?? 9999) - (b.book.volume_number ?? 9999)
+          );
+          if (allSorted.length > 0) {
+            pushIsbn(allSorted[0].isbn13);
+            pushIsbn(allSorted[allSorted.length - 1].isbn13);
+          }
+        }
+
+        for (const isbn13 of chosenIsbns) {
+          try {
+            const draft = await this.comparisonService.collectAndArbitrate(isbn13);
+            if (!draft) continue;
+            const seriesMatches = !draft.seriesName || isCompatibleSeriesName(draft.seriesName, sRow.canonical_name);
+            if (!seriesMatches) continue;
+            if (draft.bnfEnsembleId || draft.wikidataSeriesQid || draft.authors.length > 0) {
+              this.catalogRepo.mergeSeriesMetadataAutomatic(seriesId, {
+                bnfEnsembleId: draft.bnfEnsembleId ?? null,
+                wikidataQid: draft.wikidataSeriesQid ?? null,
+                authors: draft.authors,
+                now
+              });
+            }
+          } catch {
+            // continue sur les autres graines
+          }
+        }
+      }
+
+      // 3. Relance complète Phase 3 (données fraîches, pagination BnF complète, 30 sondages de trous, graines Couche 3 incluses)
+      return this.seriesGraphService.expandSeriesByGraph(seriesId, {
+        forceRefresh: true,
+        extraSeedBooks: layer3AttachedBooks
+      });
+    });
+
     if (report.incompleteVolumeCount > 0 && this.jobRepo) {
       const now = new Date().toISOString();
       const existing = this.jobRepo.findActiveJobByTypeAndPayloadKey('series_enrich_volumes', seriesId);
@@ -479,8 +597,8 @@ export class SeriesManagementService {
     if (input.mergeEntireSourceSeriesId) {
       const sourceBooks = this.catalogRepo.listBooksBySeriesId(input.mergeEntireSourceSeriesId, input.libraryId);
       for (const b of sourceBooks) bookIdSet.add(b.id);
-      // Inclure également les livres rattachés à la série source en Couche 3 (fusions en cascade)
-      for (const lr of this.libraryRepo.listLibraryBooks(input.libraryId)) {
+      // Inclure également les livres rattachés à la série source en Couche 3 (fusions en cascade, y compris non possédés)
+      for (const lr of this.libraryRepo.listLibraryBooksWithOverrides(input.libraryId)) {
         const ov = parseOverrides(lr.overrides_json);
         if (!ov.oneShotForced && ov.seriesId === input.mergeEntireSourceSeriesId) {
           bookIdSet.add(lr.book_id);
@@ -632,39 +750,157 @@ export class SeriesManagementService {
     const targetName = targetSeries.canonical_name;
     const sourceSet = new Set(uniqueSourceIds.filter((id) => id !== targetId));
 
-    // Recenser tous les livres du foyer (possédés/souhaités ou surchargés Couche 3) appartenant à l'une des séries sources
-    const allLibRows = this.libraryRepo.listLibraryBooks(input.libraryId);
-    const libRowByBookId = new Map(allLibRows.map((r) => [r.book_id, r]));
-    const bookIdsToMove = new Set<string>();
+    // Recenser TOUS les livres visibles des séries sources pour ce foyer :
+    // - possédés/souhaités (toujours conservés et déplacés en priorité)
+    // - ET tomes catalogue non possédés (déplacés en Couche 3 s'ils ne font pas doublon avec la série cible, zéro perte !)
+    const activeLibRows = this.libraryRepo.listLibraryBooks(input.libraryId);
+    const overrideLibRows = this.libraryRepo.listLibraryBooksWithOverrides(input.libraryId);
+    const libRowByBookId = new Map(activeLibRows.map((r) => [r.book_id, r]));
+    for (const r of overrideLibRows) libRowByBookId.set(r.book_id, r);
+    const allLibRows = Array.from(libRowByBookId.values());
+    const sourceBookMap = new Map<string, { bookRow: BookRow; isTracked: boolean }>();
 
     for (const srcId of sourceSet) {
       const catalogSrcBooks = this.catalogRepo.listBooksBySeriesId(srcId, input.libraryId);
       for (const b of catalogSrcBooks) {
         const lr = libRowByBookId.get(b.id);
-        if (!lr || lr.deleted_at || (lr.status !== 'owned' && lr.status !== 'wish')) continue;
-        const ov = parseOverrides(lr.overrides_json);
+        const ov = parseOverrides(lr?.overrides_json);
         if (ov.oneShotForced) continue;
         if (ov.seriesId && ov.seriesId !== srcId) continue;
         if ((ov.hiddenSeriesIds ?? []).includes(srcId)) continue;
-        bookIdsToMove.add(b.id);
+        const isTracked = Boolean(lr && !lr.deleted_at && (lr.status === 'owned' || lr.status === 'wish'));
+        sourceBookMap.set(b.id, { bookRow: b, isTracked });
       }
     }
     for (const lr of allLibRows) {
       const ov = parseOverrides(lr.overrides_json);
-      if (!ov.oneShotForced && ov.seriesId && sourceSet.has(ov.seriesId)) {
-        bookIdsToMove.add(lr.book_id);
+      if (!ov.oneShotForced && ov.seriesId && sourceSet.has(ov.seriesId) && !(ov.hiddenSeriesIds ?? []).includes(ov.seriesId)) {
+        if (!sourceBookMap.has(lr.book_id)) {
+          const br = this.catalogRepo.findAccessibleBookById(lr.book_id, input.libraryId);
+          if (br) {
+            const isTracked = Boolean(!lr.deleted_at && (lr.status === 'owned' || lr.status === 'wish'));
+            sourceBookMap.set(br.id, { bookRow: br, isTracked });
+          }
+        }
       }
     }
 
-    const existingTargetBooks = this.catalogRepo.listBooksBySeriesId(targetId, input.libraryId);
+    // Construire l'inventaire des emplacements déjà visibles dans la série cible (catalogue + Couche 3)
+    interface TargetSeriesSlot {
+      bookId: string;
+      isTracked: boolean;
+      isIntegral: boolean;
+      isHorsSerie: boolean;
+      volumeNumber: number | null;
+      includedVolsSig: string;
+      baseTitleKey: string;
+      isGenericTitle: boolean;
+      richnessScore: number;
+    }
+
+    const buildSlot = (bookRow: BookRow, isTracked: boolean, ov: LibraryBookOverrides): TargetSeriesSlot => {
+      const effectiveTitle = ov.title ?? bookRow.title;
+      const isIntegral = Boolean(ov.isIntegral ?? bookRow.is_integral === 1);
+      const isHorsSerie = Boolean(ov.isHorsSerie ?? bookRow.is_hors_serie === 1);
+      const volumeNumber = ov.volumeNumber !== undefined ? ov.volumeNumber : bookRow.volume_number;
+      const includedList = ov.includedVolumes ?? parseJsonArray(bookRow.included_volumes_json);
+      const includedVolsSig = parseIncludedVolumeNumbers(includedList).join(',');
+      const baseTitleKey = extractFranchiseBaseName(effectiveTitle).normalizedKey;
+      const isGenericTitle = isGenericVolumeTitle(effectiveTitle, targetName);
+      const hasCover = Boolean(ov.coverKey || bookRow.cover_key);
+      const hasIsbn = this.catalogRepo.listEditionsByBookId(bookRow.id).length > 0;
+      const richnessScore = (isGenericTitle ? 0 : 4) + (hasCover ? 2 : 0) + (hasIsbn ? 1 : 0);
+      return {
+        bookId: bookRow.id,
+        isTracked,
+        isIntegral,
+        isHorsSerie,
+        volumeNumber,
+        includedVolsSig,
+        baseTitleKey,
+        isGenericTitle,
+        richnessScore
+      };
+    };
+
+    const targetCandidateBooks = new Map<string, BookRow>();
+    for (const tb of this.catalogRepo.listBooksBySeriesId(targetId, input.libraryId)) {
+      targetCandidateBooks.set(tb.id, tb);
+    }
+    for (const lr of allLibRows) {
+      const ov = parseOverrides(lr.overrides_json);
+      if (!ov.oneShotForced && ov.seriesId === targetId && !targetCandidateBooks.has(lr.book_id)) {
+        const br = this.catalogRepo.findAccessibleBookById(lr.book_id, input.libraryId);
+        if (br) targetCandidateBooks.set(br.id, br);
+      }
+    }
+
+    const targetSlots: TargetSeriesSlot[] = [];
+    for (const tb of targetCandidateBooks.values()) {
+      if (sourceBookMap.has(tb.id)) continue;
+      const tbLib = libRowByBookId.get(tb.id);
+      const tbOv = parseOverrides(tbLib?.overrides_json);
+      if (tbOv.oneShotForced) continue;
+      if (tbOv.seriesId && tbOv.seriesId !== targetId) continue;
+      if ((tbOv.hiddenSeriesIds ?? []).includes(targetId)) continue;
+      const tbTracked = Boolean(tbLib && !tbLib.deleted_at && (tbLib.status === 'owned' || tbLib.status === 'wish'));
+      targetSlots.push(buildSlot(tb, tbTracked, tbOv));
+    }
+
+    const findMatchingTargetSlotIndex = (cand: TargetSeriesSlot, allowSameUnownedVolumeMatch: boolean): number => {
+      return targetSlots.findIndex((ex) => {
+        if (ex.bookId === cand.bookId) return false;
+        if (ex.isIntegral !== cand.isIntegral) return false;
+        if (ex.isHorsSerie !== cand.isHorsSerie) return false;
+
+        if (cand.isIntegral) {
+          if (cand.includedVolsSig && ex.includedVolsSig && cand.includedVolsSig === ex.includedVolsSig) {
+            return true;
+          }
+          if (!cand.isGenericTitle && !ex.isGenericTitle && cand.baseTitleKey && cand.baseTitleKey === ex.baseTitleKey) {
+            return true;
+          }
+          return false;
+        }
+
+        if (!cand.isGenericTitle && !ex.isGenericTitle && cand.baseTitleKey && ex.baseTitleKey && cand.baseTitleKey === ex.baseTitleKey) {
+          return true;
+        }
+        if (
+          !cand.isHorsSerie &&
+          cand.volumeNumber !== null &&
+          ex.volumeNumber !== null &&
+          ex.volumeNumber === cand.volumeNumber
+        ) {
+          if (allowSameUnownedVolumeMatch) return true;
+          if (cand.isGenericTitle || ex.isGenericTitle) return true;
+          if (
+            cand.baseTitleKey &&
+            ex.baseTitleKey &&
+            (cand.baseTitleKey === ex.baseTitleKey ||
+              cand.baseTitleKey.includes(ex.baseTitleKey) ||
+              ex.baseTitleKey.includes(cand.baseTitleKey))
+          ) {
+            return true;
+          }
+        }
+        return false;
+      });
+    };
+
+    // Traiter d'abord les livres possédés/souhaités (priorité absolue), puis les tomes catalogue non possédés (zéro perte)
+    const orderedSources = [
+      ...Array.from(sourceBookMap.values()).filter((s) => s.isTracked),
+      ...Array.from(sourceBookMap.values()).filter((s) => !s.isTracked)
+    ];
+
     let movedBooksCount = 0;
 
     this.db.transaction(() => {
-      for (const bookId of bookIdsToMove) {
-        const bookRow = this.catalogRepo.findAccessibleBookById(bookId, input.libraryId);
-        if (!bookRow) continue;
-        const libRow = this.libraryRepo.findLibraryBook(input.libraryId, bookId);
+      for (const { bookRow, isTracked } of orderedSources) {
+        const libRow = this.libraryRepo.findLibraryBook(input.libraryId, bookRow.id);
         const current = parseOverrides(libRow?.overrides_json);
+        const candSlot = buildSlot(bookRow, isTracked, current);
 
         const nextHidden = (current.hiddenSeriesIds ?? []).filter((id) => id !== targetId);
         const nextOverrides: LibraryBookOverrides = {
@@ -675,66 +911,62 @@ export class SeriesManagementService {
           hiddenSeriesIds: nextHidden
         };
 
-        // Masquer en Couche 3 un éventuel tome non possédé de la série cible qui ferait doublon
-        // (par titre distinctif OU par numéro de tome unitaire identique sans contradiction de titre).
-        const effectiveTitle = current.title ?? bookRow.title;
-        const effectiveIntegral = Boolean(current.isIntegral ?? bookRow.is_integral === 1);
-        const effectiveHs = Boolean(current.isHorsSerie ?? bookRow.is_hors_serie === 1);
-        const effectiveVolNum = current.volumeNumber !== undefined ? current.volumeNumber : bookRow.volume_number;
-        const srcBaseTitle = extractFranchiseBaseName(effectiveTitle).normalizedKey;
-        const srcIsGeneric = isGenericVolumeTitle(effectiveTitle, targetName);
-
-        const unownedDup = existingTargetBooks.find((tb) => {
-          if (tb.id === bookRow.id || bookIdsToMove.has(tb.id)) return false;
-          if (Boolean(tb.is_integral) !== effectiveIntegral) return false;
-          if (Boolean(tb.is_hors_serie) !== effectiveHs) return false;
-          const tbLib = this.libraryRepo.findLibraryBook(input.libraryId, tb.id);
-          if (tbLib && !tbLib.deleted_at && (tbLib.status === 'owned' || tbLib.status === 'wish')) return false;
-          const tbOv = parseOverrides(tbLib?.overrides_json);
-          if ((tbOv.hiddenSeriesIds ?? []).includes(targetId)) return false;
-
-          const tbBaseTitle = extractFranchiseBaseName(tb.title).normalizedKey;
-          const tbIsGeneric = isGenericVolumeTitle(tb.title, targetName);
-
-          if (!srcIsGeneric && !tbIsGeneric && srcBaseTitle && tbBaseTitle && srcBaseTitle === tbBaseTitle) {
-            return true;
-          }
-          if (
-            !effectiveIntegral &&
-            !effectiveHs &&
-            effectiveVolNum !== null &&
-            tb.volume_number !== null &&
-            tb.volume_number === effectiveVolNum
-          ) {
-            if (srcIsGeneric || tbIsGeneric) return true;
-            if (srcBaseTitle && tbBaseTitle && (srcBaseTitle === tbBaseTitle || srcBaseTitle.includes(tbBaseTitle) || tbBaseTitle.includes(srcBaseTitle))) {
-              return true;
+        if (isTracked) {
+          // Masquer en Couche 3 un éventuel tome non possédé de la série cible qui ferait doublon
+          const dupIdx = findMatchingTargetSlotIndex(candSlot, false);
+          if (dupIdx >= 0 && !targetSlots[dupIdx].isTracked) {
+            const dupSlot = targetSlots[dupIdx];
+            const dupLib = this.libraryRepo.findLibraryBook(input.libraryId, dupSlot.bookId);
+            const dupOv = parseOverrides(dupLib?.overrides_json);
+            this.libraryRepo.setLibraryBookOverrides(
+              input.libraryId,
+              dupSlot.bookId,
+              {
+                ...dupOv,
+                hiddenSeriesIds: Array.from(new Set([...(dupOv.hiddenSeriesIds ?? []), targetId]))
+              },
+              now
+            );
+            if (current.volumeNumber === undefined && bookRow.volume_number === null && dupSlot.volumeNumber !== null) {
+              nextOverrides.volumeNumber = dupSlot.volumeNumber;
+              nextOverrides.volumeLabel = String(dupSlot.volumeNumber);
+              nextOverrides.sortOrder = dupSlot.volumeNumber;
             }
+            targetSlots.splice(dupIdx, 1);
           }
-          return false;
-        });
 
-        if (unownedDup) {
-          const dupLib = this.libraryRepo.findLibraryBook(input.libraryId, unownedDup.id);
-          const dupOv = parseOverrides(dupLib?.overrides_json);
-          this.libraryRepo.setLibraryBookOverrides(
-            input.libraryId,
-            unownedDup.id,
-            {
-              ...dupOv,
-              hiddenSeriesIds: Array.from(new Set([...(dupOv.hiddenSeriesIds ?? []), targetId]))
-            },
-            now
-          );
-          if (current.volumeNumber === undefined && bookRow.volume_number === null && unownedDup.volume_number !== null) {
-            nextOverrides.volumeNumber = unownedDup.volume_number;
-            nextOverrides.volumeLabel = unownedDup.volume_label ?? String(unownedDup.volume_number);
-            nextOverrides.sortOrder = unownedDup.sort_order ?? unownedDup.volume_number;
+          this.libraryRepo.setLibraryBookOverrides(input.libraryId, bookRow.id, nextOverrides, now);
+          targetSlots.push(buildSlot(bookRow, true, nextOverrides));
+          movedBooksCount++;
+        } else {
+          // Tome non possédé de la série source : le transférer en Couche 3 vers la série cible
+          // sauf s'il fait doublon avec un tome déjà présent (auquel cas on conserve le plus riche).
+          const dupIdx = findMatchingTargetSlotIndex(candSlot, true);
+          if (dupIdx >= 0) {
+            const dupSlot = targetSlots[dupIdx];
+            if (dupSlot.isTracked || candSlot.richnessScore <= dupSlot.richnessScore) {
+              continue;
+            }
+            // Le tome non possédé de la série source est nettement plus riche (ex. vrai titre vs "02") :
+            // masquer le doublon pauvre de la cible et déplacer le riche.
+            const dupLib = this.libraryRepo.findLibraryBook(input.libraryId, dupSlot.bookId);
+            const dupOv = parseOverrides(dupLib?.overrides_json);
+            this.libraryRepo.setLibraryBookOverrides(
+              input.libraryId,
+              dupSlot.bookId,
+              {
+                ...dupOv,
+                hiddenSeriesIds: Array.from(new Set([...(dupOv.hiddenSeriesIds ?? []), targetId]))
+              },
+              now
+            );
+            targetSlots.splice(dupIdx, 1);
           }
+
+          this.libraryRepo.setLibraryBookOverrides(input.libraryId, bookRow.id, nextOverrides, now);
+          targetSlots.push(buildSlot(bookRow, false, nextOverrides));
+          movedBooksCount++;
         }
-
-        this.libraryRepo.setLibraryBookOverrides(input.libraryId, bookId, nextOverrides, now);
-        movedBooksCount++;
       }
 
       // Ré-attacher les éventuelles alertes nouveautés actives des séries sources vers la série conservée

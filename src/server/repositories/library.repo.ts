@@ -342,6 +342,20 @@ export class LibraryRepository {
   }
 
   /**
+   * Retourne toutes les lignes `library_books` du foyer portant des surcharges Couche 3 (`overrides_json`),
+   * y compris les tomes catalogue `status = 'none'` rattachés à une série après fusion ou masqués.
+   */
+  listLibraryBooksWithOverrides(libraryId: string): LibraryBookRow[] {
+    return this.db.all<LibraryBookRow>(
+      `SELECT * FROM library_books
+       WHERE library_id = ?
+         AND overrides_json IS NOT NULL
+         AND overrides_json != '{}'`,
+      [libraryId]
+    );
+  }
+
+  /**
    * Met à jour le statut avec arbitrage Last-Write-Wins (LWW) basé sur le timestamp fourni.
    * Ne touche JAMAIS à `overrides_json` (Couche 3).
    */

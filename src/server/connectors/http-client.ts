@@ -6,6 +6,7 @@ import https from 'node:https';
 import type { JobRepository } from '../repositories/job.repo';
 import {
   getCurrentRequestPriority,
+  isCacheBypassActive,
   PriorityRateLimiter,
   type RequestPriority
 } from './request-priority';
@@ -28,6 +29,8 @@ export interface HttpFetchOptions {
   forceIpv4?: boolean;
   /** Priorité explicite (par défaut héritée du contexte AsyncLocalStorage : 'high' interactif / 'low' fond). */
   priority?: RequestPriority;
+  /** Ignore la lecture d'`external_cache` pour cette requête (la réponse fraîche reste réécrite en cache). */
+  bypassCache?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -140,7 +143,8 @@ export class HttpClient {
 
   async fetchText(options: HttpFetchOptions): Promise<string | null> {
     const nowIso = new Date().toISOString();
-    if (options.cacheKey && this.jobRepo) {
+    const bypassCache = Boolean(options.bypassCache || isCacheBypassActive());
+    if (!bypassCache && options.cacheKey && this.jobRepo) {
       const cached = this.jobRepo.getExternalCache<{ text: string }>(options.cacheKey, nowIso);
       if (cached && typeof cached.text === 'string') {
         return cached.text;
@@ -153,7 +157,10 @@ export class HttpClient {
 
     // Déduplication en vol (in-flight coalescing) : si 2 flux/utilisateurs demandent exactement la même ressource
     // au même instant, 1 seule requête réseau part et les 2 flux partagent la même promesse.
-    const flightKey = options.cacheKey ? `ck:${options.cacheKey}` : `url:${options.source}:${options.url}`;
+    const flightPrefix = bypassCache ? 'fresh:' : '';
+    const flightKey = options.cacheKey
+      ? `${flightPrefix}ck:${options.cacheKey}`
+      : `${flightPrefix}url:${options.source}:${options.url}`;
     const existingFlight = this.inFlight.get(flightKey);
     if (existingFlight) {
       return existingFlight;

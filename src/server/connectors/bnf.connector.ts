@@ -19,6 +19,7 @@ import {
   normalizeTextKey,
   tokenOverlapRatio
 } from '../../shared/bibliographic/text-normalize.util';
+import { isSpinOffSeriesExtension } from '../../shared/bibliographic/candidate-match.util';
 import type { HttpClient } from './http-client';
 import type {
   BnfConnector,
@@ -126,6 +127,7 @@ function toGraphWork(rec: ParsedMarcRecord): GraphSeriesWork {
     : undefined;
   return {
     title: rec.title,
+    seriesName: rec.ensembleSeriesName ?? null,
     volumeNumber: volNum,
     volumeLabel: volStr || null,
     hasStructuredEnsembleVolume: rec.hasStructuredEnsembleVolume,
@@ -165,11 +167,23 @@ function toGraphWork(rec: ParsedMarcRecord): GraphSeriesWork {
   };
 }
 
+function extractSruTotalRecords(xml: string): number {
+  const match = xml.match(/<(?:[\w-]+:)?numberOfRecords>\s*(\d+)\s*<\/(?:[\w-]+:)?numberOfRecords>/i);
+  if (!match) return 0;
+  const parsed = parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
 export function createBnfConnector(http: HttpClient): BnfConnector {
-  async function querySru(cqlQuery: string, maxRecords: number, cacheKey?: string): Promise<ParsedMarcRecord[]> {
+  async function querySruPage(
+    cqlQuery: string,
+    maxRecords: number,
+    cacheKey?: string,
+    startRecord = 1
+  ): Promise<{ records: ParsedMarcRecord[]; totalRecords: number; rawRecordCount: number }> {
     const url =
       `${BNF_SRU_BASE}?version=1.2&operation=searchRetrieve&recordSchema=intermarcxchange` +
-      `&maximumRecords=${maxRecords}&startRecord=1&query=${encodeURIComponent(cqlQuery)}`;
+      `&maximumRecords=${maxRecords}&startRecord=${startRecord}&query=${encodeURIComponent(cqlQuery)}`;
     const xml = await http.fetchText({
       source: 'bnf',
       url,
@@ -180,16 +194,23 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
       cacheKey,
       cacheTtlSec: 60 * 60 * 24 * 7
     });
-    if (!xml) return [];
+    if (!xml) return { records: [], totalRecords: 0, rawRecordCount: 0 };
 
+    const rawRecords = splitMarcSruRecords(xml);
+    const totalRecords = extractSruTotalRecords(xml);
     const out: ParsedMarcRecord[] = [];
-    for (const recXml of splitMarcSruRecords(xml)) {
+    for (const recXml of rawRecords) {
       const parsed = parseMarcRecord(recXml);
       if (parsed && !parsed.isNonBook) {
         out.push(parsed);
       }
     }
-    return out;
+    return { records: out, totalRecords, rawRecordCount: rawRecords.length };
+  }
+
+  async function querySru(cqlQuery: string, maxRecords: number, cacheKey?: string): Promise<ParsedMarcRecord[]> {
+    const page = await querySruPage(cqlQuery, maxRecords, cacheKey, 1);
+    return page.records;
   }
 
   return {
@@ -210,11 +231,36 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
       return toCandidate(best, isbn13);
     },
 
-    async searchByEnsembleId(bnfEnsembleId: string, maxRecords = 50): Promise<GraphSeriesWork[]> {
+    async searchByEnsembleId(bnfEnsembleId: string, maxRecords = 250): Promise<GraphSeriesWork[]> {
       const cleanId = bnfEnsembleId.replace(/\D/g, '');
       if (!cleanId) return [];
-      const records = await querySru(`bib.ens2bib all "${cleanId}"`, maxRecords, `bnf:ens:${cleanId}:${maxRecords}`);
-      return records.filter((rec) => !isPressOrKioskOnlyRecord(rec)).map(toGraphWork);
+      const cap = Math.max(1, Math.min(maxRecords, 400));
+      const pageSize = Math.min(50, cap);
+      const cql = `bib.ens2bib all "${cleanId}"`;
+
+      const collected: ParsedMarcRecord[] = [];
+      let startRecord = 1;
+      let totalRecords = 0;
+
+      while (startRecord <= cap) {
+        const remaining = cap - startRecord + 1;
+        const countForPage = Math.min(pageSize, remaining);
+        const cacheKey = `bnf:ens:${cleanId}:s${startRecord}:n${countForPage}`;
+        const page = await querySruPage(cql, countForPage, cacheKey, startRecord);
+        if (page.rawRecordCount === 0) break;
+        collected.push(...page.records);
+        if (page.totalRecords > totalRecords) {
+          totalRecords = page.totalRecords;
+        }
+        const fetchedUpTo = startRecord - 1 + page.rawRecordCount;
+        // Arrêt immédiat si toute la série a été lue ou si le serveur/mock n'annonce pas de pages supplémentaires
+        if (totalRecords <= fetchedUpTo || page.rawRecordCount < countForPage) {
+          break;
+        }
+        startRecord += page.rawRecordCount;
+      }
+
+      return collected.filter((rec) => !isPressOrKioskOnlyRecord(rec)).map(toGraphWork);
     },
 
     async searchBySeriesName(
@@ -243,6 +289,7 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
 
       for (const rec of records) {
         if (isPressOrKioskOnlyRecord(rec)) continue;
+        if (rec.ensembleSeriesName && isSpinOffSeriesExtension(seriesName, rec.ensembleSeriesName)) continue;
         const ensembleCompatible = Boolean(
           rec.ensembleSeriesName && isCompatibleSeriesName(rec.ensembleSeriesName, seriesName)
         );
@@ -298,6 +345,7 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
       for (const rec of records) {
         if (isPressOrKioskOnlyRecord(rec)) continue;
         if (rec.ensembleVolumeNumber !== targetVol) continue;
+        if (rec.ensembleSeriesName && isSpinOffSeriesExtension(seriesName, rec.ensembleSeriesName)) continue;
         const ensembleCompatible = Boolean(
           rec.ensembleSeriesName && isCompatibleSeriesName(rec.ensembleSeriesName, seriesName)
         );

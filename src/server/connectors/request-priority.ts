@@ -27,6 +27,7 @@ const DEFAULT_DOMAIN_POLICIES: Record<RateLimitDomain, DomainPolicy> = {
 };
 
 const priorityStorage = new AsyncLocalStorage<RequestPriority>();
+const cacheBypassStorage = new AsyncLocalStorage<boolean>();
 
 export function runWithRequestPriority<T>(priority: RequestPriority, fn: () => T): T {
   return priorityStorage.run(priority, fn);
@@ -34,6 +35,19 @@ export function runWithRequestPriority<T>(priority: RequestPriority, fn: () => T
 
 export function getCurrentRequestPriority(): RequestPriority {
   return priorityStorage.getStore() ?? 'high';
+}
+
+/**
+ * Exécute une opération en contournant la lecture du cache HTTP SQLite (`external_cache`)
+ * afin de forcer des données fraîches (ex. clic utilisateur sur « Actualiser la série »),
+ * tout en réécrivant les nouvelles réponses fraîches en cache.
+ */
+export function runWithCacheBypass<T>(fn: () => T): T {
+  return cacheBypassStorage.run(true, fn);
+}
+
+export function isCacheBypassActive(): boolean {
+  return cacheBypassStorage.getStore() === true;
 }
 
 interface QueuedEntry {

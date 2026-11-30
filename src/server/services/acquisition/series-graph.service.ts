@@ -14,6 +14,7 @@ import {
   tokenOverlapRatio
 } from '../../../shared/bibliographic/text-normalize.util';
 import { classifyBookMetadata } from '../../../shared/bibliographic/category-classifier';
+import { isSpinOffSeriesExtension } from '../../../shared/bibliographic/candidate-match.util';
 import type { BookMainCategory } from '../../../shared/types/domain.types';
 import type { BibliographicConnectors, GraphSeriesWork } from '../../connectors/types';
 import type { BookRow, CatalogRepository, FranchiseRow, SeriesRow } from '../../repositories/catalog.repo';
@@ -136,13 +137,15 @@ export function compareSameVolumeContent(
       existing.publisher &&
       normalizeTextKey(existing.publisher) !== normalizeTextKey(incoming.publisher)
   );
-  // Une collection générique d'éditeur absente sur le squelette Wikidata (ex. `existingCol === ''` vs `Ki-oon seinen`)
-  // sans tag explicite de redécoupage (Deluxe/Perfect/Nomad/Full Color) et à pagination compatible ne prouve PAS un découpage différent.
+  // Deux libellés de collection génériques d'un même éditeur (ex. "Collection Manga (Grenoble)" vs "Shonen manga" chez Glénat
+  // ou squelette sans collection vs "Ki-oon seinen") sans marqueur explicite de redécoupage (Deluxe/Perfect/Nomad/Full Color)
+  // et à pagination compatible (< 1.28x) ne prouvent PAS un découpage éditorial différent (règle contenu > libellé).
+  const existingHasExplicitRecutTag = Boolean(existingCol && DISTINCT_EDITION_TAG_RE.test(existingCol));
   const incomingHasExplicitRecutTag = Boolean(incomingCol && DISTINCT_EDITION_TAG_RE.test(incomingCol));
   const hasDistinctCollection = Boolean(
     incomingCol &&
       existingCol !== incomingCol &&
-      (Boolean(existingCol) || incomingHasExplicitRecutTag || hasDistinctPublisher || pageRatio >= 1.3)
+      (incomingHasExplicitRecutTag || existingHasExplicitRecutTag || hasDistinctPublisher || pageRatio >= 1.28)
   );
 
   // 2. Titres génériques ("Tome 1") : ne pas séparer sur le titre, arbitrer uniquement si pagination fortement différente + édition distincte
@@ -424,9 +427,6 @@ export function assessSeriesCutCompatibility(
     const candMedian = computeMedianPageCount(candUnitary);
     if (refMedian && candMedian) {
       const ratio = Math.max(refMedian, candMedian) / Math.min(refMedian, candMedian);
-      if (ratio >= 1.6) {
-        return { compatible: false, reason: 'graphic_pagination_major_recut' };
-      }
       const refPubs = extractNormalizedPublishers(refUnitary);
       const candPubs = extractNormalizedPublishers(candUnitary);
       const publisherDiffers =
@@ -436,6 +436,24 @@ export function assessSeriesCutCompatibility(
       const candTags = extractDistinctEditionTags(candUnitary);
       const editionTagDiffers =
         Array.from(candTags).some((t) => !refTags.has(t)) || Array.from(refTags).some((t) => !candTags.has(t));
+
+      // Autorise un unique album BD plus épais (<= 240 p.) du MÊME éditeur avec dessinateur explicite
+      // et sans tag de redécoupage (ex. Nestor Burma T.2 « 120, rue de la Gare » 190 p. Casterman/Tardi vs 76 p.)
+      const singleWork = candUnitary.length === 1 ? candUnitary[0] : null;
+      const isSingleThickerSamePublisherAlbum = Boolean(
+        singleWork &&
+          candMedian <= 240 &&
+          !publisherDiffers &&
+          refPubs.size > 0 &&
+          candPubs.size > 0 &&
+          !editionTagDiffers &&
+          (singleWork.illustrators?.length ?? 0) > 0 &&
+          !isGenericVolumeTitle(singleWork.title, options.seriesName)
+      );
+
+      if (ratio >= 1.6 && !isSingleThickerSamePublisherAlbum) {
+        return { compatible: false, reason: 'graphic_pagination_major_recut' };
+      }
 
       if (ratio >= 1.28 && (publisherDiffers || editionTagDiffers)) {
         return { compatible: false, reason: 'graphic_pagination_and_edition_recut' };
@@ -495,13 +513,24 @@ export function isWorkCompatibleWithEditionProfile(
 
   if (profile.mediaFamily === 'graphic' && profile.medianPages && typeof work.pageCount === 'number' && work.pageCount > 0) {
     const ratio = Math.max(profile.medianPages, work.pageCount) / Math.min(profile.medianPages, work.pageCount);
-    // Rejette un tome double (~360 p.) dans un découpage simple (~184 p.), tout en gardant les tomes finaux +30 % du même éditeur (ex. Dragon Ball T.41-42)
-    if (ratio >= 1.6) return false;
-
     const workPub = normalizeTextKey(work.publisher ?? '');
     const publisherDiffers = Boolean(workPub && profile.publishers.size > 0 && !profile.publishers.has(workPub));
     const workTags = extractDistinctEditionTags([work]);
     const hasForeignTag = Array.from(workTags).some((t) => !profile.editionTags.has(t));
+
+    // Rejette un tome double/omnibus (~360 p.) dans un découpage simple (~184 p.), tout en autorisant un album BD
+    // unitaire exceptionnellement long (<= 240 p.) du MÊME éditeur avec dessinateur explicite et sans marqueur de
+    // redécoupage (ex. Nestor Burma T.2 « 120, rue de la Gare » 190 p. Casterman/Tardi vs 76 p.).
+    const isGenuineThickerSamePublisherAlbum =
+      work.pageCount <= 240 &&
+      !publisherDiffers &&
+      profile.publishers.size > 0 &&
+      Boolean(workPub) &&
+      !hasForeignTag &&
+      (work.illustrators?.length ?? 0) > 0 &&
+      !isGenericVolumeTitle(work.title, profile.seriesName);
+
+    if (ratio >= 1.6 && !isGenuineThickerSamePublisherAlbum) return false;
 
     if (ratio >= 1.28 && (publisherDiffers || hasForeignTag)) {
       return false;
@@ -509,6 +538,75 @@ export function isWorkCompatibleWithEditionProfile(
   }
 
   return true;
+}
+
+/**
+ * Filtre algorithmiquement les numéros de tomes isolés aberrants situés loin au-delà de la séquence
+ * dense principale (ex. T.80 isolé sur Nestor Burma 1..14, ou T.30/31/42/43 d'une ancienne édition Vaillant
+ * sur Rahan Soleil 1..26).
+ * Invariants :
+ * - Ne supprime JAMAIS les intégrales, hors-séries, tomes non numérotés ou tomes graines/possédés (`<= maxSeedVol`).
+ * - Conserve toute continuation réelle même après un trou interne si une grappe dense (>= 4 tomes sur 6 numéros)
+ *   reprend au-delà (ex. manga long > 100 tomes avec quelques tomes absents au milieu).
+ */
+export function filterIsolatedOutlierWorks(
+  works: GraphSeriesWork[],
+  seedVolumeNumbers: Set<number>
+): GraphSeriesWork[] {
+  const allVolSet = new Set<number>();
+  for (const v of seedVolumeNumbers) {
+    if (Number.isInteger(v) && v > 0) allVolSet.add(v);
+  }
+  for (const w of works) {
+    if (!w.isIntegral && !w.isHorsSerie && typeof w.volumeNumber === 'number' && Number.isInteger(w.volumeNumber) && w.volumeNumber > 0) {
+      allVolSet.add(w.volumeNumber);
+    }
+  }
+  // N'active le filtrage d'outliers que lorsqu'il existe une vraie séquence dense (>= 8 tomes),
+  // jamais sur un échantillon clairsemé (ex. 3 tomes connus d'une longue série en début d'enrichissement).
+  if (allVolSet.size < 9) return works;
+
+  const sortedVols = Array.from(allVolSet).sort((a, b) => a - b);
+  const maxSeedVol = seedVolumeNumbers.size > 0 ? Math.max(...seedVolumeNumbers) : 0;
+  let denseMax = Math.max(sortedVols[0], maxSeedVol);
+  const denseMin = sortedVols[0];
+  let denseCount = 0;
+  const acceptedVols = new Set<number>();
+
+  for (const v of sortedVols) {
+    if (v <= denseMax || v - denseMax <= 3) {
+      acceptedVols.add(v);
+      denseCount++;
+      if (v > denseMax) denseMax = v;
+      continue;
+    }
+    // Vérifie si `v` ouvre une vraie grappe dense (>= 4 tomes dans [v..v+5]) plutôt qu'un numéro isolé aberrant
+    const clusterSize = sortedVols.filter((other) => other >= v && other <= v + 5).length;
+    if (clusterSize >= 4) {
+      acceptedVols.add(v);
+      denseCount++;
+      denseMax = v;
+      continue;
+    }
+    // Ne rejette les numéros isolés au-delà d'un trou >= 4 QUE si le bloc principal qui précède
+    // est réellement dense (>= 8 tomes couvrant >= 70 % de sa plage).
+    const span = denseMax - denseMin + 1;
+    const isDenseMainRun = denseCount >= 8 && span > 0 && denseCount / span >= 0.7;
+    if (!isDenseMainRun) {
+      acceptedVols.add(v);
+    }
+  }
+
+  return works.filter((w) => {
+    if (w.isIntegral || w.isHorsSerie || typeof w.volumeNumber !== 'number' || w.volumeNumber <= 0) {
+      return true;
+    }
+    // Un tome canonique explicitement ancré sur le graphe Wikidata P179 n'est jamais écarté comme outlier
+    if (w.source === 'wikidata' || Boolean(w.wikidataQid)) {
+      return true;
+    }
+    return acceptedVols.has(w.volumeNumber);
+  });
 }
 
 export interface SeriesExpansionReport {
@@ -539,8 +637,12 @@ export class SeriesGraphService {
 
   /**
    * Trouve ou crée la Franchise (niveau macro) puis sélectionne ou crée le bon Découpage Éditorial (niveau méso).
+   * Retourne `addedNewDiscoverySignal: true` lorsqu'un découpage déjà existant reçoit un nouvel identifiant
+   * d'ensemble BnF (`460$3`) ou Q-ID Wikidata jusque-là absent (afin de re-déclencher `series_expand`).
    */
-  resolveOrCreateSeriesCut(input: ResolveSeriesCutInput): { franchise: FranchiseRow; series: SeriesRow } {
+  resolveOrCreateSeriesCut(
+    input: ResolveSeriesCutInput
+  ): { franchise: FranchiseRow; series: SeriesRow; addedNewDiscoverySignal: boolean } {
     const now = input.now ?? new Date().toISOString();
     const { baseName, normalizedKey } = extractFranchiseBaseName(input.seriesName);
 
@@ -585,6 +687,25 @@ export class SeriesGraphService {
       franchise = this.catalogRepo.findFranchiseById(franchise.id)!;
     }
 
+    const mergeCutAndReturn = (cut: SeriesRow) => {
+      const prevEnsembles = new Set(this.parseJsonArray(cut.bnf_ensemble_ids_json));
+      const hadNewEnsemble = Boolean(input.bnfEnsembleId && !prevEnsembles.has(input.bnfEnsembleId));
+      const hadNewWikidata = Boolean(input.wikidataSeriesQid && !cut.wikidata_qid);
+      const merged = this.catalogRepo.mergeSeriesMetadataAutomatic(cut.id, {
+        franchiseId: franchise!.id,
+        alias: input.seriesName !== cut.canonical_name ? input.seriesName : undefined,
+        authors: input.authors,
+        wikidataQid: input.wikidataSeriesQid ?? null,
+        bnfEnsembleId: input.bnfEnsembleId ?? null,
+        now
+      })!;
+      return {
+        franchise: franchise!,
+        series: merged,
+        addedNewDiscoverySignal: hadNewEnsemble || hadNewWikidata
+      };
+    };
+
     // 2. Récupération des découpages existants de cette Franchise
     const existingCuts = this.catalogRepo.findSeriesByFranchiseId(franchise.id);
 
@@ -601,7 +722,7 @@ export class SeriesGraphService {
         bnfEnsembleIds: input.bnfEnsembleId ? [input.bnfEnsembleId] : [],
         now
       });
-      return { franchise, series: created };
+      return { franchise, series: created, addedNewDiscoverySignal: false };
     }
 
     const effectiveCollectionName =
@@ -666,15 +787,7 @@ export class SeriesGraphService {
       // ne créent JAMAIS de découpages séparés par éditeur — tout roman du cycle se rattache à la série
       // prose de la franchise (la séparation média BD/Manga vs Roman reste assurée au-dessus via cutMedia).
       if (effectiveIncomingMedia === 'prose' && cutMedia !== 'graphic') {
-        const merged = this.catalogRepo.mergeSeriesMetadataAutomatic(cut.id, {
-          franchiseId: franchise.id,
-          alias: input.seriesName !== cut.canonical_name ? input.seriesName : undefined,
-          authors: input.authors,
-          wikidataQid: input.wikidataSeriesQid ?? null,
-          bnfEnsembleId: input.bnfEnsembleId ?? null,
-          now
-        })!;
-        return { franchise, series: merged };
+        return mergeCutAndReturn(cut);
       }
 
       // Même œuvre déjà présente dans ce découpage (Q-ID ou titre distinctif exact / sans préfixe "Les Aventures de...") -> rattacher ici
@@ -694,15 +807,7 @@ export class SeriesGraphService {
             )
         );
       if (matchesExistingWork) {
-        const merged = this.catalogRepo.mergeSeriesMetadataAutomatic(cut.id, {
-          franchiseId: franchise.id,
-          alias: input.seriesName !== cut.canonical_name ? input.seriesName : undefined,
-          authors: input.authors,
-          wikidataQid: input.wikidataSeriesQid ?? null,
-          bnfEnsembleId: input.bnfEnsembleId ?? null,
-          now
-        })!;
-        return { franchise, series: merged };
+        return mergeCutAndReturn(cut);
       }
 
       if (input.volumeNumber !== null && !input.isHorsSerie && !input.isIntegral) {
@@ -719,15 +824,7 @@ export class SeriesGraphService {
             illustrators: input.illustrators
           });
           if (cmp.sameContent) {
-            const merged = this.catalogRepo.mergeSeriesMetadataAutomatic(cut.id, {
-              franchiseId: franchise.id,
-              alias: input.seriesName !== cut.canonical_name ? input.seriesName : undefined,
-              authors: input.authors,
-              wikidataQid: input.wikidataSeriesQid ?? null,
-              bnfEnsembleId: input.bnfEnsembleId ?? null,
-              now
-            })!;
-            return { franchise, series: merged };
+            return mergeCutAndReturn(cut);
           }
           // Contenu divergent sur ce tome N -> ne pas fusionner dans `cut`, continuer la recherche
           continue;
@@ -760,15 +857,7 @@ export class SeriesGraphService {
       const defaultCutCompatible = cut.edition_signature === '' && paginationCompatible;
 
       if (exactSignatureMatch || defaultCutCompatible) {
-        const merged = this.catalogRepo.mergeSeriesMetadataAutomatic(cut.id, {
-          franchiseId: franchise.id,
-          alias: input.seriesName !== cut.canonical_name ? input.seriesName : undefined,
-          authors: input.authors,
-          wikidataQid: input.wikidataSeriesQid ?? null,
-          bnfEnsembleId: input.bnfEnsembleId ?? null,
-          now
-        })!;
-        return { franchise, series: merged };
+        return mergeCutAndReturn(cut);
       }
     }
 
@@ -780,7 +869,7 @@ export class SeriesGraphService {
 
     const existingWithSig = this.catalogRepo.findSeriesByKeyAndSignature(normalizedKey, newSignature);
     if (existingWithSig) {
-      return { franchise, series: existingWithSig };
+      return mergeCutAndReturn(existingWithSig);
     }
 
     const labelSuffix = effectiveCollectionName || input.publisher?.trim() || `Édition ${existingCuts.length + 1}`;
@@ -797,7 +886,7 @@ export class SeriesGraphService {
       now
     });
 
-    return { franchise, series: newCut };
+    return { franchise, series: newCut, addedNewDiscoverySignal: false };
   }
 
   private getSeriesMediaFamily(books: BookRow[]): MediaFamily {
@@ -852,11 +941,20 @@ export class SeriesGraphService {
    */
   async expandSeriesByGraph(
     seriesId: string,
-    options?: { isCancelled?: () => boolean }
+    options?: {
+      isCancelled?: () => boolean;
+      /** Forcé depuis « Actualiser la série » : élargit pagination BnF et sondage de trous, contourne le coalescing stale. */
+      forceRefresh?: boolean;
+      /** Livres rattachés à cette série en Couche 3 Foyer (inclus dans la graine d'étalonnage sans muter le Catalogue Central). */
+      extraSeedBooks?: BookRow[];
+    }
   ): Promise<SeriesExpansionReport> {
     const existingInFlight = this.inFlightExpansions.get(seriesId);
     if (existingInFlight) {
-      return existingInFlight;
+      if (!options?.forceRefresh) {
+        return existingInFlight;
+      }
+      await existingInFlight.catch(() => null);
     }
 
     const promise = this.runExpandSeriesByGraph(seriesId, options).finally(() => {
@@ -870,7 +968,11 @@ export class SeriesGraphService {
 
   private async runExpandSeriesByGraph(
     seriesId: string,
-    options?: { isCancelled?: () => boolean }
+    options?: {
+      isCancelled?: () => boolean;
+      forceRefresh?: boolean;
+      extraSeedBooks?: BookRow[];
+    }
   ): Promise<SeriesExpansionReport> {
     const series = this.catalogRepo.findSeriesById(seriesId);
     if (!series) {
@@ -879,10 +981,16 @@ export class SeriesGraphService {
 
     const now = new Date().toISOString();
     const sourcesUsed: string[] = [];
-    const graphWorks: GraphSeriesWork[] = [];
+    let graphWorks: GraphSeriesWork[] = [];
     const discoveredIntegrals: GraphSeriesWork[] = [];
     const primaryAuthors = this.parseJsonArray(series.primary_authors_json);
-    const existingBooks = this.catalogRepo.listBooksBySeriesId(series.id);
+    const catalogBooks = this.catalogRepo.listBooksBySeriesId(series.id);
+    const existingBookById = new Map<string, BookRow>();
+    for (const b of catalogBooks) existingBookById.set(b.id, b);
+    for (const b of options?.extraSeedBooks ?? []) {
+      if (!existingBookById.has(b.id)) existingBookById.set(b.id, b);
+    }
+    const existingBooks = Array.from(existingBookById.values());
     const seriesMediaFamily = this.getSeriesMediaFamily(existingBooks);
     const seedSeriesCategory = this.getDominantSeriesCategory(existingBooks);
 
@@ -902,6 +1010,7 @@ export class SeriesGraphService {
         wikidataQid: b.wikidata_qid,
         inventaireUri: b.inventaire_uri,
         authors: this.parseJsonArray(b.authors_json),
+        illustrators: this.parseJsonArray(b.illustrators_json),
         isbn13s: editions.map((e) => e.isbn13),
         publisher: b.publisher,
         collectionName: b.collection_name,
@@ -913,18 +1022,26 @@ export class SeriesGraphService {
         source: 'bnf'
       };
     });
+    const seedPublishers = extractNormalizedPublishers(seedReferenceWorks);
 
     const isCompatibleMediaWork = (work: GraphSeriesWork): boolean => {
+      // 1. Rejette les séries dérivées / spin-offs / artbooks rattachés à tort dans un même ensemble BnF
+      //    (ex. `245$a = "One piece color walk"` portant `460$3` ou `460$t = "One piece"`).
+      if (
+        work.seriesName &&
+        (isSpinOffSeriesExtension(series.canonical_name, work.seriesName) ||
+          !isCompatibleSeriesName(work.seriesName, series.canonical_name))
+      ) {
+        return false;
+      }
+
       if (seriesMediaFamily === 'graphic' && work.contentKind === 'text_only') return false;
       if (seriesMediaFamily === 'prose' && work.contentKind === 'illustrated') return false;
 
-      if (
-        seriesMediaFamily !== 'neutral' &&
-        (work.deweyCode || (work.rawSubjects && work.rawSubjects.length > 0) || work.contentKind)
-      ) {
+      if (seriesMediaFamily === 'graphic') {
         const cls = classifyBookMetadata({
           title: work.title,
-          series: series.canonical_name,
+          series: work.seriesName || series.canonical_name,
           publisher: work.publisher ?? undefined,
           collection: work.collectionName ?? undefined,
           deweyCode: work.deweyCode ?? undefined,
@@ -932,30 +1049,62 @@ export class SeriesGraphService {
           contentKind: work.contentKind,
           originalLanguage: work.originalLanguage ?? undefined
         });
-        if (seriesMediaFamily === 'graphic') {
-          // Rejette les artbooks / beaux livres (ex. One Piece Color Walk) des séries Manga/BD
-          if (cls.mainCategory === 'Art / Beau livre') return false;
-          // Rejette les romans explicites longs (ex. Nestor Burma Presses de la Cité 222 p.) d'une série BD Casterman
-          if (
-            cls.confidence === 'explicit' &&
-            getCategoryMediaFamily(cls.mainCategory) === 'prose' &&
-            (work.illustrators?.length ?? 0) === 0 &&
-            (work.pageCount == null || work.pageCount > 80)
-          ) {
+        // Rejette les artbooks / beaux livres / databooks (ex. One Piece Color Walk) des séries Manga/BD
+        if (cls.mainCategory === 'Art / Beau livre') return false;
+        // Rejette les romans explicites longs (ex. Nestor Burma Presses de la Cité 222 p.) d'une série BD Casterman
+        if (
+          (work.deweyCode || (work.rawSubjects && work.rawSubjects.length > 0) || work.contentKind) &&
+          cls.confidence === 'explicit' &&
+          getCategoryMediaFamily(cls.mainCategory) === 'prose' &&
+          (work.illustrators?.length ?? 0) === 0 &&
+          (work.pageCount == null || work.pageCount > 80)
+        ) {
+          return false;
+        }
+        // Notices BnF rétroconverties anciennes (1950-1982) sans Dewey ni RAMEAU ni code 051 :
+        // un ouvrage long (>= 140 p.) sans illustrateur, sans aucun signal graphique, publié chez un éditeur étranger
+        // aux éditeurs de la graine illustrée (ex. roman Nestor Burma Presses de la Cité 222 p. / La Bruyère 189 p.
+        // face à une série BD Casterman) est rejeté, tandis qu'une BD longue du même éditeur/dessinateur
+        // (ex. 120, rue de la Gare 190 p. Casterman/Tardi) reste acceptée.
+        if (!work.isIntegral && typeof work.pageCount === 'number' && work.pageCount >= 140) {
+          const hasGraphicSignal =
+            work.contentKind === 'illustrated' ||
+            (work.illustrators?.length ?? 0) > 0 ||
+            Boolean(work.deweyCode && /^741\.5/.test(work.deweyCode.trim())) ||
+            (work.rawSubjects ?? []).some((s) =>
+              /\b(bandes?\s+dessin|mangas?|comics?|romans?\s+graphiques?)\b/i.test(s)
+            );
+          const workPub = normalizeTextKey(work.publisher ?? '');
+          const publisherMatchesSeed = Boolean(workPub && seedPublishers.has(workPub));
+          if (!hasGraphicSignal && seedPublishers.size > 0 && !publisherMatchesSeed) {
             return false;
           }
-        } else if (seriesMediaFamily === 'prose') {
-          if (cls.confidence === 'explicit' && getCategoryMediaFamily(cls.mainCategory) === 'graphic') {
-            return false;
-          }
+        }
+      } else if (
+        seriesMediaFamily === 'prose' &&
+        (work.deweyCode || (work.rawSubjects && work.rawSubjects.length > 0) || work.contentKind)
+      ) {
+        const cls = classifyBookMetadata({
+          title: work.title,
+          series: work.seriesName || series.canonical_name,
+          publisher: work.publisher ?? undefined,
+          collection: work.collectionName ?? undefined,
+          deweyCode: work.deweyCode ?? undefined,
+          rawSubjects: work.rawSubjects,
+          contentKind: work.contentKind,
+          originalLanguage: work.originalLanguage ?? undefined
+        });
+        if (cls.confidence === 'explicit' && getCategoryMediaFamily(cls.mainCategory) === 'graphic') {
+          return false;
         }
       }
 
       return true;
     };
 
-    const MAX_BNF_ENSEMBLES = 5;
-    const MAX_HOLE_PROBES = 12;
+    const MAX_BNF_ENSEMBLES = options?.forceRefresh ? 8 : 5;
+    const BNF_ENSEMBLE_MAX_RECORDS = options?.forceRefresh ? 350 : 250;
+    const MAX_HOLE_PROBES = options?.forceRefresh ? 30 : 15;
     const bnfEnsembleIds = new Set<string>(this.parseJsonArray(series.bnf_ensemble_ids_json));
     const queriedEnsembles = new Set<string>();
     const seedBnfUnitary: GraphSeriesWork[] = [];
@@ -966,7 +1115,11 @@ export class SeriesGraphService {
         if (queriedEnsembles.has(ensId) || queriedEnsembles.size >= MAX_BNF_ENSEMBLES) continue;
         queriedEnsembles.add(ensId);
         try {
-          const rawBnf = (await this.connectors.bnf.searchByEnsembleId(ensId, 80)).filter(isCompatibleMediaWork);
+          const rawAll = await this.connectors.bnf.searchByEnsembleId(ensId, BNF_ENSEMBLE_MAX_RECORDS);
+          const rawBnf = rawAll.filter(isCompatibleMediaWork);
+          // Garde-fou de pureté d'ensemble : si >= 2 notices et plus de 40 % sont incompatibles
+          // (ex. dossier d'artbooks Color Walk ou de romans Nestor Burma), rejeter l'ensemble entier.
+          if (rawAll.length >= 2 && rawBnf.length / rawAll.length < 0.6) continue;
           if (rawBnf.length === 0) continue;
           const rawUnitary = rawBnf.filter((w) => !w.isIntegral);
           const rawIntegrals = rawBnf.filter((w) => w.isIntegral);
@@ -1131,7 +1284,9 @@ export class SeriesGraphService {
       if (queriedEnsembles.has(ensId) || queriedEnsembles.size >= MAX_BNF_ENSEMBLES) return false;
       queriedEnsembles.add(ensId);
       try {
-        const rawBnf = (await this.connectors.bnf.searchByEnsembleId(ensId, 80)).filter(isCompatibleMediaWork);
+        const rawAll = await this.connectors.bnf.searchByEnsembleId(ensId, BNF_ENSEMBLE_MAX_RECORDS);
+        const rawBnf = rawAll.filter(isCompatibleMediaWork);
+        if (rawAll.length >= 2 && rawBnf.length / rawAll.length < 0.6) return false;
         if (rawBnf.length === 0) return false;
         const ensUnitary = rawBnf.filter((w) => !w.isIntegral);
         const ensIntegrals = rawBnf.filter((w) => w.isIntegral);
@@ -1282,6 +1437,10 @@ export class SeriesGraphService {
       }
     }
 
+    // Élimine les numéros de tomes isolés aberrants (ex. T.80 isolé sur Nestor Burma 1..14,
+    // ou T.30/31/42/43 Vaillant sur Rahan Soleil 1..26) AVANT le sondage de trous et la persistance.
+    graphWorks = filterIsolatedOutlierWorks(graphWorks, seedVolumeNumbers);
+
     // Règle explicite "Zéro trou silencieux" : détecter les numéros manquants dans [1..maxVol] + sonder la suite (maxVol+1..3)
     // en exigeant la fidélité au découpage éditorial actif (éditeur + pagination + titres).
     if (this.connectors.bnf.searchSeriesVolume) {
@@ -1368,6 +1527,8 @@ export class SeriesGraphService {
         // continue
       }
     }
+
+    graphWorks = filterIsolatedOutlierWorks(graphWorks, seedVolumeNumbers);
 
     let addedCount = 0;
     let updatedCount = 0;
