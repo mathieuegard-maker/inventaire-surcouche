@@ -1041,6 +1041,7 @@ export class SeriesGraphService {
       if (seriesMediaFamily === 'graphic') {
         const cls = classifyBookMetadata({
           title: work.title,
+          subtitle: work.subtitle ?? undefined,
           series: work.seriesName || series.canonical_name,
           publisher: work.publisher ?? undefined,
           collection: work.collectionName ?? undefined,
@@ -1086,6 +1087,7 @@ export class SeriesGraphService {
       ) {
         const cls = classifyBookMetadata({
           title: work.title,
+          subtitle: work.subtitle ?? undefined,
           series: work.seriesName || series.canonical_name,
           publisher: work.publisher ?? undefined,
           collection: work.collectionName ?? undefined,
@@ -1199,13 +1201,15 @@ export class SeriesGraphService {
     };
 
     const appendGraphResults = (wdWorks: GraphSeriesWork[], invWorks: GraphSeriesWork[]) => {
-      if (wdWorks.length > 0) {
+      const safeWd = wdWorks.filter(isCompatibleMediaWork);
+      const safeInv = invWorks.filter(isCompatibleMediaWork);
+      if (safeWd.length > 0) {
         if (!sourcesUsed.includes('wikidata')) sourcesUsed.push('wikidata');
-        graphWorks.push(...wdWorks);
+        graphWorks.push(...safeWd);
       }
-      if (invWorks.length > 0) {
+      if (safeInv.length > 0) {
         if (!sourcesUsed.includes('inventaire')) sourcesUsed.push('inventaire');
-        this.mergeGraphWorks(graphWorks, invWorks, series.canonical_name);
+        this.mergeGraphWorks(graphWorks, safeInv, series.canonical_name);
       }
     };
 

@@ -976,4 +976,145 @@ describe('v2.23.0 — Pagination BnF, anti-romans/outliers, fusion sans perte & 
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('v2.23.1 — commit le 1er livre AVANT de réveiller series_expand (zéro race condition) et bloque les sous-titres 245$e color walk / quiz book', async () => {
+    const { db, now, catalogRepo, libraryRepo, jobRepo, logRepo } = setupDb();
+    const tmpCovers = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-v2231-race-'));
+    try {
+      let booksVisibleAtEnqueue = -1;
+      const connectors = createNullConnectors({
+        bnf: {
+          ...createNullConnectors().bnf,
+          lookupByIsbn: async (isbn13) => ({
+            source: 'bnf',
+            isbn13,
+            title: '120, rue de la Gare',
+            seriesName: 'Nestor Burma',
+            seriesLinkKind: 'marc_ensemble_460',
+            volumeNumber: '2',
+            bnfEnsembleId: '44273020',
+            authors: ['Léo Malet', 'Jacques Tardi'],
+            scriptwriters: ['Léo Malet'],
+            illustrators: ['Jacques Tardi'],
+            publisher: 'Casterman',
+            pageCount: 190,
+            deweyCode: '741.5',
+            rawSubjects: ['Bandes dessinées']
+          }),
+          searchByEnsembleId: async () => [
+            // Color Walk avec "color walk" uniquement dans subtitle (245$e) + Quiz book dans subtitle (245$e)
+            {
+              title: 'Dragon',
+              subtitle: 'color walk',
+              seriesName: 'One piece',
+              volumeNumber: 10,
+              authors: ['Eiichirō Oda'],
+              isbn13s: ['9782344062272'],
+              publisher: 'Glénat',
+              pageCount: 151,
+              deweyCode: '741.595 2',
+              source: 'bnf'
+            },
+            {
+              title: '02',
+              subtitle: '500 quiz book',
+              seriesName: 'One piece',
+              volumeNumber: 2,
+              authors: ['Eiichirō Oda'],
+              isbn13s: ['9782344015179'],
+              publisher: 'Glénat',
+              pageCount: 227,
+              rawSubjects: ['Questions et réponses'],
+              source: 'bnf'
+            }
+          ]
+        }
+      });
+
+      const collectionGuard = new CollectionGuardService(connectors);
+      const comparisonService = new ComparisonTableService({ connectors, collectionGuard });
+      const seriesGraphService = new SeriesGraphService({ catalogRepo, connectors });
+      const coverService = new CoverService({
+        coversDir: tmpCovers,
+        catalogRepo,
+        libraryRepo,
+        fetchImpl: async () => new Response(null, { status: 404 })
+      });
+      const ingestionService = new IngestionService({
+        catalogRepo,
+        libraryRepo,
+        jobRepo,
+        logRepo,
+        comparisonService,
+        seriesGraphService,
+        coverService,
+        connectors,
+        onJobEnqueued: () => {
+          const allSeries = catalogRepo.listAllSeries();
+          if (allSeries.length > 0) {
+            booksVisibleAtEnqueue = catalogRepo.listBooksBySeriesId(allSeries[0].id).length;
+          }
+        }
+      });
+
+      // 1. Le 1er livre doit DÉJÀ être présent dans `books` au moment où `onJobEnqueued` réveille le worker !
+      await ingestionService.resolveIsbns({
+        rawIsbns: ['9782203389823'],
+        channel: 'import',
+        action: 'owned',
+        userId: 'usr_1',
+        libraryId: 'lib_1'
+      });
+      expect(booksVisibleAtEnqueue).toBe(1);
+
+      // 2. Un ensemble portant uniquement des notices dont `subtitle` = "color walk" / "500 quiz book" est entièrement rejeté d'une série Manga
+      const opSer = catalogRepo.createSeries({
+        id: 'ser_op_sub',
+        franchiseId: null,
+        canonicalName: 'One piece',
+        normalizedKey: 'one piece',
+        editionSignature: '',
+        aliases: [],
+        primaryAuthors: ['Eiichirō Oda'],
+        wikidataQid: null,
+        bnfEnsembleIds: ['40924513'],
+        now
+      });
+      catalogRepo.upsertBookAutomatic({
+        id: 'bk_op_seed',
+        workCanonicalId: 'isbn:9782723433358',
+        seriesId: opSer.id,
+        title: "À l'aube d'une grande aventure",
+        normalizedTitle: 'a l aube d une grande aventure',
+        volumeNumber: 1,
+        volumeLabel: '1',
+        sortOrder: 1,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Eiichirō Oda'],
+        scriptwriters: [],
+        illustrators: ['Eiichirō Oda'],
+        publisher: 'Glénat',
+        collectionName: 'One piece',
+        publishYear: '2000',
+        pageCount: 207,
+        description: null,
+        language: 'fr',
+        mainCategory: 'Manga',
+        subgenres: [],
+        coverKey: null,
+        wikidataQid: null,
+        inventaireUri: null,
+        sourceOrigin: 'auto',
+        now
+      });
+      await seriesGraphService.expandSeriesByGraph(opSer.id);
+      const opBooks = catalogRepo.listBooksBySeriesId(opSer.id);
+      expect(opBooks.map((b) => b.title)).toEqual(["À l'aube d'une grande aventure"]);
+    } finally {
+      db.close();
+      fs.rmSync(tmpCovers, { recursive: true, force: true });
+    }
+  });
 });

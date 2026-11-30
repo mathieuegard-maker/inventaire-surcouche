@@ -329,6 +329,7 @@ export class IngestionService {
 
         // 2. Étage 3 : Résolution Franchise -> Découpage Éditorial
         let resolvedSeriesId: string | null = null;
+        let shouldEnqueueSeriesExpand = false;
         if (draft.seriesName) {
           const { series, addedNewDiscoverySignal } = this.seriesGraphService.resolveOrCreateSeriesCut({
             seriesName: draft.seriesName,
@@ -348,28 +349,10 @@ export class IngestionService {
             now
           });
           resolvedSeriesId = series.id;
-
-          // Déclenche une expansion de série en tâche de fond si pas encore étendue OU si ce tome apporte
-          // un nouvel identifiant d'ensemble BnF (460$3) / Q-ID Wikidata jusque-là absent de la série.
-          if (series.is_complete_expanded === 0 || addedNewDiscoverySignal) {
-            const activeJob = this.jobRepo.findActiveJobByTypeAndPayloadKey('series_expand', series.id);
-            if (!activeJob) {
-              const job = this.jobRepo.createJob({
-                id: generateId('job'),
-                type: 'series_expand',
-                userId: input.userId,
-                libraryId: input.libraryId,
-                payload: { seriesId: series.id },
-                progressTotal: 1,
-                now
-              });
-              enqueuedSeriesExpandJobId = job.id;
-              this.onJobChanged?.(job);
-              this.onJobEnqueued?.();
-            } else {
-              enqueuedSeriesExpandJobId = activeJob.id;
-            }
-          }
+          // Diffère l'enfilement de `series_expand` APRÈS `upsertBookAutomatic` + `upsertBookEdition`
+          // afin que le worker dispose TOUJOURS du 1er livre (catégorie média, éditeur, pagination, dessinateurs)
+          // avant d'évaluer les garde-fous média/découpage (élimine la race condition `seriesMediaFamily === 'neutral'`).
+          shouldEnqueueSeriesExpand = series.is_complete_expanded === 0 || addedNewDiscoverySignal;
         }
 
         // 3. Rattachement éventuel à une œuvre déjà existante :
@@ -555,6 +538,25 @@ export class IngestionService {
 
         if (resolvedSeriesId) {
           this.catalogRepo.recountSeriesVolumes(resolvedSeriesId, now);
+          if (shouldEnqueueSeriesExpand) {
+            const activeJob = this.jobRepo.findActiveJobByTypeAndPayloadKey('series_expand', resolvedSeriesId);
+            if (!activeJob) {
+              const job = this.jobRepo.createJob({
+                id: generateId('job'),
+                type: 'series_expand',
+                userId: input.userId,
+                libraryId: input.libraryId,
+                payload: { seriesId: resolvedSeriesId },
+                progressTotal: 1,
+                now
+              });
+              enqueuedSeriesExpandJobId = job.id;
+              this.onJobChanged?.(job);
+              this.onJobEnqueued?.();
+            } else {
+              enqueuedSeriesExpandJobId = activeJob.id;
+            }
+          }
         }
 
         this.logRepo.append({

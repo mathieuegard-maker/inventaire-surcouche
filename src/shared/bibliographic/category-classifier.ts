@@ -112,7 +112,7 @@ const ART_SIGNAL_RE =
 // afin qu'un artbook BnF catalogué en Dewey 741.5952 + sujet "Art book / Beaux livres d'art", ex. One Piece Color Walk,
 // ne soit pas confondu avec un tome de série manga/BD).
 const ARTBOOK_EXPLICIT_RE =
-  /\b(art\s*books?|beaux[- ]livres?(?:\s+d['’]art)?|color\s+walk|illustrations?\s+officiell?es?|data\s*books?|character\s+books?|fan\s*books?)\b/i;
+  /\b(art\s*books?|beaux[- ]livres?(?:\s+d['’]art)?|color\s+walk|illustrations?\s+officiell?es?|data\s*books?|character\s+books?|fan\s*books?|quiz\s*books?|questions\s+et\s+r[ée]ponses)\b/i;
 
 const NOVEL_STRUCTURAL_RE =
   /\b(romans?|fiction|nouvelles|thrillers?|polars?|policiers?|fantasy|science[- ]fiction|contes)\b/i;
@@ -142,6 +142,7 @@ export function classifyBookMetadata(input: {
 
   const titleSeriesPubCol = [
     input.title || '',
+    input.subtitle || '',
     input.series || '',
     input.publisher || '',
     input.collection || ''
@@ -149,6 +150,7 @@ export function classifyBookMetadata(input: {
 
   const subjectsAndTitle = [
     input.title || '',
+    input.subtitle || '',
     input.series || '',
     input.collection || '',
     subjectsText

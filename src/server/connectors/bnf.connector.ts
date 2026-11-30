@@ -127,6 +127,7 @@ function toGraphWork(rec: ParsedMarcRecord): GraphSeriesWork {
     : undefined;
   return {
     title: rec.title,
+    subtitle: rec.subtitle ?? null,
     seriesName: rec.ensembleSeriesName ?? null,
     volumeNumber: volNum,
     volumeLabel: volStr || null,

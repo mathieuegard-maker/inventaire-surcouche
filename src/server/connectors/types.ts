@@ -69,6 +69,8 @@ export interface GraphWorkEditionRecord {
  */
 export interface GraphSeriesWork {
   title: string;
+  /** Sous-titre bibliographique (`245$e` / `200$e`, ex. "color walk", "500 quiz book") utile à la classification anti-dérivés. */
+  subtitle?: string | null;
   /** Nom de série porté par la notice externe (ex. `245$a` / `460$t` BnF) pour bloquer les spin-offs/artbooks rattachés au même ensemble. */
   seriesName?: string | null;
   volumeNumber?: number | null;

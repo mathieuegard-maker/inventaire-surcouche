@@ -336,7 +336,7 @@ function compactSeriesAcronym(s: string): string {
 }
 
 const ARTBOOK_OR_DERIVATIVE_CANDIDATE_RE =
-  /\b(art\s*books?|beaux[- ]livres?(?:\s+d['’]art)?|color\s+walk|data\s*books?|character\s+books?|fan\s*books?|guide\s+(?:officiel|complet|de\s+lecture))\b/i;
+  /\b(art\s*books?|beaux[- ]livres?(?:\s+d['’]art)?|color\s+walk|data\s*books?|character\s+books?|fan\s*books?|quiz\s*books?|guide\s+(?:officiel|complet|de\s+lecture))\b/i;
 
 function isGraphicCategory(cat?: BookMainCategory | null): boolean {
   return cat === 'BD' || cat === 'Manga' || cat === 'Comics';
