@@ -82,7 +82,7 @@ export const fr = {
     inviteWelcomeFriendTitle: 'Invitation d’ami sur MaBiblioCloud',
     inviteWelcomeFriendGreeting: 'Bonjour ! {name} vous invite à devenir ami sur MaBiblioCloud.',
     inviteWelcomeFriendDesc:
-      'MaBiblioCloud vous permet d’enregistrer facilement vos livres, BD et mangas, de partager votre collection et votre liste d’envies avec vos proches, et de réserver des cadeaux sans spoiler.',
+      'MaBiblioCloud vous permet d’enregistrer facilement vos livres, BD et mangas, et de partager votre collection et votre liste d’envies avec vos proches pour qu’ils puissent vous offrir des livres que vous souhaitez.',
     inviteWelcomeFriendReciprocalNote:
       'En acceptant, vous verrez la bibliothèque de {name} et {name} verra aussi la vôtre dans son onglet Partage & Amis.',
     inviteWelcomeFamilyTitle: 'Invitation à rejoindre un foyer',

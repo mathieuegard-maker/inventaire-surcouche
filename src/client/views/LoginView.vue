@@ -508,7 +508,6 @@ async function handleForgotStep2(): Promise<void> {
 
 .auth-gdpr-toggle {
   align-self: flex-start;
-  padding-left: 0;
 }
 
 .auth-actions-end {
