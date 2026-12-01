@@ -643,10 +643,8 @@ export const fr = {
       'Ce livre sera créé directement dans votre foyer et associé à cet élément de la photo.',
     photoCreatedFromModalToast: '« {title} » créé et associé à cette photo.',
     photoReplaceSelectLabel: 'Choisir ce livre',
-    photoLockProgressHint:
-      'Les résultats apparaîtront dès la fin de l’analyse afin d’éviter toute modification pendant le traitement.',
-    photoCommitLockHint:
-      'Vos livres apparaîtront ensemble dans votre bibliothèque dès la fin de l’ajout.',
+    photoLockProgressHint: 'Les résultats apparaîtront dès la fin du traitement.',
+    photoCommitLockHint: 'Vos livres apparaîtront dès la fin de l’ajout.',
     photoStoppedPartialNotice:
       'Analyse arrêtée : {count} livre(s) déjà analysé(s) conservé(s) ci-dessous.',
     unknownIsbnTitle: 'ISBN inconnu dans les catalogues',
@@ -656,7 +654,7 @@ export const fr = {
       'Vous pouvez créer sa fiche dès maintenant en conservant cet ISBN : l’application complétera automatiquement la fiche dès que ce livre apparaîtra dans les bases de données.',
     addingToLibraryTitle: 'En cours d’ajout à votre bibliothèque…',
     addingToLibraryProgress: 'En cours d’ajout à votre bibliothèque ({done}/{total})…',
-    addingToLibraryHint: 'Vos livres seront disponibles ensemble dès la fin de l’opération.',
+    addingToLibraryHint: 'Vos livres apparaîtront dès la fin du traitement.',
     commitSuccessBannerOwned: 'Vos livres ont bien été ajoutés à votre collection.',
     commitSuccessBannerWish: 'Vos livres ont bien été ajoutés à votre wishlist.',
     commitSuccessBannerCountOwned: '{count} livre(s) ont bien été ajouté(s) à votre collection.',
@@ -1079,7 +1077,7 @@ export const fr = {
     importMapResetBtn: 'Réinitialiser la détection',
     importMapConfirmBtn: 'Confirmer et importer ({count})',
     importRunning: 'Import en cours : {done}/{total} ligne(s) traitée(s)...',
-    importLockHint: 'Vos livres apparaîtront ensemble dans votre bibliothèque dès la fin de l’import.',
+    importLockHint: 'Vos livres apparaîtront dès la fin de l’import.',
     importCancelledNotice: 'Import annulé — aucun livre n’a été ajouté à votre bibliothèque.',
     importStoppedPartialBanner:
       'Import arrêté : {imported} livre(s) déjà traité(s) conservé(s) — Voir le rapport',

@@ -12,7 +12,6 @@ import ProfileView from '../views/ProfileView.vue';
 import DebugCacheView from '../views/DebugCacheView.vue';
 import BookDetailView from '../views/BookDetailView.vue';
 import BookEditView from '../views/BookEditView.vue';
-import BookCreateView from '../views/BookCreateView.vue';
 import SeriesDetailView from '../views/SeriesDetailView.vue';
 import AuthorDetailView from '../views/AuthorDetailView.vue';
 import ReleasesView from '../views/ReleasesView.vue';
@@ -72,8 +71,18 @@ export const router = createRouter({
     // Alias de rétrocompatibilité navigation
     { path: '/stats', redirect: { path: '/profile', query: { tab: 'stats' } } },
     { path: '/friends', redirect: { path: '/social', query: { tab: 'friends' } } },
-    // Fiches Livres, Édition Couche 3 & Création Manuelle
-    { path: '/book/create', name: 'book-create', component: BookCreateView, meta: { requiresAuth: true } },
+    // Fiches Livres, Édition Couche 3 & alias Création Manuelle vers l'onglet dédié de /scan
+    {
+      path: '/book/create',
+      name: 'book-create',
+      redirect: (to) => ({
+        path: '/scan',
+        query: {
+          tab: 'create',
+          ...(typeof to.query.isbn === 'string' && to.query.isbn.trim() ? { isbn: to.query.isbn.trim() } : {})
+        }
+      })
+    },
     { path: '/book/:bookId/edit', name: 'book-edit', component: BookEditView, meta: { requiresAuth: true } },
     { path: '/book/:bookId', name: 'book-detail', component: BookDetailView, meta: { requiresAuth: true } },
     // Acquisition 4 onglets (lazy-loaded pour isoler html5-qrcode du bundle principal)

@@ -22,6 +22,8 @@ import {
   X
 } from '@lucide/vue';
 import BookCard from '../components/books/BookCard.vue';
+import BookCreatePanel from '../components/books/BookCreatePanel.vue';
+import type { BookLookupHints } from '../components/books/BookLookupPanel.vue';
 import SeriesCard from '../components/books/SeriesCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
 import HelpTooltip from '../components/base/HelpTooltip.vue';
@@ -57,7 +59,12 @@ const libraryStore = useLibraryStore();
 const authStore = useAuthStore();
 const uiStore = useUiStore();
 
-const validTabs: ScanTab[] = ['photo', 'voice', 'burst', 'simple', 'search', 'import'];
+const validTabs: ScanTab[] = ['photo', 'voice', 'burst', 'simple', 'search', 'import', 'create'];
+
+const createQueryIsbn = computed(() => (typeof route.query.isbn === 'string' ? route.query.isbn.trim() : ''));
+const createPrefillHints = ref<BookLookupHints | null>(null);
+const createInitialStep = ref<'search' | 'create'>('search');
+const createPrefillVersion = ref(0);
 
 const burstCameraOpen = ref(false);
 const simpleCameraOpen = ref(false);
@@ -101,6 +108,11 @@ onMounted(() => {
 });
 
 function selectTab(tab: ScanTab): void {
+  if (tab === 'create') {
+    createPrefillHints.value = null;
+    createInitialStep.value = 'search';
+    createPrefillVersion.value += 1;
+  }
   scanStore.activeTab = tab;
   openCameraForTab(tab, true);
   if (tab === 'photo') {
@@ -849,14 +861,16 @@ async function handleCommitSearchSeries(targetStatus: 'owned' | 'wish'): Promise
   }
 }
 
-const searchedUnknownIsbn = computed<string | null>(() => {
-  if (!scanStore.hasSearched || scanStore.searchLoading) return null;
-  const hasAnyResult =
+const hasSearchResults = computed(
+  () =>
     Boolean(scanStore.searchSeriesDiscovery?.options.length) ||
     scanStore.searchSeries.length > 0 ||
     scanStore.searchBooks.length > 0 ||
-    scanStore.searchExternalBooks.length > 0;
-  if (hasAnyResult) return null;
+    scanStore.searchExternalBooks.length > 0
+);
+
+const searchedUnknownIsbn = computed<string | null>(() => {
+  if (!scanStore.hasSearched || scanStore.searchLoading || hasSearchResults.value) return null;
   const rawIsbn = scanStore.searchForm.isbn.trim();
   if (!rawIsbn) return null;
   return isbnUtil.normalizeToIsbn13(rawIsbn);
@@ -868,6 +882,40 @@ async function handleRunCatalogSearch(): Promise<void> {
   if (searchedUnknownIsbn.value) {
     openUnknownIsbnModal(searchedUnknownIsbn.value, 'search');
   }
+}
+
+function openManualCreateFromSearch(): void {
+  const f = scanStore.searchForm;
+  createPrefillHints.value = {
+    title: f.title.trim() || undefined,
+    series: f.series.trim() || undefined,
+    volumeNumber: f.volumeNumber.trim() || undefined,
+    author: f.author.trim() || undefined,
+    publisher: f.publisher.trim() || undefined,
+    isbn: f.isbn.trim() || undefined
+  };
+  createInitialStep.value = 'create';
+  createPrefillVersion.value += 1;
+  scanStore.activeTab = 'create';
+  openCameraForTab('create', false);
+  void router.replace({ path: '/scan', query: { tab: 'create' } });
+}
+
+async function handleCreateTabCompleted(book: BookView): Promise<void> {
+  if (book.ownershipStatus === 'owned' || book.ownershipStatus === 'wish') {
+    scanStore.recordRecentSearchHistory({
+      source: 'search',
+      action: book.ownershipStatus,
+      title: book.title,
+      count: 1,
+      bookId: book.id,
+      coverUrl: book.coverUrl
+    });
+  }
+  createPrefillHints.value = null;
+  createInitialStep.value = 'search';
+  createPrefillVersion.value += 1;
+  await router.push(`/book/${encodeURIComponent(book.id)}`);
 }
 
 async function importExternalAndOpen(isbn13: string): Promise<void> {
@@ -965,10 +1013,17 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
         <span>{{ t('scan.tabImport') }}</span>
       </button>
 
-      <router-link to="/book/create" class="scan-mode-btn">
+      <button
+        type="button"
+        role="tab"
+        class="scan-mode-btn"
+        :class="{ 'scan-mode-btn--active': scanStore.activeTab === 'create' }"
+        :aria-selected="scanStore.activeTab === 'create'"
+        @click="selectTab('create')"
+      >
         <PlusCircle :size="17" aria-hidden="true" />
         <span>{{ t('book.manualCreateBtn') }}</span>
-      </router-link>
+      </button>
     </div>
 
     <!-- Bandeau vert de confirmation après ajout (Photo IA, Dictée IA, Rafale, Scan simple, Recherche) -->
@@ -1672,15 +1727,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
       </form>
 
       <template v-if="scanStore.hasSearched && !scanStore.searchLoading">
-        <div
-          v-if="
-            !scanStore.searchSeriesDiscovery?.options.length &&
-            scanStore.searchSeries.length === 0 &&
-            scanStore.searchBooks.length === 0 &&
-            scanStore.searchExternalBooks.length === 0
-          "
-          class="ds-card ds-stack"
-        >
+        <div v-if="!hasSearchResults" class="ds-card ds-stack">
           <p class="ds-text-muted scan-empty-msg">
             {{
               searchedUnknownIsbn
@@ -1688,13 +1735,22 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
                 : t('scan.searchEmpty')
             }}
           </p>
-          <div v-if="searchedUnknownIsbn">
+          <div>
             <button
+              v-if="searchedUnknownIsbn"
               type="button"
               class="ds-btn ds-btn--primary ds-btn--sm"
               @click="openUnknownIsbnModal(searchedUnknownIsbn, 'search')"
             >
               {{ t('scan.searchUnknownIsbnBtn') }}
+            </button>
+            <button
+              v-else
+              type="button"
+              class="ds-btn ds-btn--primary ds-btn--sm"
+              @click="openManualCreateFromSearch"
+            >
+              {{ t('scan.lookupCreateManualBtn') }}
             </button>
           </div>
         </div>
@@ -1855,6 +1911,16 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
             </div>
           </div>
         </component>
+
+        <div v-if="hasSearchResults" class="search-manual-fallback">
+          <button
+            type="button"
+            class="ds-btn ds-btn--soft ds-btn--sm"
+            @click="openManualCreateFromSearch"
+          >
+            {{ t('scan.lookupStillCreateManualBtn') }}
+          </button>
+        </div>
       </template>
 
       <RecentSearchHistoryAccordion />
@@ -1862,9 +1928,19 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
     </div>
 
     <!-- ==================== ONGLET 5 : IMPORTER (CSV / JSON / XLSX) ==================== -->
-    <div v-else class="ds-stack">
+    <div v-else-if="scanStore.activeTab === 'import'" class="ds-stack">
       <CollectionImportPanel id-prefix="scan-import" />
     </div>
+
+    <!-- ==================== ONGLET 6 : CRÉER UN LIVRE ==================== -->
+    <BookCreatePanel
+      v-else
+      :initial-isbn="createQueryIsbn"
+      :prefill-hints="createPrefillHints"
+      :initial-step="createInitialStep"
+      :prefill-version="createPrefillVersion"
+      @created="handleCreateTabCompleted"
+    />
 
     <!-- Modale DRY partagée pour tout ISBN inconnu (Scan simple, Mode Rafale, Recherche texte) -->
     <UnknownIsbnModal
@@ -1903,6 +1979,11 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
 
 .photo-locked-card__hint {
   margin: 0;
+}
+
+.search-manual-fallback {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .photo-locked-card__preview {
