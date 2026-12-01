@@ -1,6 +1,7 @@
 // src/shared/version.ts
 // Source de vérité unique du numéro de version applicatif (toujours aligné avec `package.json`).
-// Incrémenter à chaque livraison (patch 2.1.x pour correctif, mineure 2.x.0 pour fonctionnalité).
+// PROD (`main`) : SemVer `X.Y.Z` (ex. `1.2.0`, `1.2.1`, `1.3.0`).
+// DEV (`dev`) : pré-version `X.Y.Z-dev.N` (ex. `1.3.0-dev.1`, `1.3.0-dev.2`) consolidée en `X.Y.Z` au passage en PROD.
 
-export const APP_VERSION = '2.28.0';
+export const APP_VERSION = '1.2.0';
 export const APP_VERSION_LABEL = `v${APP_VERSION}`;
