@@ -1804,16 +1804,28 @@ export class SeriesGraphService {
       const itemIsGeneric = isGenericVolumeTitle(item.title, seriesName);
 
       // Invariant anti-doublon ISBN : un ISBN déjà présent sur un tome consolidé (ex. corrigé T.7->T.8 via SUDOC)
-      // ne doit jamais être ré-ajouté sur un autre tome lors du bouchage de trous BnF !
+      // ne doit jamais être ré-ajouté sur un AUTRE tome lors du bouchage de trous BnF ; en revanche, si c'est le MÊME tome
+      // (ex. squelette Inventaire sans `publishYear` complété par la notice BnF du même ISBN), on fusionne ses métadonnées !
       const existingByIsbn =
         item.isbn13s.length > 0
           ? target.find((e) => e.isbn13s.some((isbn) => item.isbn13s.includes(isbn)))
           : undefined;
       if (existingByIsbn) {
-        continue;
+        const isbnConflict =
+          Boolean(item.isIntegral) !== Boolean(existingByIsbn.isIntegral) ||
+          (item.volumeNumber !== null &&
+            item.volumeNumber !== undefined &&
+            existingByIsbn.volumeNumber !== null &&
+            existingByIsbn.volumeNumber !== undefined &&
+            existingByIsbn.volumeNumber !== item.volumeNumber);
+        if (isbnConflict) {
+          continue;
+        }
       }
 
-      const match = target.find((existing) => {
+      const match =
+        existingByIsbn ??
+        target.find((existing) => {
         // 1. Même Q-ID Wikidata -> même œuvre garantie
         if (item.wikidataQid && existing.wikidataQid === item.wikidataQid) return true;
 
@@ -1922,6 +1934,19 @@ export class SeriesGraphService {
             match.authors.push(a);
           }
         }
+        const mergeRoleList = (targetList: string[] | undefined, incomingList: string[] | undefined): string[] | undefined => {
+          if (!incomingList || incomingList.length === 0) return targetList;
+          const out = targetList ? [...targetList] : [];
+          for (const name of incomingList) {
+            if (!out.some((ex) => normalizeTextKey(ex) === normalizeTextKey(name))) {
+              out.push(name);
+            }
+          }
+          return out;
+        };
+        match.scriptwriters = mergeRoleList(match.scriptwriters, item.scriptwriters);
+        match.illustrators = mergeRoleList(match.illustrators, item.illustrators);
+        match.colorists = mergeRoleList(match.colorists, item.colorists);
         // Complétion non destructive des champs manquants (ex. Wikidata sans P1545 complété par BnF 460$v)
         if ((match.volumeNumber === null || match.volumeNumber === undefined) && item.volumeNumber !== null && item.volumeNumber !== undefined) {
           match.volumeNumber = item.volumeNumber;
@@ -1943,8 +1968,16 @@ export class SeriesGraphService {
           match.coverUrl = item.coverUrl;
         }
         if (!match.publisher && item.publisher) match.publisher = item.publisher;
+        if (!match.collectionName && item.collectionName) match.collectionName = item.collectionName;
         if (!match.publishYear && item.publishYear) match.publishYear = item.publishYear;
         if (!match.pageCount && item.pageCount) match.pageCount = item.pageCount;
+        if (!match.language && item.language) match.language = item.language;
+        if (!match.originalLanguage && item.originalLanguage) match.originalLanguage = item.originalLanguage;
+        if (!match.deweyCode && item.deweyCode) match.deweyCode = item.deweyCode;
+        if ((!match.rawSubjects || match.rawSubjects.length === 0) && item.rawSubjects && item.rawSubjects.length > 0) {
+          match.rawSubjects = [...item.rawSubjects];
+        }
+        if (!match.contentKind && item.contentKind) match.contentKind = item.contentKind;
         if (!match.wikidataQid && item.wikidataQid) match.wikidataQid = item.wikidataQid;
         if (!match.inventaireUri && item.inventaireUri) match.inventaireUri = item.inventaireUri;
       }

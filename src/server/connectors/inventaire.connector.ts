@@ -162,13 +162,26 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
   }
 
   /**
-   * Résout en lot les éditions FR (ISBN-13 `wdt:P212` + couverture éditeur `invp:P2`) pour une liste d'œuvres
-   * via `reverse-claims wdt:P629` -> `by-uris` (Inventaire renvoie des URIs canoniques `inv:` / `wd:`, pas `isbn:`).
+   * Résout en lot les éditions FR (ISBN-13 `wdt:P212`, date `wdt:P577`, pagination `wdt:P1104`, couverture `invp:P2`)
+   * pour une liste d'œuvres via `reverse-claims wdt:P629` -> `by-uris`.
    */
   async function resolveEditionsForWorks(
     workUris: string[],
     maxEditionsPerWork = 10
-  ): Promise<Map<string, { isbn13s: string[]; coverUrl: string | null; coverUrls: string[]; frTitle: string | null }>> {
+  ): Promise<
+    Map<
+      string,
+      {
+        isbn13s: string[];
+        coverUrl: string | null;
+        coverUrls: string[];
+        frTitle: string | null;
+        publishYear: string | null;
+        pageCount: number | null;
+        editionRecords: NonNullable<GraphSeriesWork['editionRecords']>;
+      }
+    >
+  > {
     const rawEdUrisByWork = new Map<string, string[]>();
     const editionUrisToFetch: string[] = [];
 
@@ -199,20 +212,35 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
 
     const result = new Map<
       string,
-      { isbn13s: string[]; coverUrl: string | null; coverUrls: string[]; frTitle: string | null }
+      {
+        isbn13s: string[];
+        coverUrl: string | null;
+        coverUrls: string[];
+        frTitle: string | null;
+        publishYear: string | null;
+        pageCount: number | null;
+        editionRecords: NonNullable<GraphSeriesWork['editionRecords']>;
+      }
     >();
 
     for (const workUri of workUris) {
       const uris = rawEdUrisByWork.get(workUri) ?? [];
-      const frEntries: Array<{ isbns: string[]; cover: string | null; title: string | null }> = [];
-      const otherEntries: Array<{ isbns: string[]; cover: string | null; title: string | null }> = [];
+      type ResolvedEdEntry = {
+        isbns: string[];
+        cover: string | null;
+        title: string | null;
+        publishYear: string | null;
+        pageCount: number | null;
+      };
+      const frEntries: ResolvedEdEntry[] = [];
+      const otherEntries: ResolvedEdEntry[] = [];
 
       for (const u of uris) {
         if (u.startsWith('isbn:')) {
           const norm = isbnUtil.normalizeToIsbn13(u.slice(5));
           if (norm) {
             const bucket = norm.startsWith('9782') || norm.startsWith('97910') ? frEntries : otherEntries;
-            bucket.push({ isbns: [norm], cover: null, title: null });
+            bucket.push({ isbns: [norm], cover: null, title: null, publishYear: null, pageCount: null });
           }
           continue;
         }
@@ -227,11 +255,14 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
         const rawCov = resolveInvImageUrl(ed) ?? null;
         const cover = rawCov && !/\.svg(?:[?#]|$)/i.test(rawCov) && !/wikimedia\.org/i.test(rawCov) ? rawCov : null;
         const title = cleanTitle(firstClaimString(ed, 'wdt:P1476') || '') || null;
+        const publishYear = cleanPublishDate(firstClaimString(ed, 'wdt:P577') || '') || null;
+        const rawPages = firstClaimString(ed, 'wdt:P1104');
+        const pageCount = rawPages && /^\d+$/.test(rawPages) ? parseInt(rawPages, 10) : null;
 
         if (isFrenchEdition(ed, isbns)) {
-          frEntries.push({ isbns, cover, title });
+          frEntries.push({ isbns, cover, title, publishYear, pageCount });
         } else {
-          otherEntries.push({ isbns, cover, title });
+          otherEntries.push({ isbns, cover, title, publishYear, pageCount });
         }
       }
 
@@ -241,14 +272,37 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
 
       const isbn13s: string[] = [];
       const coverUrls: string[] = [];
+      const editionRecords: NonNullable<GraphSeriesWork['editionRecords']> = [];
+      const seenEdIsbn = new Set<string>();
       let frTitle: string | null = null;
+      let earliestYear: number | null = null;
+      let pageCount: number | null = null;
 
       for (const entry of preferred) {
         for (const isbn of entry.isbns) {
           if (!isbn13s.includes(isbn)) isbn13s.push(isbn);
+          if (!seenEdIsbn.has(isbn)) {
+            seenEdIsbn.add(isbn);
+            editionRecords.push({
+              isbn13: isbn,
+              publishYear: entry.publishYear,
+              pageCount: entry.pageCount,
+              coverUrl: entry.cover,
+              source: 'inventaire'
+            });
+          }
         }
         if (entry.cover && !coverUrls.includes(entry.cover)) coverUrls.push(entry.cover);
         if (!frTitle && frEntries.length > 0 && entry.title) frTitle = entry.title;
+        if (entry.publishYear) {
+          const parsedYear = parseInt(entry.publishYear, 10);
+          if (Number.isFinite(parsedYear) && (earliestYear === null || parsedYear < earliestYear)) {
+            earliestYear = parsedYear;
+          }
+        }
+        if (pageCount === null && entry.pageCount !== null) {
+          pageCount = entry.pageCount;
+        }
       }
       // Ajouter aussi les couvertures d'autres éditions si besoin (pour la galerie "Rechercher d'autres couvertures")
       if (frEntries.length > 0) {
@@ -257,7 +311,15 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
         }
       }
 
-      result.set(workUri, { isbn13s, coverUrl: coverUrls[0] ?? null, coverUrls, frTitle });
+      result.set(workUri, {
+        isbn13s,
+        coverUrl: coverUrls[0] ?? null,
+        coverUrls,
+        frTitle,
+        publishYear: earliestYear !== null ? String(earliestYear) : null,
+        pageCount,
+        editionRecords
+      });
     }
 
     return result;
@@ -487,7 +549,9 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
           scriptwriters: creators.scriptwriters,
           illustrators: creators.illustrators,
           colorists: creators.colorists,
-          publishYear: cleanPublishDate(firstClaimString(work, 'wdt:P577') || '') || undefined,
+          publishYear:
+            cleanPublishDate(firstClaimString(work, 'wdt:P577') || '') || resolvedEd?.publishYear || undefined,
+          pageCount: resolvedEd?.pageCount ?? undefined,
           language: isbn13.startsWith('9782') || isbn13.startsWith('97910') ? 'fr' : undefined,
           rawSubjects: [],
           wikidataWorkQid: extractWikidataQid(workUri),
@@ -558,8 +622,13 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
           wikidataQid,
           inventaireUri: workUri,
           authors: authorNames,
+          scriptwriters: creators.scriptwriters,
+          illustrators: creators.illustrators,
+          colorists: creators.colorists,
           isbn13s: resolvedEd?.isbn13s ?? [],
-          publishYear: cleanPublishDate(firstClaimString(work, 'wdt:P577') || '') || null,
+          editionRecords: resolvedEd?.editionRecords ?? [],
+          publishYear: cleanPublishDate(firstClaimString(work, 'wdt:P577') || '') || resolvedEd?.publishYear || null,
+          pageCount: resolvedEd?.pageCount ?? null,
           coverUrl: resolvedEd?.coverUrl ?? safeWorkCover,
           source: 'inventaire'
         });

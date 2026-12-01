@@ -1230,4 +1230,244 @@ describe('Jalon 6 — Séries, Auteurs, Nouveautés & CRON Calendaire Idempotent
     );
     expect(remainingRaw.map((r) => r.id)).toEqual(['alt_rel_ok_2025']);
   });
+
+  it('v1.2.2-dev.2 — fusionne publishYear BnF sur un même ISBN issu d’Inventaire, exécute POST /api/releases/check en job asynchrone 202 (anti-doublon) et enrichit par ISBN un tome sans date', async () => {
+    const localDb = new SqliteDatabaseAdapter(':memory:');
+    applySqlMigrations(localDb, path.resolve(process.cwd(), 'migrations'));
+    const localCoversDir = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-rel-async-'));
+
+    try {
+      const currentYear = new Date().getUTCFullYear();
+      const recentYear = String(currentYear - 1);
+      const currentYearStr = String(currentYear);
+
+      const customConnectors: BibliographicConnectors = {
+        bnf: {
+          async lookupByIsbn(isbn13) {
+            if (isbn13 === '9791036399992') {
+              return {
+                source: 'bnf',
+                isbn13,
+                title: 'Tome 13 (résolu par filet ISBN)',
+                authors: ['Romain Pujol', 'Vincent Caut'],
+                scriptwriters: ['Romain Pujol'],
+                illustrators: ['Vincent Caut'],
+                publisher: 'Bayard jeunesse',
+                publishYear: currentYearStr,
+                pageCount: 48,
+                language: 'fr',
+                rawSubjects: []
+              };
+            }
+            return null;
+          },
+          async searchByEnsembleId(ensId) {
+            if (ensId !== '44264196') return [];
+            return [
+              {
+                title: "Le seul, l'unique",
+                volumeNumber: 5,
+                volumeLabel: '5',
+                bnfEnsembleId: '44264196',
+                authors: ['Romain Pujol', 'Vincent Caut'],
+                isbn13s: ['9782408007454'],
+                editionRecords: [
+                  {
+                    isbn13: '9782408007454',
+                    publisher: 'BD kids',
+                    publishYear: '2018',
+                    pageCount: 48,
+                    source: 'bnf'
+                  }
+                ],
+                publisher: 'BD kids',
+                publishYear: '2018',
+                pageCount: 48,
+                language: 'fr',
+                source: 'bnf'
+              },
+              {
+                title: 'Le roi des surprises',
+                volumeNumber: 12,
+                volumeLabel: '12',
+                bnfEnsembleId: '44264196',
+                authors: ['Romain Pujol', 'Vincent Caut'],
+                isbn13s: ['9791036385155'],
+                editionRecords: [
+                  {
+                    isbn13: '9791036385155',
+                    publisher: 'Bayard jeunesse',
+                    publishYear: recentYear,
+                    pageCount: 48,
+                    source: 'bnf'
+                  }
+                ],
+                publisher: 'Bayard jeunesse',
+                publishYear: recentYear,
+                pageCount: 48,
+                language: 'fr',
+                source: 'bnf'
+              }
+            ];
+          },
+          async sampleByCollectionName() { return []; },
+          async searchByTitleAndAuthor() { return []; }
+        },
+        sudoc: { async lookupByIsbn() { return null; } },
+        inventaire: {
+          async lookupByIsbn() { return null; },
+          async searchSeriesUri(name) {
+            return name.toLowerCase() === 'avni' ? { seriesUri: 'inv:ser_avni', wikidataQid: null } : null;
+          },
+          async fetchSeriesWorks(uri) {
+            if (uri !== 'inv:ser_avni') return [];
+            return [
+              {
+                title: "Le seul, l'unique",
+                volumeNumber: 5,
+                volumeLabel: '5',
+                inventaireUri: 'inv:avni_t5',
+                authors: ['Romain Pujol'],
+                isbn13s: ['9782408007454'],
+                publishYear: null,
+                source: 'inventaire'
+              },
+              {
+                title: 'Le roi des surprises',
+                volumeNumber: 12,
+                volumeLabel: '12',
+                inventaireUri: 'inv:avni_t12',
+                authors: ['Romain Pujol'],
+                isbn13s: ['9791036385155'],
+                publishYear: null,
+                source: 'inventaire'
+              },
+              {
+                title: 'Tome 13 (sans date au graphe)',
+                volumeNumber: 13,
+                volumeLabel: '13',
+                inventaireUri: 'inv:avni_t13',
+                authors: ['Romain Pujol'],
+                isbn13s: ['9791036399992'],
+                publishYear: null,
+                source: 'inventaire'
+              }
+            ];
+          }
+        },
+        wikidata: {
+          async lookupWorkByQid() { return null; },
+          async fetchSeriesWorksByQid() { return []; }
+        },
+        googleBooks: { async lookupByIsbn() { return null; } },
+        openLibrary: { async lookupByIsbn() { return null; } }
+      };
+
+      const localApp = createApp({
+        db: localDb,
+        config: loadServerConfig({ NODE_ENV: 'test', COVERS_DIR: localCoversDir }),
+        connectors: customConnectors
+      });
+
+      try {
+        const reg = await localApp.app.request('/api/auth/register', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            username: 'AvniTester',
+            email: 'avni@biblio.test',
+            password: 'Password123',
+            gdprAccepted: true
+          })
+        });
+        const cookie = extractCookie(reg);
+
+        const created = await localApp.app.request('/api/books/manual', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie },
+          body: JSON.stringify({
+            title: 'Une vie rose bonbon !',
+            authors: ['Romain Pujol', 'Vincent Caut'],
+            seriesName: 'Avni',
+            volumeNumber: 6,
+            oneShot: false,
+            expandSeries: false,
+            isIntegral: false,
+            includedVolumes: [],
+            ownershipStatus: 'owned'
+          })
+        });
+        const { book } = (await created.json()) as { book: { seriesId: string } };
+        localDb.run(
+          'UPDATE series SET bnf_ensemble_ids_json = ?, is_complete_expanded = 1 WHERE id = ?',
+          [JSON.stringify(['44264196']), book.seriesId]
+        );
+
+        // 1. POST /api/releases/check retourne immédiatement 202 + job asynchrone
+        const check1 = await localApp.app.request('/api/releases/check', {
+          method: 'POST',
+          headers: { cookie }
+        });
+        expect(check1.status).toBe(202);
+        const body1 = (await check1.json()) as {
+          ok: boolean;
+          alreadyRunning: boolean;
+          job: { id: string; type: string; status: string; progressTotal: number };
+        };
+        expect(body1.ok).toBe(true);
+        expect(body1.alreadyRunning).toBe(false);
+        expect(body1.job.type).toBe('releases_check');
+        expect(body1.job.status).toBe('pending');
+        expect(body1.job.progressTotal).toBe(1);
+
+        // 2. Un 2e appel immédiat se rattache au même job (anti-doublon foyer)
+        const check2 = await localApp.app.request('/api/releases/check', {
+          method: 'POST',
+          headers: { cookie }
+        });
+        expect(check2.status).toBe(202);
+        const body2 = (await check2.json()) as { alreadyRunning: boolean; job: { id: string } };
+        expect(body2.alreadyRunning).toBe(true);
+        expect(body2.job.id).toBe(body1.job.id);
+
+        // 3. Exécution du job par le worker sur sa voie dédiée `releases_check`
+        const processed = await localApp.worker.processNextJob(['releases_check']);
+        expect(processed).toBe(true);
+
+        const finishedJob = localApp.repos.jobRepo.findJobById(body1.job.id)!;
+        expect(finishedJob.status).toBe('done');
+        expect(finishedJob.progress_done).toBe(1);
+        expect(finishedJob.progress_total).toBe(1);
+        const resultPayload = JSON.parse(finishedJob.result_json || '{}') as {
+          checkedSeriesCount: number;
+          newAlertsCount: number;
+        };
+        expect(resultPayload.checkedSeriesCount).toBe(1);
+        expect(resultPayload.newAlertsCount).toBe(2);
+
+        // 4. Vérifie que mergeGraphWorks a bien fusionné publish_year BnF sur T.5 (2018) et T.12 (recentYear),
+        //    et que le filet de sécurité ISBN a enrichi T.13 (currentYearStr) !
+        const seriesBooks = localApp.repos.catalogRepo.listBooksBySeriesId(book.seriesId);
+        const t5 = seriesBooks.find((b) => b.volume_number === 5);
+        const t12 = seriesBooks.find((b) => b.volume_number === 12);
+        const t13 = seriesBooks.find((b) => b.volume_number === 13);
+        expect(t5?.publish_year).toBe('2018');
+        expect(t12?.publish_year).toBe(recentYear);
+        expect(t12?.publisher).toBe('Bayard jeunesse');
+        expect(t13?.publish_year).toBe(currentYearStr);
+
+        // 5. GET /api/releases remonte uniquement T.12 et T.13 (JAMAIS T.5 de 2018 !)
+        const relRes = await localApp.app.request('/api/releases', { headers: { cookie } });
+        const relBody = (await relRes.json()) as { alerts: Array<{ book: { volumeNumber: number; publishYear: string } }> };
+        const alertedVols = relBody.alerts.map((a) => a.book.volumeNumber).sort((a, b) => a - b);
+        expect(alertedVols).toEqual([12, 13]);
+      } finally {
+        localApp.cronScheduler.stop();
+        localApp.worker.stop();
+      }
+    } finally {
+      localDb.close();
+      fs.rmSync(localCoversDir, { recursive: true, force: true });
+    }
+  });
 });

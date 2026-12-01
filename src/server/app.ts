@@ -315,6 +315,9 @@ export function createApp(options: CreateAppOptions) {
     seriesGraphService,
     mailSender,
     webPushSender,
+    jobRepo,
+    onJobEnqueued: () => worker.nudge(),
+    onJobChanged: (row) => worker.notifyJobRow(row),
     dnsLookup: options.dnsLookup,
     onSsrfBlocked: (info) => {
       securityMonitorRef?.recordEvent({
@@ -673,6 +676,24 @@ export function createApp(options: CreateAppOptions) {
       forceRefresh: true
     });
     return { result: res, total: 1 };
+  });
+
+  worker.registerHandler('releases_check', async ({ job, payload, reportProgress, isCancelled }) => {
+    const libraryId = typeof payload.libraryId === 'string' ? payload.libraryId : (job.library_id ?? '');
+    if (!libraryId) {
+      return { result: { checkedSeriesCount: 0, newAlertsCount: 0 }, total: 0, done: 0 };
+    }
+    const outcome = await notificationService.checkReleasesForLibrary(libraryId, new Date(), {
+      isCancelled,
+      onProgress: (done, total, currentSeriesName) => {
+        reportProgress(done, total, currentSeriesName ? { currentSeriesName } : undefined);
+      }
+    });
+    return {
+      result: outcome,
+      total: outcome.checkedSeriesCount,
+      done: outcome.checkedSeriesCount
+    };
   });
 
   const api = createApiRouter({

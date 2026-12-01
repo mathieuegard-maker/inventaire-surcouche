@@ -100,8 +100,12 @@ export const CATALOG_LANE_TYPES: BackgroundJobType[] = [
   'book_enrich'
 ];
 
+export const RELEASES_LANE_TYPES: BackgroundJobType[] = [
+  'releases_check'
+];
+
 export interface WorkerLaneConfig {
-  name: 'interactive' | 'import' | 'catalog';
+  name: 'interactive' | 'import' | 'catalog' | 'releases';
   types: BackgroundJobType[];
   maxConcurrency: number;
   /** Si true, au plus 1 job actif à la fois par `user_id` sur cette voie (évite qu'un seul utilisateur monopolise tous les slots). */
@@ -126,6 +130,12 @@ export const WORKER_LANES: readonly WorkerLaneConfig[] = [
     types: CATALOG_LANE_TYPES,
     maxConcurrency: 1,
     maxOnePerUser: false
+  },
+  {
+    name: 'releases',
+    types: RELEASES_LANE_TYPES,
+    maxConcurrency: 2,
+    maxOnePerUser: true
   }
 ] as const;
 

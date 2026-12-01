@@ -188,7 +188,23 @@ const activeBanner = computed<BannerItem | null>(() => {
       };
     }
 
-    // 4. Enrichissement / expansion / couvertures de série en cours
+    // 4. Vérification asynchrone des nouveautés en cours
+    const releasesJob = jobsStore.activeReleasesCheckJob;
+    if (releasesJob && (releasesJob.status === 'running' || releasesJob.status === 'pending')) {
+      const total = Math.max(1, releasesJob.progressTotal);
+      return {
+        kind: 'job',
+        tone: 'info',
+        spinning: releasesJob.status === 'running',
+        to: '/releases',
+        text:
+          releasesJob.status === 'running'
+            ? t('app.releasesCheckBanner', { done: releasesJob.progressDone, total })
+            : t('app.releasesCheckQueuedBanner')
+      };
+    }
+
+    // 5. Enrichissement / expansion / couvertures de série en cours
     const seriesJob = jobsStore.activeSeriesEnrichJob;
     if (seriesJob && (seriesJob.status === 'running' || seriesJob.status === 'pending')) {
       const total = Math.max(1, seriesJob.progressTotal);

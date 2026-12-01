@@ -4,14 +4,16 @@
 import crypto from 'node:crypto';
 import { annotateIntegralCoverage } from '../../shared/bibliographic/integral.util';
 import { escapeHtml } from '../../shared/utils/sanitize.util';
-import type { BookView, NotificationChannel, NotificationFrequency } from '../../shared/types/domain.types';
+import type { BackgroundJobView, BookView, NotificationChannel, NotificationFrequency } from '../../shared/types/domain.types';
 import { assertSafeWebPushEndpoint, type DnsLookupFn } from '../utils/ssrf-guard.util';
 import type { ServerConfig } from '../config';
 import type { MailSender } from '../connectors/resend.connector';
 import type { WebPushSender } from '../connectors/webpush.connector';
 import type { CatalogRepository } from '../repositories/catalog.repo';
+import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import type { NotificationRepository } from '../repositories/notification.repo';
+import { mapJobRowToView } from '../workers/background-worker';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { SeriesGraphService } from './acquisition/series-graph.service';
 
@@ -116,6 +118,9 @@ export class NotificationService {
   private readonly seriesGraphService: SeriesGraphService;
   private readonly mailSender: MailSender;
   private readonly webPushSender: WebPushSender;
+  private readonly jobRepo?: JobRepository;
+  private readonly onJobEnqueued?: () => void;
+  private readonly onJobChanged?: (row: BackgroundJobRow) => void;
   private readonly dnsLookup?: DnsLookupFn;
   private readonly onSsrfBlocked?: (info: { url: string; userId: string; clientIp: string; route: string }) => void;
 
@@ -128,6 +133,9 @@ export class NotificationService {
     seriesGraphService: SeriesGraphService;
     mailSender: MailSender;
     webPushSender: WebPushSender;
+    jobRepo?: JobRepository;
+    onJobEnqueued?: () => void;
+    onJobChanged?: (row: BackgroundJobRow) => void;
     dnsLookup?: DnsLookupFn;
     onSsrfBlocked?: (info: { url: string; userId: string; clientIp: string; route: string }) => void;
   }) {
@@ -139,8 +147,68 @@ export class NotificationService {
     this.seriesGraphService = deps.seriesGraphService;
     this.mailSender = deps.mailSender;
     this.webPushSender = deps.webPushSender;
+    this.jobRepo = deps.jobRepo;
+    this.onJobEnqueued = deps.onJobEnqueued;
+    this.onJobChanged = deps.onJobChanged;
     this.dnsLookup = deps.dnsLookup;
     this.onSsrfBlocked = deps.onSsrfBlocked;
+  }
+
+  private collectFollowedSeriesIds(libraryId: string): {
+    followedSeriesIds: Set<string>;
+    firstFollowedAtBySeries: Map<string, string>;
+    ownedViews: BookView[];
+  } {
+    const libRows = this.libraryRepo.listLibraryBooks(libraryId);
+    const ownedRows = libRows.filter((r) => r.status === 'owned' && !r.deleted_at);
+
+    const followedSeriesIds = new Set<string>();
+    const firstFollowedAtBySeries = new Map<string, string>();
+    const ownedViews: BookView[] = [];
+
+    for (const lr of ownedRows) {
+      const br = this.catalogRepo.findBookById(lr.book_id);
+      if (!br) continue;
+      const mv = this.ingestionService.buildMergedBookView(br, lr);
+      ownedViews.push(mv);
+      if (mv.seriesId && !mv.hiddenSeriesIds.includes(mv.seriesId)) {
+        followedSeriesIds.add(mv.seriesId);
+        const prev = firstFollowedAtBySeries.get(mv.seriesId);
+        const addedAt = lr.added_at || lr.updated_at;
+        if (!prev || addedAt < prev) {
+          firstFollowedAtBySeries.set(mv.seriesId, addedAt);
+        }
+      }
+    }
+
+    return { followedSeriesIds, firstFollowedAtBySeries, ownedViews };
+  }
+
+  /**
+   * Met en file un job asynchrone `releases_check` pour vérifier toutes les séries suivies du foyer
+   * sans jamais subir de timeout HTTP/Cloudflare (anti-doublon par foyer).
+   */
+  enqueueReleaseCheckJob(userId: string, libraryId: string): { job: BackgroundJobView; alreadyRunning: boolean } {
+    if (!this.jobRepo) {
+      throw new Error('JobRepository requis pour enqueueReleaseCheckJob.');
+    }
+    const existing = this.jobRepo.findActiveJobByTypeAndPayloadKey('releases_check', `"libraryId":"${libraryId}"`);
+    if (existing) {
+      return { job: mapJobRowToView(existing), alreadyRunning: true };
+    }
+    const { followedSeriesIds } = this.collectFollowedSeriesIds(libraryId);
+    const created = this.jobRepo.createJob({
+      id: `job_${crypto.randomBytes(6).toString('hex')}`,
+      type: 'releases_check',
+      userId,
+      libraryId,
+      payload: { libraryId },
+      progressTotal: followedSeriesIds.size,
+      now: new Date().toISOString()
+    });
+    this.onJobChanged?.(created);
+    this.onJobEnqueued?.();
+    return { job: mapJobRowToView(created), alreadyRunning: false };
   }
 
   getPrefs(userId: string): NotificationPrefsView {
@@ -300,46 +368,43 @@ export class NotificationService {
    */
   async checkReleasesForLibrary(
     libraryId: string,
-    nowDate = new Date()
-  ): Promise<{ checkedSeriesCount: number; newAlertsCount: number }> {
-    const libRows = this.libraryRepo.listLibraryBooks(libraryId);
-    const ownedRows = libRows.filter((r) => r.status === 'owned' && !r.deleted_at);
-
-    const followedSeriesIds = new Set<string>();
-    const firstFollowedAtBySeries = new Map<string, string>();
-    const ownedViews: BookView[] = [];
-
-    for (const lr of ownedRows) {
-      const br = this.catalogRepo.findBookById(lr.book_id);
-      if (!br) continue;
-      const mv = this.ingestionService.buildMergedBookView(br, lr);
-      ownedViews.push(mv);
-      if (mv.seriesId && !mv.hiddenSeriesIds.includes(mv.seriesId)) {
-        followedSeriesIds.add(mv.seriesId);
-        const prev = firstFollowedAtBySeries.get(mv.seriesId);
-        const addedAt = lr.added_at || lr.updated_at;
-        if (!prev || addedAt < prev) {
-          firstFollowedAtBySeries.set(mv.seriesId, addedAt);
-        }
-      }
+    nowDate = new Date(),
+    options?: {
+      onProgress?: (done: number, total: number, currentSeriesName?: string) => void;
+      isCancelled?: () => boolean;
     }
+  ): Promise<{ checkedSeriesCount: number; newAlertsCount: number }> {
+    const { followedSeriesIds, firstFollowedAtBySeries, ownedViews } = this.collectFollowedSeriesIds(libraryId);
 
     const ownedIntegrals = ownedViews.filter((b) => b.isIntegral && b.includedVolumes.length > 0);
     let newAlertsCount = 0;
+    let checkedSeriesCount = 0;
+    const totalSeries = followedSeriesIds.size;
     const now = nowDate.toISOString();
 
+    options?.onProgress?.(0, totalSeries);
+
     for (const seriesId of followedSeriesIds) {
+      if (options?.isCancelled?.()) break;
+
       const seriesBefore = this.catalogRepo.findSeriesById(seriesId);
+      const currentSeriesName = seriesBefore?.canonical_name ?? undefined;
+      options?.onProgress?.(checkedSeriesCount, totalSeries, currentSeriesName);
+
       const wasAlreadyExpanded = Boolean(seriesBefore && seriesBefore.is_complete_expanded === 1);
       const lastCheckedBeforeMs = seriesBefore?.last_checked_at
         ? new Date(seriesBefore.last_checked_at).getTime()
         : NaN;
       const bookIdsBefore = new Set(this.catalogRepo.listBooksBySeriesId(seriesId).map((b) => b.id));
 
-      await this.seriesGraphService.expandSeriesByGraph(seriesId);
+      await this.seriesGraphService.expandSeriesByGraph(seriesId, { isCancelled: options?.isCancelled });
+
+      if (options?.isCancelled?.()) break;
 
       // Le 1er enrichissement établit la baseline des tomes déjà existants : ce ne sont pas des nouveautés !
       if (!wasAlreadyExpanded) {
+        checkedSeriesCount++;
+        options?.onProgress?.(checkedSeriesCount, totalSeries, currentSeriesName);
         continue;
       }
 
@@ -364,10 +429,17 @@ export class NotificationService {
 
       const firstFollowedAt = firstFollowedAtBySeries.get(seriesId) ?? null;
       const graceThresholdMs = firstFollowedAt ? new Date(firstFollowedAt).getTime() + 5 * 60 * 1000 : null;
+      let fallbackIsbnEnrichCount = 0;
 
-      for (const candidate of annotated) {
-        // Règle d'éligibilité complète (non possédé, non intégrale, Couche 3 intacte, FR, année [N-1..N+1])
-        if (!isEligibleReleaseBook(candidate, seriesId, nowDate)) continue;
+      for (const rawCandidate of annotated) {
+        if (options?.isCancelled?.()) break;
+        let candidate = rawCandidate;
+
+        // Pré-filtrage rapide hors année (évite tout appel réseau inutile sur les tomes possédés, intégrales, etc.)
+        if (candidate.ownershipStatus === 'owned' || candidate.ownedViaIntegral) continue;
+        if (candidate.isIntegral || RELEASE_INTEGRAL_TITLE_RE.test(candidate.title)) continue;
+        if (candidate.seriesId !== seriesId || candidate.hiddenSeriesIds.includes(seriesId)) continue;
+        if (!isFrenchOrUnspecifiedLanguage(candidate.language)) continue;
         // On alerte uniquement sur les tomes suivants (> maxOwnedVol) ou sans numéro
         if (maxOwnedVol > 0 && candidate.volumeNumber !== null && candidate.volumeNumber <= maxOwnedVol) {
           continue;
@@ -385,6 +457,29 @@ export class NotificationService {
           continue;
         }
 
+        // Filet de sécurité : si un tome nouvellement découvert a un ISBN mais toujours pas d'année après le graphe,
+        // tente une résolution ISBN unitaire (BnF / SUDOC / Google Books) avant de trancher son éligibilité.
+        if (newlyDiscoveredNow && !candidate.publishYear && candidate.primaryIsbn13 && fallbackIsbnEnrichCount < 5) {
+          fallbackIsbnEnrichCount++;
+          try {
+            await this.ingestionService.enrichExistingBookByIsbn(candidate.id, candidate.primaryIsbn13);
+            const refreshedRow = this.catalogRepo.findBookById(candidate.id);
+            if (refreshedRow) {
+              const refreshedMerged = this.ingestionService.buildMergedBookView(
+                refreshedRow,
+                this.libraryRepo.findLibraryBook(libraryId, refreshedRow.id)
+              );
+              const [refreshedAnnotated] = annotateIntegralCoverage([refreshedMerged], ownedIntegrals);
+              candidate = refreshedAnnotated;
+            }
+          } catch {
+            // best-effort : si l'enrichissement échoue, la règle d'éligibilité suit son cours
+          }
+        }
+
+        // Règle d'éligibilité complète (incluant la date récente [N-1..N+1])
+        if (!isEligibleReleaseBook(candidate, seriesId, nowDate)) continue;
+
         const inserted = this.notifRepo.createAlertIfAbsent({
           id: `alt_${crypto.randomBytes(6).toString('hex')}`,
           libraryId,
@@ -394,12 +489,15 @@ export class NotificationService {
         });
         if (inserted) newAlertsCount++;
       }
+
+      checkedSeriesCount++;
+      options?.onProgress?.(checkedSeriesCount, totalSeries, currentSeriesName);
     }
 
     // Auto-nettoyage des éventuelles alertes obsolètes du foyer (ex. ancien millésime ou série supprimée)
     this.listActiveReleaseAlerts(libraryId, nowDate);
 
-    return { checkedSeriesCount: followedSeriesIds.size, newAlertsCount };
+    return { checkedSeriesCount, newAlertsCount };
   }
 
   dismissAlerts(libraryId: string, alertId?: string): { dismissedCount: number } {

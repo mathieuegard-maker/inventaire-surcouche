@@ -1,6 +1,6 @@
 <!-- src/client/views/ReleasesView.vue -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { RefreshCw } from '@lucide/vue';
 import BookCard from '../components/books/BookCard.vue';
@@ -10,6 +10,7 @@ import PaginationBar from '../components/base/PaginationBar.vue';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
+import { useJobsStore } from '../stores/jobs.store';
 import { useUiStore } from '../stores/ui.store';
 import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
 import {
@@ -18,7 +19,7 @@ import {
   extractFilterFacets,
   type CompositeListFilters
 } from '../../shared/bibliographic/list-filter.util';
-import type { BookView } from '../../shared/types/domain.types';
+import type { BackgroundJobView, BookView } from '../../shared/types/domain.types';
 import { t } from '../../shared/locales';
 
 interface ReleaseAlertItem {
@@ -32,16 +33,54 @@ interface ReleaseAlertItem {
 const router = useRouter();
 const libraryStore = useLibraryStore();
 const authStore = useAuthStore();
+const jobsStore = useJobsStore();
 const uiStore = useUiStore();
 
 const loading = ref(true);
-const checking = ref(false);
+const submittingCheck = ref(false);
+const trackedJobId = ref<string | null>(null);
 const alerts = ref<ReleaseAlertItem[]>([]);
 const filters = ref<CompositeListFilters>(createEmptyListFilters());
 const sortBy = ref<'dateDesc' | 'dateAsc' | 'alphaAsc' | 'alphaDesc'>('dateDesc');
 const page = ref(1);
 const pageSize = ref(20);
 const selectedBookIds = ref<Set<string>>(new Set());
+let fallbackPollTimer: ReturnType<typeof setInterval> | null = null;
+
+const activeCheckJob = computed(() => jobsStore.activeReleasesCheckJob);
+const checking = computed(() => submittingCheck.value || Boolean(activeCheckJob.value));
+
+const checkProgressPercent = computed(() => {
+  const job = activeCheckJob.value;
+  if (!job || job.progressTotal <= 0) return 0;
+  return Math.min(100, Math.round((job.progressDone / job.progressTotal) * 100));
+});
+
+const checkCurrentSeriesName = computed(() => {
+  const res = activeCheckJob.value?.result;
+  if (res && typeof res === 'object' && typeof (res as { currentSeriesName?: unknown }).currentSeriesName === 'string') {
+    return (res as { currentSeriesName: string }).currentSeriesName;
+  }
+  return '';
+});
+
+function stopFallbackPolling(): void {
+  if (fallbackPollTimer) {
+    clearInterval(fallbackPollTimer);
+    fallbackPollTimer = null;
+  }
+}
+
+function ensureFallbackPolling(): void {
+  if (fallbackPollTimer) return;
+  fallbackPollTimer = setInterval(() => {
+    if (!jobsStore.isStreamConnected && activeCheckJob.value) {
+      void jobsStore.refreshJobs();
+    } else if (!activeCheckJob.value) {
+      stopFallbackPolling();
+    }
+  }, 4000);
+}
 
 const sortOptions = computed(() => [
   { value: 'dateDesc', label: t('releases.sortDateDesc') },
@@ -75,21 +114,76 @@ async function loadAlerts(): Promise<void> {
 }
 
 async function handleCheckNow(): Promise<void> {
-  checking.value = true;
+  if (checking.value) return;
+  submittingCheck.value = true;
   try {
-    const res = await apiRequest<{ ok: true; newAlertsCount: number; alerts: ReleaseAlertItem[] }>(
+    const res = await apiRequest<{ ok: true; job: BackgroundJobView; alreadyRunning: boolean }>(
       '/api/releases/check',
       { method: 'POST' }
     );
-    alerts.value = res.alerts;
-    syncUnreadCount(res.alerts.length);
-    uiStore.pushToast(t('releases.checkedToast', { count: res.newAlertsCount }), 'success');
+    trackedJobId.value = res.job.id;
+    jobsStore.upsertJob(res.job);
+    const current = jobsStore.jobs.find((j) => j.id === res.job.id) ?? res.job;
+    if (current.status === 'done') {
+      trackedJobId.value = null;
+      const outcome =
+        current.result && typeof current.result === 'object'
+          ? (current.result as { newAlertsCount?: number })
+          : null;
+      await loadAlerts();
+      uiStore.pushToast(t('releases.checkedToast', { count: outcome?.newAlertsCount ?? 0 }), 'success');
+    } else if (current.status === 'error') {
+      trackedJobId.value = null;
+      uiStore.pushToast(current.errorMessage || t('releases.checkErrorToast'), 'danger');
+    } else {
+      ensureFallbackPolling();
+      if (res.alreadyRunning) {
+        uiStore.pushToast(t('releases.checkAlreadyRunningToast'), 'info');
+      }
+    }
   } catch (err) {
     uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
   } finally {
-    checking.value = false;
+    submittingCheck.value = false;
   }
 }
+
+watch(
+  () => {
+    const job = trackedJobId.value
+      ? jobsStore.jobs.find((j) => j.id === trackedJobId.value) ?? jobsStore.latestReleasesCheckJob
+      : jobsStore.latestReleasesCheckJob;
+    return job ? `${job.id}:${job.status}` : '';
+  },
+  async (nextKey, prevKey) => {
+    if (!nextKey || nextKey === prevKey) return;
+    const job = trackedJobId.value
+      ? jobsStore.jobs.find((j) => j.id === trackedJobId.value) ?? jobsStore.latestReleasesCheckJob
+      : jobsStore.latestReleasesCheckJob;
+    if (!job) return;
+
+    if (job.status === 'pending' || job.status === 'running') {
+      trackedJobId.value = job.id;
+      ensureFallbackPolling();
+      return;
+    }
+
+    if (trackedJobId.value === job.id) {
+      stopFallbackPolling();
+      trackedJobId.value = null;
+      if (job.status === 'done') {
+        const res =
+          job.result && typeof job.result === 'object'
+            ? (job.result as { newAlertsCount?: number })
+            : null;
+        await loadAlerts();
+        uiStore.pushToast(t('releases.checkedToast', { count: res?.newAlertsCount ?? 0 }), 'success');
+      } else if (job.status === 'error') {
+        uiStore.pushToast(job.errorMessage || t('releases.checkErrorToast'), 'danger');
+      }
+    }
+  }
+);
 
 async function dismissOne(alertId: string): Promise<void> {
   await apiRequest('/api/releases/dismiss', { method: 'POST', body: { alertId } });
@@ -182,8 +276,16 @@ function openBook(bookId: string): void {
   void router.push(`/book/${encodeURIComponent(bookId)}`);
 }
 
-onMounted(() => {
-  void loadAlerts();
+onMounted(async () => {
+  await Promise.all([loadAlerts(), jobsStore.refreshJobs()]);
+  if (activeCheckJob.value) {
+    trackedJobId.value = activeCheckJob.value.id;
+    ensureFallbackPolling();
+  }
+});
+
+onBeforeUnmount(() => {
+  stopFallbackPolling();
 });
 </script>
 
@@ -193,7 +295,7 @@ onMounted(() => {
       <h1>{{ t('releases.title') }}</h1>
       <div class="ds-row">
         <button type="button" class="ds-btn ds-btn--primary ds-btn--sm" :disabled="checking" @click="handleCheckNow">
-          <RefreshCw :size="15" aria-hidden="true" />
+          <RefreshCw :size="15" :class="{ 'releases-spin': checking }" aria-hidden="true" />
           <span>{{ checking ? t('releases.checkingBtn') : t('releases.checkNowBtn') }}</span>
         </button>
         <button
@@ -205,6 +307,31 @@ onMounted(() => {
           {{ t('releases.dismissAllBtn') }}
         </button>
       </div>
+    </div>
+
+    <div v-if="activeCheckJob" class="ds-card ds-stack releases-progress-card" role="status" aria-live="polite">
+      <div class="releases-progress-meta">
+        <span>
+          {{
+            activeCheckJob.progressTotal > 0
+              ? t('releases.checkProgress', { done: activeCheckJob.progressDone, total: activeCheckJob.progressTotal })
+              : t('releases.checkProgressQueued')
+          }}
+        </span>
+        <span v-if="activeCheckJob.progressTotal > 0" class="ds-text-muted">{{ checkProgressPercent }} %</span>
+      </div>
+      <div
+        class="releases-progress-bar"
+        role="progressbar"
+        :aria-valuenow="checkProgressPercent"
+        aria-valuemin="0"
+        aria-valuemax="100"
+      >
+        <div class="releases-progress-bar__fill" :style="{ width: `${checkProgressPercent}%` }" />
+      </div>
+      <p v-if="checkCurrentSeriesName" class="ds-text-muted releases-progress-series">
+        {{ t('releases.checkProgressSeries', { series: checkCurrentSeriesName }) }}
+      </p>
     </div>
 
     <ListControlBar
@@ -258,3 +385,51 @@ onMounted(() => {
     />
   </section>
 </template>
+
+<style scoped>
+.releases-progress-card {
+  gap: var(--space-2);
+}
+
+.releases-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.releases-progress-bar {
+  height: 8px;
+  width: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.releases-progress-bar__fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+  transition: width 0.25s ease;
+}
+
+.releases-progress-series {
+  margin: 0;
+  font-size: var(--text-xs);
+}
+
+.releases-spin {
+  animation: releases-rotate 1s linear infinite;
+}
+
+@keyframes releases-rotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

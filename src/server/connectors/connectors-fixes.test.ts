@@ -310,6 +310,95 @@ describe('Connecteurs V2 — Corrections terrain (Inventaire, Gemini)', () => {
     expect(works[0].coverUrl).toBe('https://inventaire.io/img/entities/a4d2420302179f38af46ac5a1c3d22b6c749ffae');
   });
 
+  it('v1.2.2-dev.2 — extrait wdt:P577 (année la plus ancienne hors réimpression) et P1104 depuis les éditions FR Inventaire dans fetchSeriesWorks', async () => {
+    const mockFetch = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      const url = String(input);
+      if (url.includes('property=wdt:P179') && url.includes('inv%3Aser_avni')) {
+        return new Response(JSON.stringify({ uris: ['inv:work_t2', 'inv:work_t12'] }), { status: 200 });
+      }
+      if (url.includes('property=wdt:P629') && url.includes('inv%3Awork_t2')) {
+        return new Response(JSON.stringify({ uris: ['inv:ed_t2_reprint', 'inv:ed_t2_orig'] }), { status: 200 });
+      }
+      if (url.includes('property=wdt:P629') && url.includes('inv%3Awork_t12')) {
+        return new Response(JSON.stringify({ uris: ['inv:ed_t12_2025'] }), { status: 200 });
+      }
+      if (url.includes('action=by-uris') && url.includes('inv%3Awork_t2')) {
+        return new Response(
+          JSON.stringify({
+            entities: {
+              'inv:work_t2': {
+                uri: 'inv:work_t2',
+                type: 'work',
+                labels: { fr: 'Un super-copain !' },
+                claims: { 'wdt:P1545': ['2'] }
+              },
+              'inv:work_t12': {
+                uri: 'inv:work_t12',
+                type: 'work',
+                labels: { fr: 'Le roi des surprises' },
+                claims: { 'wdt:P1545': ['12'] }
+              }
+            }
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('action=by-uris') && url.includes('inv%3Aed_t2_orig')) {
+        return new Response(
+          JSON.stringify({
+            entities: {
+              'inv:ed_t2_reprint': {
+                uri: 'inv:ed_t2_reprint',
+                type: 'edition',
+                claims: {
+                  'wdt:P407': ['wd:Q150'],
+                  'wdt:P212': ['979-10-363-7257-5'],
+                  'wdt:P577': ['2024-03-01'],
+                  'wdt:P1104': ['48']
+                }
+              },
+              'inv:ed_t2_orig': {
+                uri: 'inv:ed_t2_orig',
+                type: 'edition',
+                claims: {
+                  'wdt:P407': ['wd:Q150'],
+                  'wdt:P212': ['978-2-7459-6849-4'],
+                  'wdt:P577': ['2015-05-20'],
+                  'wdt:P1104': ['48']
+                }
+              },
+              'inv:ed_t12_2025': {
+                uri: 'inv:ed_t12_2025',
+                type: 'edition',
+                claims: {
+                  'wdt:P407': ['wd:Q150'],
+                  'wdt:P212': ['979-10-363-8515-5'],
+                  'wdt:P577': ['2025-10-08'],
+                  'wdt:P1104': ['48']
+                }
+              }
+            }
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const http = new HttpClient({ fetchImpl: mockFetch as typeof fetch });
+    const inv = createInventaireConnector(http);
+    const works = await inv.fetchSeriesWorks('inv:ser_avni');
+
+    expect(works).toHaveLength(2);
+    const t2 = works.find((w) => w.volumeNumber === 2)!;
+    const t12 = works.find((w) => w.volumeNumber === 12)!;
+    // Prend l'année d'origine 2015 plutôt que la réimpression 2024 !
+    expect(t2.publishYear).toBe('2015');
+    expect(t2.pageCount).toBe(48);
+    expect(t12.publishYear).toBe('2025');
+    expect(t12.editionRecords?.find((e) => e.isbn13 === '9791036385155')?.publishYear).toBe('2025');
+  });
+
   it('ne coupe pas le circuit-breaker HttpClient sur des 404 normaux, mais protège bien sur 503 répétés', async () => {
     let statusToReturn = 404;
     const mockFetch = vi.fn(async () => new Response('', { status: statusToReturn }));

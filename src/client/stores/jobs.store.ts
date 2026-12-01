@@ -67,6 +67,14 @@ export const useJobsStore = defineStore('jobs', () => {
     jobs.value.find((j) => j.type === 'collection_import' && (j.status === 'pending' || j.status === 'running')) ?? null
   );
 
+  const latestReleasesCheckJob = computed(() =>
+    jobs.value.find((j) => j.type === 'releases_check') ?? null
+  );
+
+  const activeReleasesCheckJob = computed(() =>
+    jobs.value.find((j) => j.type === 'releases_check' && (j.status === 'pending' || j.status === 'running')) ?? null
+  );
+
   // Priorise TOUJOURS un job réellement en cours (`running`) avant un job en attente (`pending` à 0/N)
   const activeSeriesEnrichJob = computed(() => {
     const running = jobs.value.find(
@@ -86,8 +94,20 @@ export const useJobsStore = defineStore('jobs', () => {
 
   function upsertJob(incoming: BackgroundJobView): void {
     const idx = jobs.value.findIndex((j) => j.id === incoming.id);
-    const prevStatus = idx >= 0 ? jobs.value[idx].status : null;
-    const prevDone = idx >= 0 ? jobs.value[idx].progressDone : 0;
+    const prevJob = idx >= 0 ? jobs.value[idx] : null;
+    const prevStatus = prevJob ? prevJob.status : null;
+    const prevDone = prevJob ? prevJob.progressDone : 0;
+
+    // Évite qu'une réponse HTTP 202 légèrement en retard n'écrase un état plus avancé déjà reçu via SSE
+    const isTerminal = (s: BackgroundJobView['status']) => s === 'done' || s === 'error' || s === 'cancelled';
+    if (
+      prevJob &&
+      ((isTerminal(prevJob.status) && !isTerminal(incoming.status)) ||
+        (prevJob.status === 'running' && incoming.status === 'pending'))
+    ) {
+      return;
+    }
+
     if (idx >= 0) {
       jobs.value[idx] = incoming;
     } else {
@@ -124,7 +144,8 @@ export const useJobsStore = defineStore('jobs', () => {
     } else if (
       (incoming.type === 'series_expand' ||
         incoming.type === 'series_enrich_volumes' ||
-        incoming.type === 'series_apply_edition_covers') &&
+        incoming.type === 'series_apply_edition_covers' ||
+        incoming.type === 'releases_check') &&
       incoming.status === 'done' &&
       prevStatus !== 'done'
     ) {
@@ -207,7 +228,8 @@ export const useJobsStore = defineStore('jobs', () => {
                     j.type === 'series_expand' ||
                     j.type === 'series_enrich_volumes' ||
                     j.type === 'series_apply_edition_covers' ||
-                    j.type === 'collection_import')
+                    j.type === 'collection_import' ||
+                    j.type === 'releases_check')
               )
               .map((j) => j.id)
           );
@@ -275,6 +297,8 @@ export const useJobsStore = defineStore('jobs', () => {
     activeSeriesBatchCommitJob,
     latestCollectionImportJob,
     activeCollectionImportJob,
+    latestReleasesCheckJob,
+    activeReleasesCheckJob,
     activeSeriesEnrichJob,
     isStreamConnected,
     upsertJob,

@@ -54,11 +54,10 @@ export function createReleasesRoutes(deps: {
     return c.json({ ok: true, alerts });
   });
 
-  router.post('/check', checkLimiter, async (c) => {
+  router.post('/check', checkLimiter, (c) => {
     const auth = c.get('auth')!;
-    const outcome = await deps.notificationService.checkReleasesForLibrary(auth.libraryId);
-    const alerts = deps.notificationService.listActiveReleaseAlerts(auth.libraryId);
-    return c.json({ ok: true, ...outcome, alerts });
+    const { job, alreadyRunning } = deps.notificationService.enqueueReleaseCheckJob(auth.userId, auth.libraryId);
+    return c.json({ ok: true, job, alreadyRunning }, 202);
   });
 
   router.post('/dismiss', zValidator('json', dismissReleaseSchema), (c) => {
