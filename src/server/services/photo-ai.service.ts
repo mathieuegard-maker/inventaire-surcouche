@@ -4,14 +4,16 @@
 import crypto from 'node:crypto';
 import { hammingDistanceHex } from '../../shared/bibliographic/cover-dhash.util';
 import { parseIncludedVolumeNumbers } from '../../shared/bibliographic/integral.util';
+import { isbnUtil } from '../../shared/bibliographic/isbn.util';
 import { stripGenericRelevanceWords } from '../../shared/bibliographic/search-query.util';
 import {
   normalizeSeriesNumber,
   normalizeTextKey,
   tokenOverlapRatio
 } from '../../shared/bibliographic/text-normalize.util';
-import type { BackgroundJobView, OwnershipStatus } from '../../shared/types/domain.types';
+import type { BackgroundJobView, JobCancelMode, OwnershipStatus } from '../../shared/types/domain.types';
 import type { ServerConfig } from '../config';
+import type { DatabaseAdapter } from '../db/database.adapter';
 import type { BibliographicConnectors } from '../connectors/types';
 import type { GeminiConnector, GeminiExtractedBookHint } from '../connectors/gemini.connector';
 import type { CatalogRepository } from '../repositories/catalog.repo';
@@ -67,6 +69,8 @@ export interface PhotoJobResultPayload {
   previewUrl: string | null;
   notifyOnComplete?: boolean;
   committedAt?: string | null;
+  stoppedEarly?: boolean;
+  cancelMode?: JobCancelMode;
   items: PhotoJobItem[];
 }
 
@@ -88,6 +92,7 @@ function isTiltedSpineHint(hint: GeminiExtractedBookHint | undefined): boolean {
 }
 
 export class PhotoAiService {
+  private readonly db?: DatabaseAdapter;
   private readonly config: ServerConfig;
   private readonly gemini: GeminiConnector;
   private readonly userRepo: UserRepository;
@@ -124,6 +129,7 @@ export class PhotoAiService {
   }) => void;
 
   constructor(deps: {
+    db?: DatabaseAdapter;
     config: ServerConfig;
     gemini: GeminiConnector;
     connectors: BibliographicConnectors;
@@ -160,6 +166,7 @@ export class PhotoAiService {
       clientIp: string;
     }) => void;
   }) {
+    this.db = deps.db;
     this.config = deps.config;
     this.gemini = deps.gemini;
     this.userRepo = deps.userRepo;
@@ -481,7 +488,9 @@ export class PhotoAiService {
   /**
    * Exécution serveur dans le BackgroundWorker : OCR Gemini -> Résolution BnF -> Statuts Foyer -> Mise à jour SSE.
    */
-  async executePhotoOcrJob(ctx: JobHandlerContext): Promise<{ result: PhotoJobResultPayload; total: number }> {
+  async executePhotoOcrJob(
+    ctx: JobHandlerContext
+  ): Promise<{ result: PhotoJobResultPayload; total: number; done?: number }> {
     const mode: 'auto' | 'shelf' | 'cover' =
       ctx.payload.mode === 'cover' ? 'cover' : ctx.payload.mode === 'shelf' ? 'shelf' : 'auto';
     const notifyOnComplete = Boolean(ctx.payload.notifyOnComplete);
@@ -489,6 +498,24 @@ export class PhotoAiService {
     let mimeType = typeof ctx.payload.mimeType === 'string' ? ctx.payload.mimeType : 'image/webp';
     const previewCoverKey = typeof ctx.payload.previewCoverKey === 'string' ? ctx.payload.previewCoverKey : null;
     const libraryId = ctx.job.library_id ?? '';
+    const isStopped = (): boolean => Boolean(ctx.isCancelled?.() || ctx.getCancelMode?.());
+
+    if (isStopped()) {
+      return {
+        result: {
+          mode,
+          previewCoverKey,
+          previewUrl: previewCoverKey ? `/api/jobs/photo/${encodeURIComponent(ctx.job.id)}/preview` : null,
+          notifyOnComplete,
+          committedAt: null,
+          stoppedEarly: true,
+          cancelMode: ctx.getCancelMode?.() ?? 'discard',
+          items: []
+        },
+        total: 1,
+        done: 0
+      };
+    }
 
     if (!imageDataUrl && previewCoverKey) {
       const storedBin = await this.coverService.readPrivatePhotoPreview(previewCoverKey);
@@ -518,7 +545,7 @@ export class PhotoAiService {
       }
     };
 
-    const buildPayload = (): PhotoJobResultPayload => {
+    const buildPayload = (extra?: { stoppedEarly?: boolean; cancelMode?: JobCancelMode }): PhotoJobResultPayload => {
       mergeSavedArbitrations();
       return {
         mode,
@@ -526,18 +553,31 @@ export class PhotoAiService {
         previewUrl: previewCoverKey ? `/api/jobs/photo/${encodeURIComponent(ctx.job.id)}/preview` : null,
         notifyOnComplete,
         committedAt: null,
+        ...(extra?.stoppedEarly ? { stoppedEarly: true } : {}),
+        ...(extra?.cancelMode ? { cancelMode: extra.cancelMode } : {}),
         items: [...items]
       };
     };
+
+    if (isStopped()) {
+      const modeAfterOcr = ctx.getCancelMode?.() ?? 'discard';
+      return {
+        result: buildPayload({ stoppedEarly: true, cancelMode: modeAfterOcr }),
+        total,
+        done: 0
+      };
+    }
 
     ctx.reportProgress(0, total, buildPayload());
 
     const useShelfGuard = mode !== 'cover' && hints.length > 1;
     for (let i = 0; i < hints.length; i++) {
+      if (isStopped()) break;
       const hint = hints[i];
       const { options, rescuedByNeighborGuard } = useShelfGuard
         ? await this.resolveShelfHintWithNeighborGuard(hints, i)
         : { options: await this.resolveHintOptions(hint), rescuedByNeighborGuard: false };
+      if (ctx.isCancelled?.() || ctx.getCancelMode?.() === 'discard') break;
       const bestOpt = options[0] ?? null;
       const bestIsbn = bestOpt?.isbn13 ?? null;
       const alreadyStatus = bestIsbn && libraryId ? this.lookupFoyerOwnershipForOption(libraryId, bestOpt, bestIsbn) : 'none';
@@ -602,6 +642,23 @@ export class PhotoAiService {
       });
 
       ctx.reportProgress(i + 1, total, buildPayload());
+    }
+
+    const finalCancelMode = ctx.getCancelMode?.() ?? null;
+    if (finalCancelMode === 'discard' || ctx.isCancelled?.()) {
+      return {
+        result: buildPayload({ stoppedEarly: true, cancelMode: 'discard' }),
+        total,
+        done: items.length
+      };
+    }
+
+    if (finalCancelMode === 'keep_processed') {
+      return {
+        result: buildPayload({ stoppedEarly: true, cancelMode: 'keep_processed' }),
+        total,
+        done: items.length
+      };
     }
 
     const finalResult = buildPayload();
@@ -788,7 +845,8 @@ export class PhotoAiService {
   }
 
   /**
-   * Persiste sur le serveur l'arbitrage d'un item (sélection, œuvre/édition choisie, couverture Couche 3, intégrale, ignoré).
+   * Persiste sur le serveur l'arbitrage d'un item (sélection, œuvre/édition choisie, couverture Couche 3, intégrale, ignoré,
+   * option choisie via recherche manuelle ou livre créé manuellement depuis la modale Photo IA).
    */
   async updateItemArbitration(input: {
     userId: string;
@@ -805,6 +863,32 @@ export class PhotoAiService {
       isIntegral?: boolean;
       integralMode?: 'create_separate' | 'convert_self';
       includedVolumes?: string[];
+      chosenOption?: {
+        isbn13: string;
+        title: string;
+        seriesName?: string | null;
+        volumeNumber?: string | null;
+        authors?: string[];
+        publisher?: string | null;
+        publishYear?: string | null;
+        coverUrl?: string | null;
+        source?: string;
+        bookId?: string | null;
+        isIntegral?: boolean;
+        includedVolumes?: string[];
+        siblingIsbns?: string[];
+        editionCount?: number;
+      };
+      createdBook?: {
+        bookId: string;
+        title: string;
+        ownershipStatus: 'owned' | 'wish';
+        coverUrl?: string | null;
+        primaryIsbn13?: string | null;
+        seriesName?: string | null;
+        volumeNumber?: number | null;
+        authors?: string[];
+      };
     };
   }): Promise<BackgroundJobView> {
     const row = this.assertOwnedJob(input.jobId, input.userId, input.libraryId);
@@ -812,6 +896,116 @@ export class PhotoAiService {
     const item = result.items.find((it) => it.id === input.itemId);
     if (!item) {
       throw new AppError(404, 'PHOTO_ITEM_NOT_FOUND', 'Élément Photo IA introuvable.');
+    }
+
+    // 1. Remplacement direct par un résultat choisi dans BookLookupModal (mode `pick`)
+    if (input.patch.chosenOption) {
+      const rawOpt = input.patch.chosenOption;
+      const cleanIsbn = isbnUtil.normalizeToIsbn13(rawOpt.isbn13) ?? rawOpt.isbn13.trim();
+      let safeCoverUrl: string | null = rawOpt.coverUrl ?? null;
+      if (safeCoverUrl && !safeCoverUrl.startsWith('/api/covers/')) {
+        try {
+          await assertSafePublicUrl(safeCoverUrl, {
+            allowHttp: true,
+            dnsLookup: this.dnsLookup
+          });
+        } catch (err) {
+          if (err instanceof AppError && err.code === 'SSRF_BLOCKED_URL') {
+            this.onSsrfBlocked?.({
+              userId: input.userId,
+              url: safeCoverUrl,
+              route: `/api/jobs/photo/${input.jobId}/items/${input.itemId}`,
+              clientIp: input.clientIp ?? 'local'
+            });
+          }
+          safeCoverUrl = null;
+        }
+      }
+
+      const candidate: PhotoCandidateOption = {
+        isbn13: cleanIsbn,
+        title: rawOpt.title,
+        seriesName: rawOpt.seriesName ?? null,
+        volumeNumber: rawOpt.volumeNumber ?? null,
+        authors: rawOpt.authors ?? [],
+        publisher: rawOpt.publisher ?? null,
+        publishYear: rawOpt.publishYear ?? null,
+        coverUrl: safeCoverUrl,
+        source: rawOpt.source ?? 'lookup',
+        bookId: rawOpt.bookId ?? null,
+        isIntegral: Boolean(rawOpt.isIntegral),
+        includedVolumes: rawOpt.includedVolumes ? parseIncludedVolumeNumbers(rawOpt.includedVolumes) : [],
+        siblingIsbns: rawOpt.siblingIsbns ?? [cleanIsbn],
+        editionCount: rawOpt.editionCount ?? Math.max(1, (rawOpt.siblingIsbns ?? [cleanIsbn]).length)
+      };
+
+      item.options = [
+        candidate,
+        ...item.options.filter((o) => o.isbn13 !== cleanIsbn && !(o.siblingIsbns ?? []).includes(cleanIsbn))
+      ];
+      item.selectedOptionIsbn13 = cleanIsbn;
+      item.selectedCoverKey = null;
+      item.selectedCoverUrl = null;
+      item.status = 'identified';
+      item.ignored = false;
+      item.approximateMatch = false;
+      item.alreadyStatus = this.lookupFoyerOwnershipForOption(input.libraryId, candidate, cleanIsbn);
+      item.selected = item.alreadyStatus === 'none';
+      item.isIntegral = Boolean(candidate.isIntegral);
+      item.integralMode = candidate.isIntegral ? 'convert_self' : undefined;
+      item.includedVolumes = candidate.isIntegral ? [...(candidate.includedVolumes ?? [])] : [];
+    }
+
+    // 2. Rattachement d'un livre créé manuellement en modale par-dessus la session Photo IA (Option A)
+    if (input.patch.createdBook) {
+      const created = input.patch.createdBook;
+      const catalogBook = this.catalogRepo.findBookById(created.bookId);
+      const householdRow = this.libraryRepo.findLibraryBook(input.libraryId, created.bookId);
+      if (!catalogBook || !householdRow || householdRow.deleted_at) {
+        throw new AppError(404, 'BOOK_NOT_FOUND', 'Livre créé introuvable dans votre foyer.');
+      }
+
+      item.committedBookId = created.bookId;
+      item.committedAction = created.ownershipStatus;
+      item.alreadyStatus = created.ownershipStatus;
+      item.selected = false;
+      item.ignored = false;
+      item.status = 'identified';
+      item.approximateMatch = false;
+
+      if (created.coverUrl && created.coverUrl.startsWith('/api/covers/')) {
+        item.selectedCoverUrl = created.coverUrl;
+        item.selectedCoverKey = created.coverUrl.slice('/api/covers/'.length);
+      }
+
+      const cleanCreatedIsbn = created.primaryIsbn13
+        ? isbnUtil.normalizeToIsbn13(created.primaryIsbn13) ?? created.primaryIsbn13
+        : null;
+      if (cleanCreatedIsbn) {
+        const createdOption: PhotoCandidateOption = {
+          isbn13: cleanCreatedIsbn,
+          title: created.title,
+          seriesName: created.seriesName ?? null,
+          volumeNumber: created.volumeNumber != null ? String(created.volumeNumber) : null,
+          authors: created.authors ?? [],
+          publisher: catalogBook.publisher ?? null,
+          publishYear: catalogBook.publish_year ?? null,
+          coverUrl: item.selectedCoverUrl ?? (catalogBook.cover_key ? `/api/covers/${catalogBook.cover_key}` : null),
+          source: 'manual',
+          bookId: created.bookId
+        };
+        item.options = [createdOption, ...item.options.filter((o) => o.isbn13 !== cleanCreatedIsbn)];
+        item.selectedOptionIsbn13 = cleanCreatedIsbn;
+      } else {
+        item.selectedOptionIsbn13 = null;
+        item.hint = {
+          ...item.hint,
+          title: created.title,
+          series: created.seriesName ?? item.hint.series,
+          volumeNumber: created.volumeNumber != null ? String(created.volumeNumber) : item.hint.volumeNumber,
+          author: created.authors?.length ? created.authors.join(', ') : item.hint.author
+        };
+      }
     }
 
     if (input.patch.selected !== undefined) item.selected = input.patch.selected;
@@ -1103,9 +1297,36 @@ export class PhotoAiService {
   }
 
   /**
-   * Handler BackgroundWorker pour `photo_commit` (concurrence 4, progression temps réel SSE).
+   * Restaure la session Photo IA parente si un job `photo_commit` en attente ou en cours est annulé en mode `discard`.
    */
-  async executePhotoCommitJob(ctx: JobHandlerContext): Promise<{ result: { photoJobId: string; committedCount: number }; total: number }> {
+  restorePhotoJobAfterDiscardedCommit(commitJobRow: BackgroundJobRow): void {
+    try {
+      const payload = JSON.parse(commitJobRow.payload_json || '{}') as { photoJobId?: unknown };
+      const photoJobId = typeof payload.photoJobId === 'string' ? payload.photoJobId : '';
+      if (!photoJobId) return;
+      const photoRow = this.jobRepo.findJobById(photoJobId);
+      if (!photoRow || photoRow.type !== 'photo_ocr') return;
+      const now = new Date().toISOString();
+      const parsed = this.parseResult(photoRow);
+      parsed.committedAt = null;
+      this.jobRepo.updateJobProgress(photoRow.id, photoRow.progress_done, photoRow.progress_total, now, parsed);
+      const restored = this.jobRepo.unarchiveJob(photoRow.id, now) ?? this.jobRepo.findJobById(photoRow.id);
+      if (restored) {
+        this.onJobChanged?.(restored);
+      }
+    } catch {
+      // best-effort
+    }
+  }
+
+  /**
+   * Handler BackgroundWorker pour `photo_commit` (staging + publication atomique unique + annulation `discard` / `keep_processed`).
+   */
+  async executePhotoCommitJob(ctx: JobHandlerContext): Promise<{
+    result: { photoJobId: string; committedCount: number; stoppedEarly?: boolean; cancelMode?: JobCancelMode };
+    total: number;
+    done?: number;
+  }> {
     const photoJobId = typeof ctx.payload.photoJobId === 'string' ? ctx.payload.photoJobId : '';
     const targetStatus: 'owned' | 'wish' = ctx.payload.targetStatus === 'wish' ? 'wish' : 'owned';
     const archiveAfterCommit = ctx.payload.archiveAfterCommit !== false;
@@ -1126,7 +1347,7 @@ export class PhotoAiService {
     const total = Math.max(1, targets.length);
     ctx.reportProgress(0, total, { photoJobId, committedCount: 0 });
 
-    const { committedCount } = await this.commitTargetsWithConcurrency({
+    const outcome = await this.commitTargetsWithConcurrency({
       row,
       result,
       targets,
@@ -1134,14 +1355,22 @@ export class PhotoAiService {
       libraryId,
       targetStatus,
       archiveAfterCommit,
-      onItemDone: (done, committed) => {
-        ctx.reportProgress(done, total, { photoJobId, committedCount: committed });
+      isCancelled: ctx.isCancelled,
+      getCancelMode: ctx.getCancelMode,
+      onItemDone: (done, stagedCount) => {
+        ctx.reportProgress(done, total, { photoJobId, committedCount: stagedCount });
       }
     });
 
     return {
-      result: { photoJobId, committedCount },
-      total
+      result: {
+        photoJobId,
+        committedCount: outcome.committedCount,
+        ...(outcome.stoppedEarly ? { stoppedEarly: true } : {}),
+        ...(outcome.cancelMode ? { cancelMode: outcome.cancelMode } : {})
+      },
+      total,
+      done: outcome.stoppedEarly ? outcome.doneCount : total
     };
   }
 
@@ -1153,17 +1382,49 @@ export class PhotoAiService {
     libraryId: string;
     targetStatus: 'owned' | 'wish';
     archiveAfterCommit?: boolean;
-    onItemDone?: (doneCount: number, committedCount: number) => void;
-  }): Promise<{ committedCount: number; updatedJob: BackgroundJobView }> {
-    let committedCount = 0;
+    isCancelled?: () => boolean;
+    getCancelMode?: () => JobCancelMode | null;
+    onItemDone?: (doneCount: number, stagedCount: number) => void;
+  }): Promise<{
+    committedCount: number;
+    doneCount: number;
+    stoppedEarly: boolean;
+    cancelMode: JobCancelMode | null;
+    updatedJob: BackgroundJobView;
+  }> {
     let doneCount = 0;
     const CONCURRENCY = 4;
+    const isStopped = (): boolean => Boolean(params.isCancelled?.() || params.getCancelMode?.());
 
+    type StagedPhotoEntry =
+      | {
+          kind: 'separate_integral';
+          item: PhotoJobItem;
+          seriesId: string;
+          includedVolumes: string[];
+          selectedCoverKey: string | null;
+        }
+      | {
+          kind: 'book';
+          item: PhotoJobItem;
+          bookId: string;
+          overridePatch: {
+            isIntegral?: boolean;
+            includedVolumes?: string[];
+            coverKey?: string;
+          };
+        };
+
+    const staged: StagedPhotoEntry[] = [];
+
+    // Phase 1 : Staging (résolution Catalogue Central `action: 'preview'` + couvertures WebP — ZERO écriture `library_books` !)
     for (let i = 0; i < params.targets.length; i += CONCURRENCY) {
+      if (isStopped()) break;
       const batch = params.targets.slice(i, i + CONCURRENCY);
       await Promise.all(
         batch.map(async (item) => {
           if (!item.selectedOptionIsbn13) return;
+          if (params.isCancelled?.() || params.getCancelMode?.() === 'discard') return;
           try {
             const chosenOption =
               item.options.find(
@@ -1182,144 +1443,217 @@ export class PhotoAiService {
             const resolved = await this.ingestionService.resolveIsbns({
               rawIsbns: [item.selectedOptionIsbn13],
               channel: 'photo_ai',
-              action: shouldCreateSeparateIntegral ? 'preview' : params.targetStatus,
+              action: 'preview',
               userId: params.userId,
               libraryId: params.libraryId
             });
 
+            if (params.isCancelled?.() || params.getCancelMode?.() === 'discard') return;
+
             const book = resolved.results[0]?.book;
-            if (book) {
-              // Mode Intégrale non-destructif : crée/associe une œuvre Intégrale distincte dans la série SANS écraser le Tome 1 unitaire !
-              if (shouldCreateSeparateIntegral && book.seriesId && this.onCreateSeparateIntegral) {
-                const separate = await this.onCreateSeparateIntegral({
-                  libraryId: params.libraryId,
-                  userId: params.userId,
-                  seriesId: book.seriesId,
-                  includedVolumes: item.includedVolumes,
-                  ownershipStatus: params.targetStatus
-                });
-                if (item.selectedCoverKey) {
-                  this.libraryService.updateBookOverrides(params.libraryId, params.userId, separate.book.id, {
-                    coverKey: item.selectedCoverKey
-                  });
-                }
-                item.committedBookId = separate.book.id;
-                item.committedAction = params.targetStatus;
-                item.alreadyStatus = params.targetStatus;
-                item.selected = false;
-                committedCount++;
-                return;
-              }
-              // Si le livre n'avait pas de série connue pour créer une intégrale séparée, appliquer le statut normalement
-              if (shouldCreateSeparateIntegral && !book.seriesId) {
-                this.libraryRepo.upsertLibraryBookStatus({
-                  libraryId: params.libraryId,
-                  bookId: book.id,
-                  status: params.targetStatus,
-                  wishedByUserId: params.targetStatus === 'wish' ? params.userId : null,
-                  now: new Date().toISOString()
-                });
-              }
-              // Enregistre les ISBN frères découverts lors du regroupement d'Œuvre abstraite dans le Catalogue Central
-              const nowIso = new Date().toISOString();
-              for (const sibIsbn of chosenOption?.siblingIsbns ?? []) {
-                if (!sibIsbn || sibIsbn === item.selectedOptionIsbn13) continue;
-                if (this.catalogRepo.findEditionByIsbn13(sibIsbn)) continue;
-                const sibCov = chosenOption?.coverOptions?.find((c) => c.isbn13 === sibIsbn);
-                this.catalogRepo.upsertBookEdition({
-                  isbn13: sibIsbn,
-                  bookId: book.id,
-                  publisher: null,
-                  collectionName: null,
-                  publishYear: null,
-                  pageCount: null,
-                  coverKey: sibCov?.coverKey ?? null,
-                  source: chosenOption?.source ?? 'photo_ai',
-                  now: nowIso
-                });
-              }
+            if (!book) return;
 
-              // Résolution de la couverture choisie par l'utilisateur -> Couche 3 Foyer (souveraine)
-              let chosenCoverKey: string | null = null;
-              let explicitCoverChoice = false;
-
-              if (item.selectedCoverKey) {
-                chosenCoverKey = item.selectedCoverKey;
-                explicitCoverChoice = true;
-              } else if (item.selectedCoverUrl) {
-                if (item.selectedCoverUrl.startsWith('/api/covers/')) {
-                  chosenCoverKey = item.selectedCoverUrl.slice('/api/covers/'.length);
-                  explicitCoverChoice = true;
-                } else {
-                  const stored = await this.coverService.ingestFromExternalUrl(item.selectedCoverUrl);
-                  if (stored) {
-                    chosenCoverKey = stored.coverKey;
-                    explicitCoverChoice = true;
-                  }
-                }
-              }
-
-              if (!chosenCoverKey) {
-                const matchedCov = chosenOption?.coverOptions?.find((c) => c.isbn13 === item.selectedOptionIsbn13);
-                if (matchedCov?.coverKey) {
-                  chosenCoverKey = matchedCov.coverKey;
-                } else if (chosenOption?.coverUrl?.startsWith('/api/covers/')) {
-                  chosenCoverKey = chosenOption.coverUrl.slice('/api/covers/'.length);
-                } else if (chosenOption?.coverUrl) {
-                  const stored = await this.coverService.ingestFromExternalUrl(chosenOption.coverUrl);
-                  if (stored) chosenCoverKey = stored.coverKey;
-                } else {
-                  const edRow = this.catalogRepo.findEditionByIsbn13(item.selectedOptionIsbn13);
-                  if (edRow?.cover_key) chosenCoverKey = edRow.cover_key;
-                }
-              }
-
-              const userPickedAlternateEdition =
-                Boolean(item.options[0]?.isbn13) && item.selectedOptionIsbn13 !== item.options[0].isbn13;
-              const overridePatch: {
-                isIntegral?: boolean;
-                includedVolumes?: string[];
-                coverKey?: string;
-              } = {};
-              if (item.isIntegral) {
-                overridePatch.isIntegral = true;
-                overridePatch.includedVolumes = item.includedVolumes;
-              }
-              if (
-                chosenCoverKey &&
-                (explicitCoverChoice || (chosenCoverKey !== book.coverKey && (userPickedAlternateEdition || !book.coverKey)))
-              ) {
-                overridePatch.coverKey = chosenCoverKey;
-              }
-              if (Object.keys(overridePatch).length > 0) {
-                this.libraryService.updateBookOverrides(params.libraryId, params.userId, book.id, overridePatch);
-              }
-              item.committedBookId = book.id;
-              item.committedAction = params.targetStatus;
-              item.alreadyStatus = params.targetStatus;
-              item.selected = false;
-              committedCount++;
+            // Mode Intégrale non-destructif : mis en file de publication pour créer une œuvre Intégrale distincte
+            if (shouldCreateSeparateIntegral && book.seriesId && this.onCreateSeparateIntegral) {
+              staged.push({
+                kind: 'separate_integral',
+                item,
+                seriesId: book.seriesId,
+                includedVolumes: [...item.includedVolumes],
+                selectedCoverKey: item.selectedCoverKey ?? null
+              });
+              return;
             }
+
+            // Enregistre les ISBN frères découverts lors du regroupement d'Œuvre abstraite dans le Catalogue Central
+            const nowIso = new Date().toISOString();
+            for (const sibIsbn of chosenOption?.siblingIsbns ?? []) {
+              if (!sibIsbn || sibIsbn === item.selectedOptionIsbn13) continue;
+              if (this.catalogRepo.findEditionByIsbn13(sibIsbn)) continue;
+              const sibCov = chosenOption?.coverOptions?.find((c) => c.isbn13 === sibIsbn);
+              this.catalogRepo.upsertBookEdition({
+                isbn13: sibIsbn,
+                bookId: book.id,
+                publisher: null,
+                collectionName: null,
+                publishYear: null,
+                pageCount: null,
+                coverKey: sibCov?.coverKey ?? null,
+                source: chosenOption?.source ?? 'photo_ai',
+                now: nowIso
+              });
+            }
+
+            // Résolution de la couverture choisie par l'utilisateur -> prête avant la transaction SQLite synchrone
+            let chosenCoverKey: string | null = null;
+            let explicitCoverChoice = false;
+
+            if (item.selectedCoverKey) {
+              chosenCoverKey = item.selectedCoverKey;
+              explicitCoverChoice = true;
+            } else if (item.selectedCoverUrl) {
+              if (item.selectedCoverUrl.startsWith('/api/covers/')) {
+                chosenCoverKey = item.selectedCoverUrl.slice('/api/covers/'.length);
+                explicitCoverChoice = true;
+              } else {
+                const stored = await this.coverService.ingestFromExternalUrl(item.selectedCoverUrl);
+                if (stored) {
+                  chosenCoverKey = stored.coverKey;
+                  explicitCoverChoice = true;
+                }
+              }
+            }
+
+            if (!chosenCoverKey) {
+              const matchedCov = chosenOption?.coverOptions?.find((c) => c.isbn13 === item.selectedOptionIsbn13);
+              if (matchedCov?.coverKey) {
+                chosenCoverKey = matchedCov.coverKey;
+              } else if (chosenOption?.coverUrl?.startsWith('/api/covers/')) {
+                chosenCoverKey = chosenOption.coverUrl.slice('/api/covers/'.length);
+              } else if (chosenOption?.coverUrl) {
+                const stored = await this.coverService.ingestFromExternalUrl(chosenOption.coverUrl);
+                if (stored) chosenCoverKey = stored.coverKey;
+              } else {
+                const edRow = this.catalogRepo.findEditionByIsbn13(item.selectedOptionIsbn13);
+                if (edRow?.cover_key) chosenCoverKey = edRow.cover_key;
+              }
+            }
+
+            const userPickedAlternateEdition =
+              Boolean(item.options[0]?.isbn13) && item.selectedOptionIsbn13 !== item.options[0].isbn13;
+            const overridePatch: {
+              isIntegral?: boolean;
+              includedVolumes?: string[];
+              coverKey?: string;
+            } = {};
+            if (item.isIntegral) {
+              overridePatch.isIntegral = true;
+              overridePatch.includedVolumes = item.includedVolumes;
+            }
+            if (
+              chosenCoverKey &&
+              (explicitCoverChoice || (chosenCoverKey !== book.coverKey && (userPickedAlternateEdition || !book.coverKey)))
+            ) {
+              overridePatch.coverKey = chosenCoverKey;
+            }
+
+            staged.push({
+              kind: 'book',
+              item,
+              bookId: book.id,
+              overridePatch
+            });
           } finally {
             doneCount++;
-            params.onItemDone?.(doneCount, committedCount);
+            params.onItemDone?.(doneCount, staged.length);
           }
         })
       );
     }
 
-    const now = new Date().toISOString();
-    if (params.archiveAfterCommit !== false) {
-      params.result.committedAt = now;
+    const cancelMode = params.getCancelMode?.() ?? null;
+
+    // Annulation totale ('discard') : ZERO livre ajouté au foyer, on restaure la photo IA pour ne rien perdre
+    if (cancelMode === 'discard' || params.isCancelled?.()) {
+      const now = new Date().toISOString();
+      params.result.committedAt = null;
+      this.jobRepo.updateJobProgress(params.row.id, params.row.progress_done, params.row.progress_total, now, params.result);
+      const restored = this.jobRepo.unarchiveJob(params.row.id, now) ?? this.jobRepo.findJobById(params.row.id)!;
+      this.onJobChanged?.(restored);
+      return {
+        committedCount: 0,
+        doneCount,
+        stoppedEarly: true,
+        cancelMode: 'discard',
+        updatedJob: mapJobRowToView(restored)
+      };
     }
+
+    // Phase 2 : Publication atomique unique (tout le lot ou uniquement les N déjà préparés si `keep_processed`)
+    let committedCount = 0;
+
+    // 2a. Intégrales séparées (opérations async)
+    for (const entry of staged) {
+      if (entry.kind !== 'separate_integral' || !this.onCreateSeparateIntegral) continue;
+      const separate = await this.onCreateSeparateIntegral({
+        libraryId: params.libraryId,
+        userId: params.userId,
+        seriesId: entry.seriesId,
+        includedVolumes: entry.includedVolumes,
+        ownershipStatus: params.targetStatus
+      });
+      if (entry.selectedCoverKey) {
+        this.libraryService.updateBookOverrides(params.libraryId, params.userId, separate.book.id, {
+          coverKey: entry.selectedCoverKey
+        });
+      }
+      entry.item.committedBookId = separate.book.id;
+      entry.item.committedAction = params.targetStatus;
+      entry.item.alreadyStatus = params.targetStatus;
+      entry.item.selected = false;
+      committedCount++;
+    }
+
+    // 2b. Livres standards dans 1 unique transaction SQLite
+    const bookEntries = staged.filter((e): e is Extract<StagedPhotoEntry, { kind: 'book' }> => e.kind === 'book');
+    if (bookEntries.length > 0) {
+      const publishBooks = () => {
+        const nowTx = new Date().toISOString();
+        for (const entry of bookEntries) {
+          this.libraryRepo.upsertLibraryBookStatus({
+            libraryId: params.libraryId,
+            bookId: entry.bookId,
+            status: params.targetStatus,
+            wishedByUserId: params.targetStatus === 'wish' ? params.userId : null,
+            now: nowTx
+          });
+          if (Object.keys(entry.overridePatch).length > 0) {
+            this.libraryService.updateBookOverrides(params.libraryId, params.userId, entry.bookId, entry.overridePatch);
+          }
+          entry.item.committedBookId = entry.bookId;
+          entry.item.committedAction = params.targetStatus;
+          entry.item.alreadyStatus = params.targetStatus;
+          entry.item.selected = false;
+          committedCount++;
+        }
+      };
+
+      if (this.db) {
+        this.db.transaction(publishBooks);
+      } else {
+        publishBooks();
+      }
+    }
+
+    const now = new Date().toISOString();
+    const hasRemainingUncommitted = params.result.items.some(
+      (it) => !it.ignored && !it.committedBookId && Boolean(it.selectedOptionIsbn13)
+    );
+    const shouldArchiveNow =
+      params.archiveAfterCommit !== false && !(cancelMode === 'keep_processed' && hasRemainingUncommitted);
+
+    if (shouldArchiveNow) {
+      params.result.committedAt = now;
+    } else if (cancelMode === 'keep_processed') {
+      params.result.committedAt = null;
+    }
+
     this.jobRepo.updateJobProgress(params.row.id, params.row.progress_done, params.row.progress_total, now, params.result);
-    if (params.archiveAfterCommit !== false) {
+    if (shouldArchiveNow) {
       this.jobRepo.archiveJob(params.row.id, now);
+    } else if (cancelMode === 'keep_processed') {
+      this.jobRepo.unarchiveJob(params.row.id, now);
     }
     const updated = this.jobRepo.findJobById(params.row.id)!;
     this.onJobChanged?.(updated);
 
-    return { committedCount, updatedJob: mapJobRowToView(updated) };
+    return {
+      committedCount,
+      doneCount,
+      stoppedEarly: cancelMode === 'keep_processed',
+      cancelMode,
+      updatedJob: mapJobRowToView(updated)
+    };
   }
 
   listPhotoHistory(input: { userId: string; libraryId: string; retentionDays?: number }): BackgroundJobView[] {

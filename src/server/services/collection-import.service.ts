@@ -47,8 +47,11 @@ import type {
   ImportReportItemView,
   ImportReportPayload,
   ImportReportSummary,
-  LibraryBookOverrides
+  JobCancelMode,
+  LibraryBookOverrides,
+  ReadingStatus
 } from '../../shared/types/domain.types';
+import type { DatabaseAdapter } from '../db/database.adapter';
 import { AppError } from '../middleware/error.middleware';
 import type { BookRow, CatalogRepository } from '../repositories/catalog.repo';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
@@ -128,6 +131,18 @@ export interface CollectionImportUnmatchedItem {
   reason: 'isbn_not_found' | 'catalog_not_found';
 }
 
+export interface StagedImportBookEntry {
+  rowNumber: number;
+  bookId: string;
+  targetStatus: 'owned' | 'wish';
+  overridesPatch: LibraryBookOverrides;
+  reading: {
+    status: ReadingStatus;
+    rating: number;
+    notes: string;
+  } | null;
+}
+
 export interface CollectionImportResultPayload {
   filename: string;
   totalRows: number;
@@ -138,9 +153,12 @@ export interface CollectionImportResultPayload {
   resolvedBySearchCount: number;
   skippedCount: number;
   unmatchedCount: number;
+  stoppedEarly?: boolean;
+  cancelMode?: JobCancelMode;
   verifiedRowNumbers?: number[];
   unmatched: CollectionImportUnmatchedItem[];
   items?: CollectionImportComparisonItem[];
+  stagedEntries?: StagedImportBookEntry[];
 }
 
 interface CollectionImportJobPayload {
@@ -165,6 +183,7 @@ function excelCellToString(cell: unknown): string {
 }
 
 export class CollectionImportService {
+  private readonly db?: DatabaseAdapter;
   private readonly jobRepo: JobRepository;
   private readonly catalogRepo?: CatalogRepository;
   private readonly libraryRepo?: LibraryRepository;
@@ -185,6 +204,7 @@ export class CollectionImportService {
   }) => Promise<void> | void;
 
   constructor(deps: {
+    db?: DatabaseAdapter;
     jobRepo: JobRepository;
     catalogRepo?: CatalogRepository;
     libraryRepo?: LibraryRepository;
@@ -204,6 +224,7 @@ export class CollectionImportService {
       failedCount: number;
     }) => Promise<void> | void;
   }) {
+    this.db = deps.db;
     this.jobRepo = deps.jobRepo;
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
@@ -410,7 +431,7 @@ export class CollectionImportService {
 
   async executeCollectionImportJob(
     ctx: JobHandlerContext
-  ): Promise<{ result: CollectionImportResultPayload; total: number }> {
+  ): Promise<{ result: CollectionImportResultPayload; total: number; done?: number }> {
     const payload = ctx.payload as unknown as CollectionImportJobPayload;
     const rows = Array.isArray(payload.rows) ? payload.rows : [];
     const total = rows.length;
@@ -424,8 +445,11 @@ export class CollectionImportService {
       skippedCount: payload.skippedNoneCount ?? 0,
       unmatchedCount: 0,
       unmatched: [],
-      items: []
+      items: [],
+      stagedEntries: []
     };
+
+    const isStopped = (): boolean => Boolean(ctx.isCancelled?.() || ctx.getCancelMode?.());
 
     // Reprise automatique sur point d'arrêt (checkpoint) si le job a été interrompu puis remis en file
     let startIndex = 0;
@@ -440,6 +464,7 @@ export class CollectionImportService {
           result.unmatched = Array.isArray(prev.unmatched) ? [...prev.unmatched] : [];
           result.unmatchedCount = result.unmatched.length;
           result.items = [...prev.items];
+          result.stagedEntries = Array.isArray(prev.stagedEntries) ? [...prev.stagedEntries] : [];
           startIndex = result.items.length;
         }
       } catch {
@@ -534,7 +559,7 @@ export class CollectionImportService {
           excludeIsbns: excluded.size > 0 ? excluded : undefined
         });
 
-        if (ctx.isCancelled?.()) return null;
+        if (isStopped()) return null;
         if (resolution.approximateMatch) return null;
 
         const acceptedCandidates = resolution.options.filter(
@@ -544,7 +569,7 @@ export class CollectionImportService {
 
         let retryNeeded = false;
         for (const cand of acceptedCandidates.slice(0, 2)) {
-          if (ctx.isCancelled?.()) return null;
+          if (isStopped()) return null;
           const previewRes = await this.ingestionService.resolveIsbns({
             rawIsbns: [cand.isbn13],
             channel: 'import',
@@ -593,12 +618,16 @@ export class CollectionImportService {
     };
 
     // Helper DRY partagé entre la boucle principale et la passe locale de rattrapage sur le graphe officiel :
-    // applique les surcharges Couche 3 Foyer (rôles, genres, intégrale, tome manquant), restaure la lecture
-    // et produit la trace structurée `CollectionImportComparisonItem`.
-    const applyRowOverridesAndReading = (
+    // calcule en mémoire les surcharges Couche 3 Foyer et les états de lecture sans muter `library_books`
+    // (publication atomique unique à la fin du traitement ou sur arrêt `keep_processed`).
+    const prepareStagedRow = (
       row: ImportedBookRow,
-      resolvedBook: ReturnType<IngestionService['buildMergedBookView']>
-    ): ReturnType<IngestionService['buildMergedBookView']> => {
+      resolvedBook: ReturnType<IngestionService['buildMergedBookView']>,
+      targetStatus: 'owned' | 'wish'
+    ): {
+      stagedEntry: StagedImportBookEntry;
+      effectiveBook: ReturnType<IngestionService['buildMergedBookView']>;
+    } => {
       const overridesPatch: LibraryBookOverrides = {};
       if (row.isIntegral === true || row.includedVolumes.length > 0) {
         overridesPatch.isIntegral = true;
@@ -717,33 +746,93 @@ export class CollectionImportService {
         }
       }
 
-      let effectiveBook = resolvedBook;
-      if (Object.keys(overridesPatch).length > 0) {
-        effectiveBook = this.libraryService.updateBookOverrides(
-          payload.libraryId,
-          payload.userId,
-          resolvedBook.id,
-          overridesPatch,
-          { skipIntegralCoverage: true }
-        );
-      }
+      const effectiveBook: ReturnType<IngestionService['buildMergedBookView']> = {
+        ...resolvedBook,
+        title: overridesPatch.title ?? resolvedBook.title,
+        seriesName: overridesPatch.seriesName !== undefined ? overridesPatch.seriesName : resolvedBook.seriesName,
+        volumeNumber: overridesPatch.volumeNumber !== undefined ? overridesPatch.volumeNumber : resolvedBook.volumeNumber,
+        volumeLabel: overridesPatch.volumeLabel !== undefined ? overridesPatch.volumeLabel : resolvedBook.volumeLabel,
+        sortOrder: overridesPatch.sortOrder !== undefined ? overridesPatch.sortOrder : resolvedBook.sortOrder,
+        isIntegral: overridesPatch.isIntegral !== undefined ? overridesPatch.isIntegral : resolvedBook.isIntegral,
+        includedVolumes:
+          overridesPatch.includedVolumes !== undefined ? overridesPatch.includedVolumes : resolvedBook.includedVolumes,
+        authors: overridesPatch.authors ?? resolvedBook.authors,
+        scriptwriters: overridesPatch.scriptwriters ?? resolvedBook.scriptwriters,
+        illustrators: overridesPatch.illustrators ?? resolvedBook.illustrators,
+        colorists: overridesPatch.colorists ?? resolvedBook.colorists,
+        mainCategory: overridesPatch.mainCategory ?? resolvedBook.mainCategory,
+        genres: overridesPatch.genres ?? resolvedBook.genres
+      };
 
       const hasReadingData =
         (row.readingStatus !== null && row.readingStatus !== 'none') ||
         (row.rating !== null && row.rating > 0) ||
         (row.notes !== null && row.notes.length > 0);
 
-      if (hasReadingData) {
-        this.readingService.saveReadingState({
-          userId: payload.userId,
-          bookId: effectiveBook.id,
-          status: row.readingStatus ?? 'none',
-          rating: row.rating ?? 0,
-          notes: row.notes ?? ''
-        });
-      }
+      const stagedEntry: StagedImportBookEntry = {
+        rowNumber: row.rowNumber,
+        bookId: resolvedBook.id,
+        targetStatus,
+        overridesPatch,
+        reading: hasReadingData
+          ? {
+              status: row.readingStatus ?? 'none',
+              rating: row.rating ?? 0,
+              notes: row.notes ?? ''
+            }
+          : null
+      };
 
-      return effectiveBook;
+      return { stagedEntry, effectiveBook };
+    };
+
+    const publishStagedEntriesAtomically = (entries: StagedImportBookEntry[]): void => {
+      if (entries.length === 0) return;
+      const runPublish = () => {
+        const now = new Date().toISOString();
+        for (const entry of entries) {
+          if (this.libraryRepo) {
+            this.libraryRepo.upsertLibraryBookStatus({
+              libraryId: payload.libraryId,
+              bookId: entry.bookId,
+              status: entry.targetStatus,
+              wishedByUserId: entry.targetStatus === 'wish' ? payload.userId : null,
+              now
+            });
+          } else {
+            this.libraryService.applyBatchStatus({
+              libraryId: payload.libraryId,
+              userId: payload.userId,
+              bookIds: [entry.bookId],
+              status: entry.targetStatus
+            });
+          }
+          if (Object.keys(entry.overridesPatch).length > 0) {
+            this.libraryService.updateBookOverrides(
+              payload.libraryId,
+              payload.userId,
+              entry.bookId,
+              entry.overridesPatch,
+              { skipIntegralCoverage: true }
+            );
+          }
+          if (entry.reading) {
+            this.readingService.saveReadingState({
+              userId: payload.userId,
+              bookId: entry.bookId,
+              status: entry.reading.status,
+              rating: entry.reading.rating,
+              notes: entry.reading.notes
+            });
+          }
+        }
+      };
+
+      if (this.db) {
+        this.db.transaction(runPublish);
+      } else {
+        runPublish();
+      }
     };
 
     const buildComparisonSnapshot = (
@@ -874,7 +963,7 @@ export class CollectionImportService {
     };
 
     for (let i = startIndex; i < total; i++) {
-      if (ctx.isCancelled?.()) break;
+      if (isStopped()) break;
       const row = rows[i];
       const rowStartedAt = Date.now();
       const targetStatus: 'owned' | 'wish' =
@@ -884,13 +973,15 @@ export class CollectionImportService {
 
       try {
         // Règle absolue : pivot ISBN-13 obligatoire (zéro création sans ISBN).
+        // Staging serveur : résolution en mode `preview` (Catalogue Central uniquement — aucune écriture
+        // `library_books` tant que l'import n'est pas terminé ou validé en mode `keep_processed`).
         let isbn13 = row.isbn ? isbnUtil.normalizeToIsbn13(row.isbn) : null;
         let resolvedViaSearch = false;
         let item: Awaited<ReturnType<IngestionService['resolveIsbns']>>['results'][0] | undefined;
 
         if (!isbn13 && (row.title || row.series)) {
           const searchMatch = await resolveViaTextSearchWithValidation(row, new Set());
-          if (ctx.isCancelled?.()) break;
+          if (isStopped()) break;
           if (!searchMatch) {
             recordUnmatched(row, 'isbn_not_found', rowStartedAt);
             reportRowProgress(i + 1);
@@ -898,14 +989,7 @@ export class CollectionImportService {
           }
           isbn13 = searchMatch.isbn13;
           resolvedViaSearch = true;
-          const committed = await this.ingestionService.resolveIsbns({
-            rawIsbns: [isbn13],
-            channel: 'import',
-            action: targetStatus,
-            userId: payload.userId,
-            libraryId: payload.libraryId
-          });
-          item = committed.results[0];
+          item = searchMatch.item;
         } else {
           if (!isbn13) {
             recordUnmatched(row, 'isbn_not_found', rowStartedAt);
@@ -913,32 +997,25 @@ export class CollectionImportService {
             continue;
           }
 
-          let resolved = await this.ingestionService.resolveIsbns({
+          const resolved = await this.ingestionService.resolveIsbns({
             rawIsbns: [isbn13],
             channel: 'import',
-            action: targetStatus,
+            action: 'preview',
             userId: payload.userId,
             libraryId: payload.libraryId
           });
 
-          if (ctx.isCancelled?.()) break;
+          if (isStopped()) break;
 
           item = resolved.results[0];
 
           // Si l'ISBN du fichier n'a rien donné mais qu'un titre/série est présent, tenter de trouver un autre ISBN-13 valide.
           if ((!item?.found || !item.book) && (row.title || row.series)) {
             const altMatch = await resolveViaTextSearchWithValidation(row, new Set([isbn13]));
-            if (ctx.isCancelled?.()) break;
+            if (isStopped()) break;
             if (altMatch) {
               isbn13 = altMatch.isbn13;
-              resolved = await this.ingestionService.resolveIsbns({
-                rawIsbns: [isbn13],
-                channel: 'import',
-                action: targetStatus,
-                userId: payload.userId,
-                libraryId: payload.libraryId
-              });
-              item = resolved.results[0];
+              item = altMatch.item;
               if (item?.found && item.book) {
                 resolvedViaSearch = true;
               }
@@ -946,7 +1023,7 @@ export class CollectionImportService {
           }
         }
 
-        if (ctx.isCancelled?.()) break;
+        if (isStopped()) break;
 
         if (!item?.found || !item.book) {
           recordUnmatched(row, 'catalog_not_found', rowStartedAt);
@@ -955,7 +1032,8 @@ export class CollectionImportService {
         }
 
         claimedBooks.set(item.book.id, rowSignature(row));
-        const effectiveBook = applyRowOverridesAndReading(row, item.book);
+        const { stagedEntry, effectiveBook } = prepareStagedRow(row, item.book, targetStatus);
+        result.stagedEntries!.push(stagedEntry);
 
         result.importedCount++;
         if (resolvedViaSearch) result.resolvedBySearchCount++;
@@ -985,14 +1063,32 @@ export class CollectionImportService {
       reportRowProgress(i + 1);
     }
 
-    // Passe locale de rattrapage en fin d'import (0 appel réseau si œuvre officielle sans ISBN ;
-    // sinon résolution de l'ISBN découvert entre-temps par `series_expand` lancé sur les autres tomes de la série).
-    if (!ctx.isCancelled?.() && this.catalogRepo && result.unmatched.length > 0 && Array.isArray(result.items)) {
+    const cancelMode = ctx.getCancelMode?.() ?? null;
+    const processedRows = result.items?.length ?? 0;
+
+    // Annulation totale ('discard') ou purge catalogue : ZERO livre publié dans le foyer !
+    if (cancelMode === 'discard' || ctx.isCancelled?.()) {
+      result.importedCount = 0;
+      result.stoppedEarly = true;
+      result.cancelMode = 'discard';
+      delete result.stagedEntries;
+      return { result, total, done: processedRows };
+    }
+
+    // Passe locale de rattrapage en fin d'import (uniquement si l'import n'a pas été arrêté en avance) :
+    // 0 appel réseau si œuvre officielle sans ISBN ; sinon résolution de l'ISBN découvert par `series_expand`.
+    if (
+      cancelMode !== 'keep_processed' &&
+      !isStopped() &&
+      this.catalogRepo &&
+      result.unmatched.length > 0 &&
+      Array.isArray(result.items)
+    ) {
       const rowByNumber = new Map(rows.map((r) => [r.rowNumber, r]));
       const recoveredRowNumbers = new Set<number>();
 
       for (let idx = 0; idx < result.items.length; idx++) {
-        if (ctx.isCancelled?.()) break;
+        if (isStopped()) break;
         const entry = result.items[idx];
         if (entry.status !== 'unmatched') continue;
         const row = rowByNumber.get(entry.rowNumber);
@@ -1019,7 +1115,7 @@ export class CollectionImportService {
             const committed = await this.ingestionService.resolveIsbns({
               rawIsbns: [bestEdition.isbn13],
               channel: 'import',
-              action: targetStatus,
+              action: 'preview',
               userId: payload.userId,
               libraryId: payload.libraryId
             });
@@ -1030,13 +1126,7 @@ export class CollectionImportService {
             }
           } else {
             // Œuvre officielle du graphe sans ISBN (ex. album BD classique pré-1975) :
-            // rattachement direct à la bibliothèque du foyer sans créer de fiche manuelle parasite.
-            this.libraryService.applyBatchStatus({
-              libraryId: payload.libraryId,
-              userId: payload.userId,
-              bookIds: [graphBook.id],
-              status: targetStatus
-            });
+            // préparée pour la publication atomique sans créer de fiche manuelle parasite.
             const libRow = this.libraryRepo?.findLibraryBook(payload.libraryId, graphBook.id) ?? null;
             resolvedBook = this.ingestionService.buildMergedBookView(graphBook, libRow);
             resolvedIsbn13 = resolvedBook.primaryIsbn13 ?? null;
@@ -1045,7 +1135,8 @@ export class CollectionImportService {
           if (!resolvedBook) continue;
 
           claimedBooks.set(resolvedBook.id, rowSignature(row));
-          const effectiveBook = applyRowOverridesAndReading(row, resolvedBook);
+          const { stagedEntry, effectiveBook } = prepareStagedRow(row, resolvedBook, targetStatus);
+          result.stagedEntries!.push(stagedEntry);
 
           result.items[idx] = {
             rowNumber: row.rowNumber,
@@ -1072,6 +1163,25 @@ export class CollectionImportService {
       }
     }
 
+    // Re-vérifie juste avant la publication atomique si un `discard` est arrivé pendant le rattrapage
+    const postCatchupCancel = ctx.getCancelMode?.() ?? null;
+    if (postCatchupCancel === 'discard' || ctx.isCancelled?.()) {
+      result.importedCount = 0;
+      result.stoppedEarly = true;
+      result.cancelMode = 'discard';
+      delete result.stagedEntries;
+      return { result, total, done: processedRows };
+    }
+
+    // Publication atomique unique dans la bibliothèque du foyer (tout le lot ou les N déjà traités si `keep_processed`)
+    publishStagedEntriesAtomically(result.stagedEntries ?? []);
+    delete result.stagedEntries;
+
+    if (postCatchupCancel === 'keep_processed') {
+      result.stoppedEarly = true;
+      result.cancelMode = 'keep_processed';
+    }
+
     // Calcule le résumé final Succès certains / Doutes / Échecs pour affichage immédiat dans le bandeau & notification push
     const verifiedSet = new Set(result.verifiedRowNumbers ?? []);
     let certainCount = 0;
@@ -1084,7 +1194,7 @@ export class CollectionImportService {
     result.certainCount = certainCount;
     result.doubtCount = doubtCount;
 
-    if (!ctx.isCancelled?.() && this.onImportCompleted) {
+    if (!postCatchupCancel && !ctx.isCancelled?.() && this.onImportCompleted) {
       try {
         await this.onImportCompleted({
           userId: payload.userId,
@@ -1100,7 +1210,7 @@ export class CollectionImportService {
       }
     }
 
-    return { result, total };
+    return { result, total, done: postCatchupCancel === 'keep_processed' ? processedRows : total };
   }
 
   // ==================== RAPPORT D'IMPORT UTILISATEUR (SUCCÈS CERTAINS / DOUTES / ÉCHECS) ====================

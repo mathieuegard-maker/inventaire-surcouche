@@ -19,6 +19,7 @@ const props = withDefaults(
     busy?: boolean;
     initialHints?: BookLookupHints;
     prefillHints?: BookLookupHints;
+    prefillLabel?: string;
     allowManualCreate?: boolean;
     selectLabel?: string;
   }>(),
@@ -28,6 +29,7 @@ const props = withDefaults(
     busy: false,
     initialHints: undefined,
     prefillHints: undefined,
+    prefillLabel: undefined,
     allowManualCreate: false,
     selectLabel: undefined
   }
@@ -68,6 +70,7 @@ watch(
       :busy="busy"
       :initial-hints="initialHints"
       :prefill-hints="prefillHints"
+      :prefill-label="prefillLabel"
       :allow-manual-create="allowManualCreate"
       :select-label="selectLabel"
       form-id="book-lookup-modal-form"

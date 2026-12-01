@@ -157,7 +157,7 @@ function clearEditionPropagation(): void {
   selectedVolumeIds.value = new Set();
 }
 
-async function loadCandidates(includeExternal = false): Promise<void> {
+async function loadCandidates(includeExternal = false, silentEmpty = false): Promise<void> {
   if (!props.bookId) return;
   if (includeExternal) searchingExternal.value = true;
   try {
@@ -170,13 +170,15 @@ async function loadCandidates(includeExternal = false): Promise<void> {
         void loadSeriesPreview(currentMatch.edition);
       }
     }
-    if (includeExternal && candidates.value.length === 0) {
+    if (includeExternal && !silentEmpty && candidates.value.length === 0) {
       uiStore.pushToast(t('book.noCoversFound'), 'info');
     }
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    if (!silentEmpty) {
+      uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    }
   } finally {
-    searchingExternal.value = false;
+    if (includeExternal) searchingExternal.value = false;
   }
 }
 
@@ -302,8 +304,11 @@ watch(
   }
 );
 
-onMounted(() => {
-  void loadCandidates(false);
+onMounted(async () => {
+  if (!props.bookId) return;
+  // 1. Affichage immédiat des couvertures locales en 0 ms, puis chargement automatique des couvertures externes
+  await loadCandidates(false, true);
+  void loadCandidates(true, true);
 });
 </script>
 
@@ -335,15 +340,6 @@ onMounted(() => {
           <ImageIcon :size="15" aria-hidden="true" />
           <span>{{ t('book.pickCoverGalleryBtn') }}</span>
         </button>
-        <button
-          v-if="bookId"
-          type="button"
-          class="ds-btn ds-btn--sm"
-          :disabled="busy || searchingExternal"
-          @click="loadCandidates(true)"
-        >
-          {{ searchingExternal ? t('app.loading') : t('book.findMoreCoversBtn') }}
-        </button>
       </div>
     </div>
 
@@ -370,9 +366,14 @@ onMounted(() => {
       </div>
     </div>
 
-    <div v-if="candidates.length > 0" class="ds-stack">
-      <span class="ds-text-muted">{{ t('book.coverGalleryTitle') }}</span>
-      <div class="cover-gallery">
+    <div v-if="candidates.length > 0 || searchingExternal" class="ds-stack">
+      <div class="ds-row ds-row--between">
+        <span class="ds-text-muted">{{ t('book.coverGalleryTitle') }}</span>
+        <span v-if="searchingExternal" class="ds-badge ds-badge--accent" role="status">
+          {{ t('book.coverAutoLoading') }}
+        </span>
+      </div>
+      <div v-if="candidates.length > 0" class="cover-gallery">
         <button
           v-for="item in candidates"
           :key="item.id"

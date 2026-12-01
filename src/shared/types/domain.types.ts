@@ -41,7 +41,8 @@ export type BackgroundJobType =
   | 'series_apply_edition_covers'
   | 'book_enrich'
   | 'collection_import';
-export type BackgroundJobStatus = 'pending' | 'running' | 'done' | 'error';
+export type BackgroundJobStatus = 'pending' | 'running' | 'done' | 'error' | 'cancelled';
+export type JobCancelMode = 'discard' | 'keep_processed';
 
 export type NotificationFrequency = 'off' | 'daily' | 'weekly' | 'monthly';
 export type NotificationChannel = 'push' | 'email' | 'both';

@@ -6,7 +6,7 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { apiRequest } from '../api/client';
 import { useLibraryStore } from './library.store';
-import type { BackgroundJobView } from '../../shared/types/domain.types';
+import type { BackgroundJobView, JobCancelMode } from '../../shared/types/domain.types';
 
 export const useJobsStore = defineStore('jobs', () => {
   const jobs = ref<BackgroundJobView[]>([]);
@@ -25,10 +25,10 @@ export const useJobsStore = defineStore('jobs', () => {
 
   /** Lots Photo IA non archivés (en attente, en cours ou terminés en attente de validation). */
   const activePhotoJobs = computed(() =>
-    jobs.value.filter((j) => j.type === 'photo_ocr' && !j.archivedAt)
+    jobs.value.filter((j) => j.type === 'photo_ocr' && !j.archivedAt && j.status !== 'cancelled')
   );
 
-  /** Dernier lot Photo IA non archivé (disparaît automatiquement dès validation / archivage). */
+  /** Dernier lot Photo IA non archivé (disparaît automatiquement dès validation / archivage / annulation). */
   const latestPhotoJob = computed(() => {
     const running = activePhotoJobs.value.find((j) => j.status === 'running' || j.status === 'pending');
     if (running) return running;
@@ -40,7 +40,7 @@ export const useJobsStore = defineStore('jobs', () => {
   );
 
   const activeVoiceJobs = computed(() =>
-    jobs.value.filter((j) => j.type === 'voice_ai' && !j.archivedAt)
+    jobs.value.filter((j) => j.type === 'voice_ai' && !j.archivedAt && j.status !== 'cancelled')
   );
 
   const latestVoiceJob = computed(() => {
@@ -122,6 +122,20 @@ export const useJobsStore = defineStore('jobs', () => {
     ) {
       void useLibraryStore().syncNow();
     }
+  }
+
+  async function cancelJob(jobId: string, mode: JobCancelMode): Promise<BackgroundJobView | null> {
+    const res = await apiRequest<{ ok: true; mode: JobCancelMode; job: BackgroundJobView | null }>(
+      `/api/jobs/${encodeURIComponent(jobId)}/cancel`,
+      {
+        method: 'POST',
+        body: { mode }
+      }
+    );
+    if (res.job) {
+      upsertJob(res.job);
+    }
+    return res.job;
   }
 
   async function refreshJobs(): Promise<void> {
@@ -239,6 +253,7 @@ export const useJobsStore = defineStore('jobs', () => {
     activeSeriesEnrichJob,
     isStreamConnected,
     upsertJob,
+    cancelJob,
     refreshJobs,
     refreshPhotoHistory,
     connectStream,

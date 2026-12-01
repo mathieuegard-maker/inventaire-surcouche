@@ -8,6 +8,38 @@ export const createPhotoJobSchema = z.object({
   notifyOnComplete: z.boolean().optional().default(false)
 });
 
+export const cancelJobSchema = z.object({
+  mode: z.enum(['discard', 'keep_processed'])
+});
+
+export const photoChosenOptionSchema = z.object({
+  isbn13: z.string().trim().min(10).max(32),
+  title: z.string().trim().min(1).max(300),
+  seriesName: z.string().trim().max(200).nullable().optional(),
+  volumeNumber: z.string().trim().max(32).nullable().optional(),
+  authors: z.array(z.string().trim().max(150)).max(30).optional().default([]),
+  publisher: z.string().trim().max(150).nullable().optional(),
+  publishYear: z.string().trim().max(32).nullable().optional(),
+  coverUrl: z.string().trim().max(2048).nullable().optional(),
+  source: z.string().trim().max(64).optional().default('lookup'),
+  bookId: z.string().trim().max(80).nullable().optional(),
+  isIntegral: z.boolean().optional(),
+  includedVolumes: z.array(z.string().trim().max(20)).max(200).optional(),
+  siblingIsbns: z.array(z.string().trim().max(32)).max(60).optional(),
+  editionCount: z.number().int().min(1).max(200).optional()
+});
+
+export const photoCreatedBookSchema = z.object({
+  bookId: z.string().trim().min(1).max(80),
+  title: z.string().trim().min(1).max(300),
+  ownershipStatus: z.enum(['owned', 'wish']),
+  coverUrl: z.string().trim().max(2048).nullable().optional(),
+  primaryIsbn13: z.string().trim().max(32).nullable().optional(),
+  seriesName: z.string().trim().max(200).nullable().optional(),
+  volumeNumber: z.number().nullable().optional(),
+  authors: z.array(z.string().trim().max(150)).max(30).optional()
+});
+
 export const updatePhotoJobItemSchema = z.object({
   selected: z.boolean().optional(),
   ignored: z.boolean().optional(),
@@ -16,7 +48,9 @@ export const updatePhotoJobItemSchema = z.object({
   selectedCoverUrl: z.string().trim().max(2048).nullable().optional(),
   isIntegral: z.boolean().optional(),
   integralMode: z.enum(['create_separate', 'convert_self']).optional(),
-  includedVolumes: z.array(z.string().trim().max(20)).max(200).optional()
+  includedVolumes: z.array(z.string().trim().max(20)).max(200).optional(),
+  chosenOption: photoChosenOptionSchema.optional(),
+  createdBook: photoCreatedBookSchema.optional()
 });
 
 export const retryPhotoItemBnfSchema = z.object({

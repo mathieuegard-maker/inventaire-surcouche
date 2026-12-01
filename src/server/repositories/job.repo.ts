@@ -266,12 +266,35 @@ export class JobRepository {
     }
   }
 
-  completeJob(id: string, result: unknown, progressTotal: number, now: string): BackgroundJobRow | null {
+  completeJob(
+    id: string,
+    result: unknown,
+    progressTotal: number,
+    now: string,
+    progressDone?: number
+  ): BackgroundJobRow | null {
+    const done = progressDone !== undefined ? progressDone : progressTotal;
     this.db.run(
       `UPDATE background_jobs
        SET status = 'done', progress_done = ?, progress_total = ?, result_json = ?, error_message = NULL, updated_at = ?
        WHERE id = ?`,
-      [progressTotal, progressTotal, JSON.stringify(result ?? {}), now, id]
+      [done, progressTotal, JSON.stringify(result ?? {}), now, id]
+    );
+    return this.findJobById(id);
+  }
+
+  cancelJob(
+    id: string,
+    result: unknown,
+    progressDone: number,
+    progressTotal: number,
+    now: string
+  ): BackgroundJobRow | null {
+    this.db.run(
+      `UPDATE background_jobs
+       SET status = 'cancelled', progress_done = ?, progress_total = ?, result_json = ?, error_message = NULL, updated_at = ?
+       WHERE id = ?`,
+      [progressDone, progressTotal, JSON.stringify(result ?? {}), now, id]
     );
     return this.findJobById(id);
   }
@@ -311,6 +334,11 @@ export class JobRepository {
 
   archiveJob(id: string, now: string): BackgroundJobRow | null {
     this.db.run('UPDATE background_jobs SET archived_at = ?, updated_at = ? WHERE id = ?', [now, now, id]);
+    return this.findJobById(id);
+  }
+
+  unarchiveJob(id: string, now: string): BackgroundJobRow | null {
+    this.db.run('UPDATE background_jobs SET archived_at = NULL, updated_at = ? WHERE id = ?', [now, id]);
     return this.findJobById(id);
   }
 

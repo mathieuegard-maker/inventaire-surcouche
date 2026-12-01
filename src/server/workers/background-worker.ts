@@ -2,7 +2,7 @@
 // Worker continu de dépilement `background_jobs` (reprise au démarrage + bus d'événements temps réel pour SSE).
 
 import { EventEmitter } from 'node:events';
-import type { BackgroundJobType, BackgroundJobView } from '../../shared/types/domain.types';
+import type { BackgroundJobType, BackgroundJobView, JobCancelMode } from '../../shared/types/domain.types';
 import { runWithRequestPriority, type RequestPriority } from '../connectors/request-priority';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LogRepository } from '../repositories/log.repo';
@@ -11,11 +11,21 @@ export interface JobHandlerContext {
   job: BackgroundJobRow;
   payload: Record<string, unknown>;
   reportProgress: (done: number, total: number, partialResult?: unknown) => void;
-  /** Retourne true si le job a été supprimé ou si le catalogue a été purgé entre-temps. */
+  /** Retourne true si le job a été supprimé, purgé ou annulé en mode 'discard'. */
   isCancelled: () => boolean;
+  /** Retourne le mode d'annulation demandé par l'utilisateur ('discard' | 'keep_processed'), ou null. */
+  getCancelMode?: () => JobCancelMode | null;
 }
 
-export type JobHandler = (ctx: JobHandlerContext) => Promise<{ result: unknown; total?: number }>;
+export type JobHandler = (ctx: JobHandlerContext) => Promise<{ result: unknown; total?: number; done?: number }>;
+
+function sanitizeCollectionImportResultForView(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object') return raw;
+  const obj = raw as Record<string, unknown>;
+  if (!('items' in obj) && !('stagedEntries' in obj)) return raw;
+  const { items: _omitItems, stagedEntries: _omitStaged, ...summary } = obj;
+  return summary;
+}
 
 export function mapJobRowToView(row: BackgroundJobRow): BackgroundJobView {
   let result: unknown = null;
@@ -23,10 +33,9 @@ export function mapJobRowToView(row: BackgroundJobRow): BackgroundJobView {
     try {
       const parsed = JSON.parse(row.result_json);
       // Allège le flux SSE / GET /api/jobs sur les gros imports (ex. 1 080 lignes) :
-      // la trace détaillée `items` est servie à la demande par `/api/admin/import-benchmarks`.
-      if (row.type === 'collection_import' && parsed && typeof parsed === 'object' && 'items' in parsed) {
-        const { items: _omitItems, ...summary } = parsed as Record<string, unknown>;
-        result = summary;
+      // la trace détaillée `items` et le buffer de staging `stagedEntries` ne transitent pas par SSE.
+      if (row.type === 'collection_import') {
+        result = sanitizeCollectionImportResultForView(parsed);
       } else {
         result = parsed;
       }
@@ -140,6 +149,7 @@ export class BackgroundWorker {
   private readonly laneStates = new Map<string, LaneRuntimeState>();
   private readonly pollIntervalMs: number;
   private cancelGeneration = 0;
+  private readonly jobCancelRequests = new Map<string, JobCancelMode>();
 
   constructor(deps: { jobRepo: JobRepository; logRepo: LogRepository; pollIntervalMs?: number }) {
     this.jobRepo = deps.jobRepo;
@@ -167,6 +177,37 @@ export class BackgroundWorker {
    */
   cancelActiveJobs(): void {
     this.cancelGeneration++;
+    this.jobCancelRequests.clear();
+  }
+
+  /**
+   * Demande l'arrêt coopératif d'un job précis :
+   * - `discard` : n'enregistre rien et passe le job en `cancelled` ;
+   * - `keep_processed` : arrête le traitement et finalise uniquement les éléments déjà traités.
+   * Si le job est encore `pending`, l'annulation est immédiate.
+   */
+  requestCancelJob(jobId: string, mode: JobCancelMode): BackgroundJobRow | null {
+    const existing = this.jobRepo.findJobById(jobId);
+    if (!existing) return null;
+    if (existing.status === 'done' || existing.status === 'error' || existing.status === 'cancelled') {
+      return existing;
+    }
+
+    if (existing.status === 'pending') {
+      const now = new Date().toISOString();
+      const cancelled = this.jobRepo.cancelJob(
+        existing.id,
+        { cancelled: true, cancelMode: mode, stoppedEarly: false },
+        existing.progress_done,
+        existing.progress_total,
+        now
+      );
+      this.emitRow(cancelled);
+      return cancelled;
+    }
+
+    this.jobCancelRequests.set(jobId, mode);
+    return existing;
   }
 
   registerHandler(type: BackgroundJobType, handler: JobHandler): void {
@@ -337,30 +378,30 @@ export class BackgroundWorker {
 
     const startedAt = Date.now();
     const startGeneration = this.cancelGeneration;
+    const getCancelMode = (): JobCancelMode | null => this.jobCancelRequests.get(job.id) ?? null;
     const isCancelled = (): boolean =>
-      this.cancelGeneration !== startGeneration || !this.jobRepo.findJobById(job.id);
+      this.cancelGeneration !== startGeneration ||
+      this.jobCancelRequests.get(job.id) === 'discard' ||
+      !this.jobRepo.findJobById(job.id);
     const lanePriority: RequestPriority = INTERACTIVE_LANE_TYPES.includes(job.type) ? 'high' : 'low';
     const baseView = mapJobRowToView(job);
     let lastEmittedResult: unknown = baseView.result;
+    let lastReportedDone = job.progress_done;
     try {
-      const { result, total } = await runWithRequestPriority(lanePriority, () =>
+      const { result, total, done } = await runWithRequestPriority(lanePriority, () =>
         handler({
           job,
           payload,
           isCancelled,
-          reportProgress: (done, nextTotal, partialResult) => {
+          getCancelMode,
+          reportProgress: (nextDone, nextTotal, partialResult) => {
             if (isCancelled()) return;
+            lastReportedDone = nextDone;
             const nowProgress = new Date().toISOString();
-            this.jobRepo.updateJobProgress(job.id, done, nextTotal, nowProgress, partialResult);
+            this.jobRepo.updateJobProgress(job.id, nextDone, nextTotal, nowProgress, partialResult);
             if (partialResult !== undefined) {
-              if (
-                job.type === 'collection_import' &&
-                partialResult &&
-                typeof partialResult === 'object' &&
-                'items' in partialResult
-              ) {
-                const { items: _omitItems, ...summary } = partialResult as Record<string, unknown>;
-                lastEmittedResult = summary;
+              if (job.type === 'collection_import') {
+                lastEmittedResult = sanitizeCollectionImportResultForView(partialResult);
               } else {
                 lastEmittedResult = partialResult;
               }
@@ -371,7 +412,7 @@ export class BackgroundWorker {
               job: {
                 ...baseView,
                 status: 'running',
-                progressDone: done,
+                progressDone: nextDone,
                 progressTotal: nextTotal,
                 result: lastEmittedResult,
                 updatedAt: nowProgress
@@ -381,15 +422,47 @@ export class BackgroundWorker {
         })
       );
 
+      const finalCancelMode = getCancelMode();
+      this.jobCancelRequests.delete(job.id);
+
+      if (finalCancelMode === 'discard') {
+        const finalTotal = total ?? Math.max(1, job.progress_total);
+        const cancelled = this.jobRepo.cancelJob(
+          job.id,
+          result ?? { cancelled: true, cancelMode: 'discard' },
+          done ?? lastReportedDone,
+          finalTotal,
+          new Date().toISOString()
+        );
+        this.emitRow(cancelled);
+        this.logRepo.append({
+          traceId: job.id,
+          userId: job.user_id,
+          channel: 'worker',
+          stage: job.type,
+          step: 'cancel_discard',
+          status: 'ok',
+          durationMs: Date.now() - startedAt,
+          summary: `Job ${job.type} (${job.id}) annulé sans rien conserver.`
+        });
+        return;
+      }
+
       if (isCancelled()) {
         return;
       }
 
       const finalTotal = total ?? Math.max(1, job.progress_total);
-      const completed = this.jobRepo.completeJob(job.id, result, finalTotal, new Date().toISOString());
+      const completed = this.jobRepo.completeJob(
+        job.id,
+        result,
+        finalTotal,
+        new Date().toISOString(),
+        done
+      );
       this.emitRow(completed);
 
-      if (completed) {
+      if (completed && finalCancelMode !== 'keep_processed') {
         const hooks = this.afterCompleteListeners.get(job.type) ?? [];
         for (const hook of hooks) {
           try {
@@ -405,12 +478,28 @@ export class BackgroundWorker {
         userId: job.user_id,
         channel: 'worker',
         stage: job.type,
-        step: 'complete',
+        step: finalCancelMode === 'keep_processed' ? 'complete_partial' : 'complete',
         status: 'ok',
         durationMs: Date.now() - startedAt,
-        summary: `Job ${job.type} (${job.id}) terminé.`
+        summary:
+          finalCancelMode === 'keep_processed'
+            ? `Job ${job.type} (${job.id}) arrêté et éléments déjà traités conservés.`
+            : `Job ${job.type} (${job.id}) terminé.`
       });
     } catch (err) {
+      const errCancelMode = getCancelMode();
+      this.jobCancelRequests.delete(job.id);
+      if (errCancelMode === 'discard') {
+        const cancelled = this.jobRepo.cancelJob(
+          job.id,
+          { cancelled: true, cancelMode: 'discard' },
+          lastReportedDone,
+          Math.max(1, job.progress_total),
+          new Date().toISOString()
+        );
+        this.emitRow(cancelled);
+        return;
+      }
       if (isCancelled()) {
         return;
       }

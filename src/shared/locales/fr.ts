@@ -361,6 +361,7 @@ export const fr = {
     importCoverUrlBtn: 'Importer URL',
     coverImportedToast: 'Couverture compressée en WebP et appliquée.',
     coverGalleryTitle: 'Galerie de couvertures disponibles',
+    coverAutoLoading: 'Recherche d’autres couvertures en cours…',
     noCoversFound: 'Aucune autre couverture détectée.',
     coverScopeTitle: 'Appliquer l’édition « {edition} » dans la série',
     coverScopeLoading: 'Analyse des autres tomes de la série…',
@@ -596,13 +597,50 @@ export const fr = {
     photoRetryBnfNone:
       'Aucun résultat trouvé dans les catalogues bibliographiques (BnF, SUDOC, Inventaire, Google Books, Open Library) avec ces critères.',
     lookupPrefillFromFileBtn: 'Pré-remplir depuis le fichier',
+    lookupPrefillFromAiBtn: 'Pré-remplir avec les données de l’IA',
     lookupClearAllBtn: 'Tout effacer',
     lookupNotFoundAskCreate:
       'Cette œuvre n’a pas été trouvée dans les différentes bases de données. Voulez-vous la créer manuellement ?',
-    lookupStillCreateManualBtn: 'Aucun résultat ne correspond ? Créer manuellement',
+    lookupStillCreateManualBtn: 'Ce n’est pas le bon livre — Créer un livre',
     lookupCreateManualHint:
       'Nouveauté très récente ou album absent des bases publiques ? Créez la fiche directement dans votre bibliothèque avec ces informations (y compris votre ISBN).',
     lookupCreateManualBtn: 'Créer la fiche manuellement',
+    photoCreateManualModalTitle: 'Créer ce livre manuellement',
+    photoCreateManualModalHint:
+      'Ce livre sera créé directement dans votre foyer et associé à cet élément de la photo.',
+    photoCreatedFromModalToast: '« {title} » créé et associé à cette photo.',
+    photoReplaceSelectLabel: 'Choisir ce livre',
+    photoLockProgressHint:
+      'Les résultats apparaîtront dès la fin de l’analyse afin d’éviter toute modification pendant le traitement.',
+    photoCommitLockHint:
+      'Vos livres apparaîtront ensemble dans votre bibliothèque dès la fin de l’ajout.',
+    photoStoppedPartialNotice:
+      'Analyse arrêtée : {count} livre(s) déjà analysé(s) conservé(s) ci-dessous.',
+    unknownIsbnTitle: 'ISBN inconnu dans les catalogues',
+    unknownIsbnLead:
+      'L’ISBN {isbn} n’est pas encore référencé dans les bases de données (sortie récente ?).',
+    unknownIsbnCronNote:
+      'Vous pouvez créer sa fiche dès maintenant en conservant cet ISBN : l’application vérifiera automatiquement chaque nuit s’il apparaît dans les catalogues pour l’enrichir.',
+    unknownIsbnCreateBtn: 'Créer le livre avec cet ISBN',
+    unknownIsbnCreateTitle: 'Créer le livre ({isbn})',
+    unknownIsbnCreatedToast: '« {title} » créé avec l’ISBN {isbn}.',
+    searchUnknownIsbnPrompt: 'L’ISBN {isbn} n’est pas encore dans les catalogues.',
+    searchUnknownIsbnBtn: 'Créer le livre avec cet ISBN',
+    stopJobBtn: 'Arrêter',
+    cancelJobModalTitle: 'Arrêter le traitement en cours ?',
+    cancelJobDescImport:
+      'L’import a déjà traité {done} ligne(s) sur {total}. Aucun livre n’a encore été ajouté à votre bibliothèque.',
+    cancelJobDescPhotoOcr:
+      'L’analyse Photo IA a déjà traité {done} livre(s) sur {total}.',
+    cancelJobDescPhotoCommit:
+      'L’ajout Photo IA a déjà préparé {done} livre(s) sur {total}. Aucun livre n’a encore été ajouté à votre bibliothèque.',
+    cancelJobKeepProcessedImport: 'Arrêter et conserver les {count} déjà traité(s)',
+    cancelJobKeepProcessedPhotoOcr: 'Arrêter et afficher les {count} déjà analysé(s)',
+    cancelJobKeepProcessedPhotoCommit: 'Arrêter et ajouter les {count} déjà prêt(s)',
+    cancelJobDiscardBtn: 'Annuler et ne rien conserver',
+    cancelJobContinueBtn: 'Continuer le traitement',
+    cancelJobDiscardedToast: 'Traitement annulé — aucun livre n’a été ajouté.',
+    cancelJobStoppingKeepToast: 'Arrêt demandé — conservation des {count} élément(s) déjà traité(s)…',
     burstOpenCameraBtn: 'Ouvrir la caméra (Rafale)',
     burstManualInputPlaceholder: 'Ou saisir un ISBN-13 / EAN-13...',
     burstAddBtn: 'Ajouter',
@@ -984,6 +1022,10 @@ export const fr = {
     importMapResetBtn: 'Réinitialiser la détection',
     importMapConfirmBtn: 'Confirmer et importer ({count})',
     importRunning: 'Import en cours : {done}/{total} ligne(s) traitée(s)...',
+    importLockHint: 'Vos livres apparaîtront ensemble dans votre bibliothèque dès la fin de l’import.',
+    importCancelledNotice: 'Import annulé — aucun livre n’a été ajouté à votre bibliothèque.',
+    importStoppedPartialBanner:
+      'Import arrêté : {imported} livre(s) déjà traité(s) conservé(s) — Voir le rapport',
     importDoneSummary:
       'Import terminé : {imported} livre(s) ajouté(s) ({byIsbn} par ISBN, {bySearch} par recherche BnF), {unmatched} non identifié(s).',
     importBannerDone:

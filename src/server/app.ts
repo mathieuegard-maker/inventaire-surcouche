@@ -362,6 +362,7 @@ export function createApp(options: CreateAppOptions) {
   });
 
   const photoAiService = new PhotoAiService({
+    db: options.db,
     config: options.config,
     gemini,
     connectors,
@@ -485,6 +486,7 @@ export function createApp(options: CreateAppOptions) {
   const statsExportService = new StatsExportService({ libraryService });
 
   const collectionImportService = new CollectionImportService({
+    db: options.db,
     jobRepo,
     catalogRepo,
     libraryRepo,

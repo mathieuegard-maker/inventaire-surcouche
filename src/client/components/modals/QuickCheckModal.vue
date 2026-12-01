@@ -14,6 +14,7 @@ import {
 } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
 import CameraBarcodeModal from './CameraBarcodeModal.vue';
+import UnknownIsbnModal from './UnknownIsbnModal.vue';
 import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
 import type { BookView, OwnershipStatus } from '../../../shared/types/domain.types';
@@ -33,6 +34,7 @@ const uiStore = useUiStore();
 
 const cameraOpen = ref(false);
 const resultOpen = ref(false);
+const unknownIsbnOpen = ref(false);
 const isResolving = ref(false);
 const isSavingStatus = ref(false);
 const scannedIsbn = ref('');
@@ -81,6 +83,7 @@ const statusMessage = computed(() => {
 function resetState(): void {
   cameraOpen.value = false;
   resultOpen.value = false;
+  unknownIsbnOpen.value = false;
   isResolving.value = false;
   isSavingStatus.value = false;
   scannedIsbn.value = '';
@@ -150,10 +153,14 @@ async function handleScannedIsbn(isbn13: string): Promise<void> {
     } else {
       resolvedBook.value = null;
       resolveError.value = true;
+      resultOpen.value = false;
+      unknownIsbnOpen.value = true;
     }
   } catch {
     resolvedBook.value = null;
     resolveError.value = true;
+    resultOpen.value = false;
+    unknownIsbnOpen.value = true;
   } finally {
     isResolving.value = false;
   }
@@ -186,9 +193,26 @@ function openBookDetail(): void {
 }
 
 function openManualCreate(): void {
-  const isbn = scannedIsbn.value;
-  emit('close');
-  void router.push({ path: '/book/create', query: isbn ? { isbn } : undefined });
+  resultOpen.value = false;
+  unknownIsbnOpen.value = true;
+}
+
+function handleUnknownIsbnClose(): void {
+  unknownIsbnOpen.value = false;
+  if (!resultOpen.value) {
+    emit('close');
+  }
+}
+
+function handleUnknownIsbnCreated(book: BookView): void {
+  unknownIsbnOpen.value = false;
+  resolvedBook.value = book;
+  resolveError.value = false;
+  resultOpen.value = true;
+  uiStore.pushToast(
+    t('scan.unknownIsbnCreatedToast', { title: book.title, isbn: book.primaryIsbn13 || scannedIsbn.value }),
+    'success'
+  );
 }
 </script>
 
@@ -285,9 +309,9 @@ function openManualCreate(): void {
         </button>
       </div>
 
-      <div v-else-if="!resolvedBook && resolveError" class="quick-check-actions">
+      <div v-else-if="!resolvedBook" class="quick-check-actions">
         <button type="button" class="ds-btn ds-btn--primary" @click="openManualCreate">
-          {{ t('book.manualCreateBtn') }}
+          {{ t('scan.unknownIsbnCreateBtn') }}
         </button>
       </div>
     </div>
@@ -306,6 +330,13 @@ function openManualCreate(): void {
       </button>
     </template>
   </BaseModal>
+
+  <UnknownIsbnModal
+    :open="unknownIsbnOpen"
+    :isbn="scannedIsbn"
+    @close="handleUnknownIsbnClose"
+    @created="handleUnknownIsbnCreated"
+  />
 </template>
 
 <style scoped>

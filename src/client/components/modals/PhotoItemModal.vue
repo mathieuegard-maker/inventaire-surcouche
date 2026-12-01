@@ -5,6 +5,8 @@ import { Ban, Expand, Search } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
 import PhotoLightboxModal from '../base/PhotoLightboxModal.vue';
 import BookLookupModal, { type BookLookupHints } from './BookLookupModal.vue';
+import BookCreateModal from './BookCreateModal.vue';
+import type { BookCreateFormInitial } from '../books/BookCreateForm.vue';
 import IntegralFields from '../books/IntegralFields.vue';
 import {
   useScanStore,
@@ -14,6 +16,7 @@ import {
 } from '../../stores/scan.store';
 import { useUiStore } from '../../stores/ui.store';
 import { ApiClientError } from '../../api/client';
+import type { BookView } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
 
 const props = defineProps<{
@@ -36,7 +39,22 @@ const loadingCovers = ref(false);
 const loadedCoverSignature = ref<string | null>(null);
 
 const manualModalOpen = ref(false);
-const retryingBnf = ref(false);
+const pickingOption = ref(false);
+const createModalOpen = ref(false);
+const createModalInitial = ref<BookCreateFormInitial | undefined>(undefined);
+
+const aiPrefillHints = computed<BookLookupHints | undefined>(() => {
+  const h = props.item?.hint;
+  if (!h) return undefined;
+  return {
+    title: h.title || undefined,
+    series: h.series || undefined,
+    volumeNumber: h.volumeNumber || undefined,
+    author: h.author || undefined,
+    publisher: h.publisher || undefined,
+    isbn: h.isbn || undefined
+  };
+});
 
 const confidenceLabel = computed(() => {
   const conf = props.item?.hint.confidence;
@@ -191,20 +209,85 @@ function selectCover(cov: PhotoCoverOption): void {
   });
 }
 
-async function submitManualBnf(hints: BookLookupHints): Promise<void> {
+async function handlePickOption(option: PhotoCandidateOption): Promise<void> {
   if (!props.item) return;
-  retryingBnf.value = true;
+  pickingOption.value = true;
   try {
-    const res = await scanStore.retryPhotoItemBnf(props.jobId, props.item.id, hints);
+    await scanStore.updatePhotoItem(props.jobId, props.item.id, {
+      chosenOption: {
+        isbn13: option.isbn13,
+        title: option.title,
+        seriesName: option.seriesName,
+        volumeNumber: option.volumeNumber,
+        authors: option.authors,
+        publisher: option.publisher,
+        publishYear: option.publishYear,
+        coverUrl: option.coverUrl,
+        source: option.source,
+        bookId: option.bookId ?? null,
+        isIntegral: option.isIntegral,
+        includedVolumes: option.includedVolumes,
+        siblingIsbns: option.siblingIsbns,
+        editionCount: option.editionCount
+      }
+    });
     manualModalOpen.value = false;
     loadedCoverSignature.value = null;
-    if (res.item.options.length === 0) {
-      uiStore.pushToast(t('scan.photoRetryBnfNone'), 'warning');
-    }
+    uiStore.pushToast(t('scan.photoOptionSavedToast'), 'success');
   } catch (err) {
     uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
   } finally {
-    retryingBnf.value = false;
+    pickingOption.value = false;
+  }
+}
+
+function handleOpenManualCreate(hints: BookLookupHints): void {
+  const ai = props.item?.hint;
+  const authorText = hints.author?.trim() || ai?.author?.trim() || '';
+  createModalInitial.value = {
+    isbn13: hints.isbn?.trim() || ai?.isbn?.trim() || '',
+    title: hints.title?.trim() || ai?.title?.trim() || '',
+    seriesName: hints.series?.trim() || ai?.series?.trim() || '',
+    volumeNumber: hints.volumeNumber?.trim() || ai?.volumeNumber?.trim() || '',
+    authors: authorText
+      ? authorText
+          .split(/[,;&]/)
+          .map((a) => a.trim())
+          .filter(Boolean)
+      : [],
+    publisher: hints.publisher?.trim() || ai?.publisher?.trim() || '',
+    ownershipStatus: 'owned'
+  };
+  manualModalOpen.value = false;
+  createModalOpen.value = true;
+}
+
+async function handleManualBookCreated(book: BookView): Promise<void> {
+  createModalOpen.value = false;
+  if (!props.item) {
+    emit('close');
+    return;
+  }
+  saving.value = true;
+  try {
+    await scanStore.updatePhotoItem(props.jobId, props.item.id, {
+      createdBook: {
+        bookId: book.id,
+        title: book.title,
+        ownershipStatus: book.ownershipStatus === 'wish' ? 'wish' : 'owned',
+        coverUrl: book.coverUrl,
+        primaryIsbn13: book.primaryIsbn13,
+        seriesName: book.seriesName,
+        volumeNumber: book.volumeNumber,
+        authors: book.authors
+      }
+    });
+    uiStore.pushToast(t('scan.photoCreatedFromModalToast', { title: book.title }), 'success');
+    emit('close');
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    saving.value = false;
   }
 }
 </script>
@@ -443,13 +526,29 @@ async function submitManualBnf(hints: BookLookupHints): Promise<void> {
     @close="lightboxOpen = false"
   />
 
-  <!-- Sous-modale recherche manuelle -->
+  <!-- Sous-modale recherche manuelle (« Ce n'est pas le bon livre ») avec bouton Pré-remplir IA et création manuelle -->
   <BookLookupModal
     :open="manualModalOpen"
-    mode="retry"
-    :busy="retryingBnf"
+    mode="pick"
+    :busy="pickingOption"
+    :prefill-hints="aiPrefillHints"
+    :prefill-label="t('scan.lookupPrefillFromAiBtn')"
+    :select-label="t('scan.photoReplaceSelectLabel')"
+    allow-manual-create
     @close="manualModalOpen = false"
-    @submit-hints="submitManualBnf"
+    @select-option="handlePickOption"
+    @create-manual="handleOpenManualCreate"
+  />
+
+  <!-- Création manuelle en superposition (Option A : conserve la session Photo IA intacte) -->
+  <BookCreateModal
+    :open="createModalOpen"
+    :title="t('scan.photoCreateManualModalTitle')"
+    :hint="t('scan.photoCreateManualModalHint')"
+    :initial="createModalInitial"
+    id-prefix="photo-create"
+    @close="createModalOpen = false"
+    @created="handleManualBookCreated"
   />
 </template>
 

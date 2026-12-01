@@ -30,6 +30,8 @@ import PhotoItemModal from '../components/modals/PhotoItemModal.vue';
 import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
 import LendModal from '../components/modals/LendModal.vue';
 import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
+import UnknownIsbnModal from '../components/modals/UnknownIsbnModal.vue';
+import CancelJobModal from '../components/modals/CancelJobModal.vue';
 import CollectionImportPanel from '../components/import/CollectionImportPanel.vue';
 import VoiceDictationPanel from '../components/scan/VoiceDictationPanel.vue';
 import SeriesVolumePicker from '../components/acquisition/SeriesVolumePicker.vue';
@@ -41,7 +43,7 @@ import { useUiStore } from '../stores/ui.store';
 import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
 import { apiRequest, ApiClientError } from '../api/client';
-import type { BackgroundJobView } from '../../shared/types/domain.types';
+import type { BackgroundJobView, BookView, JobCancelMode } from '../../shared/types/domain.types';
 import { t } from '../../shared/locales';
 
 const route = useRoute();
@@ -156,8 +158,60 @@ function parsePhotoResult(job: BackgroundJobView | null): PhotoJobResultPayload 
       (obj.previewCoverKey ? `/api/jobs/photo/${encodeURIComponent(job.id)}/preview` : null),
     notifyOnComplete: obj.notifyOnComplete,
     committedAt: obj.committedAt ?? null,
+    stoppedEarly: Boolean(obj.stoppedEarly),
+    cancelMode: obj.cancelMode,
     items: Array.isArray(obj.items) ? obj.items : []
   };
+}
+
+const isPhotoJobLocked = computed(() =>
+  Boolean(
+    displayedPhotoJob.value &&
+      (displayedPhotoJob.value.status === 'pending' || displayedPhotoJob.value.status === 'running')
+  )
+);
+
+watch(isPhotoJobLocked, (locked) => {
+  if (locked) {
+    activePhotoItemId.value = null;
+  }
+});
+
+const cancelPhotoModalOpen = ref(false);
+const cancelPhotoKind = ref<'photo_ocr' | 'photo_commit'>('photo_ocr');
+const cancellingPhotoJob = ref(false);
+
+const cancelTargetPhotoJob = computed<BackgroundJobView | null>(() => {
+  if (cancelPhotoKind.value === 'photo_commit') {
+    return jobsStore.activePhotoCommitJob;
+  }
+  return isPhotoJobLocked.value ? displayedPhotoJob.value : null;
+});
+
+function openCancelPhotoModal(kind: 'photo_ocr' | 'photo_commit'): void {
+  cancelPhotoKind.value = kind;
+  cancelPhotoModalOpen.value = true;
+}
+
+async function handleConfirmCancelPhotoJob(mode: JobCancelMode): Promise<void> {
+  const target = cancelTargetPhotoJob.value;
+  if (!target || cancellingPhotoJob.value) return;
+  cancellingPhotoJob.value = true;
+  try {
+    const doneCount = target.progressDone;
+    await jobsStore.cancelJob(target.id, mode);
+    cancelPhotoModalOpen.value = false;
+    uiStore.pushToast(
+      mode === 'discard'
+        ? t('scan.cancelJobDiscardedToast')
+        : t('scan.cancelJobStoppingKeepToast', { count: doneCount }),
+      'info'
+    );
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    cancellingPhotoJob.value = false;
+  }
 }
 
 const photoResult = computed<PhotoJobResultPayload | null>(() => parsePhotoResult(displayedPhotoJob.value));
@@ -645,6 +699,32 @@ async function confirmBurstGenres(genres: string[]): Promise<void> {
   }
 }
 
+// ==================== MODALE DRY ISBN INCONNU (SCAN SIMPLE, RAFALE, RECHERCHE) ====================
+const unknownIsbnModalOpen = ref(false);
+const unknownIsbnValue = ref('');
+const unknownIsbnSource = ref<'simple' | 'burst' | 'search'>('simple');
+
+function openUnknownIsbnModal(isbn13: string, source: 'simple' | 'burst' | 'search'): void {
+  unknownIsbnValue.value = isbn13;
+  unknownIsbnSource.value = source;
+  unknownIsbnModalOpen.value = true;
+}
+
+function handleUnknownIsbnCreated(book: BookView): void {
+  const isbn = unknownIsbnValue.value;
+  const source = unknownIsbnSource.value;
+  unknownIsbnModalOpen.value = false;
+  uiStore.pushToast(
+    t('scan.unknownIsbnCreatedToast', { title: book.title, isbn: book.primaryIsbn13 || isbn }),
+    'success'
+  );
+  if (source === 'burst') {
+    scanStore.resolveBurstEntryWithCreatedBook(isbn, book);
+    return;
+  }
+  void router.push(`/book/${encodeURIComponent(book.id)}`);
+}
+
 // ==================== ONGLET 3 : SCAN SIMPLE ====================
 const simpleLoading = ref(false);
 
@@ -664,7 +744,7 @@ async function resolveAndOpenSimple(raw: string): Promise<void> {
     if (book) {
       await router.push(`/book/${encodeURIComponent(book.id)}`);
     } else {
-      await router.push({ path: '/book/create', query: { isbn: isbn13 } });
+      openUnknownIsbnModal(isbn13, 'simple');
     }
   } finally {
     simpleLoading.value = false;
@@ -725,6 +805,26 @@ async function handleCommitSearchSeries(targetStatus: 'owned' | 'wish'): Promise
   }
 }
 
+const searchedUnknownIsbn = computed<string | null>(() => {
+  if (!scanStore.hasSearched || scanStore.searchLoading) return null;
+  const hasAnyResult =
+    Boolean(scanStore.searchSeriesDiscovery?.options.length) ||
+    scanStore.searchSeries.length > 0 ||
+    scanStore.searchBooks.length > 0 ||
+    scanStore.searchExternalBooks.length > 0;
+  if (hasAnyResult) return null;
+  const rawIsbn = scanStore.searchForm.isbn.trim();
+  if (!rawIsbn) return null;
+  return isbnUtil.normalizeToIsbn13(rawIsbn);
+});
+
+async function handleRunCatalogSearch(): Promise<void> {
+  await scanStore.runCatalogSearch();
+  if (searchedUnknownIsbn.value) {
+    openUnknownIsbnModal(searchedUnknownIsbn.value, 'search');
+  }
+}
+
 async function importExternalAndOpen(isbn13: string): Promise<void> {
   importingExternalIsbn.value = isbn13;
   try {
@@ -732,7 +832,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
     if (book) {
       await router.push(`/book/${encodeURIComponent(book.id)}`);
     } else {
-      await router.push({ path: '/book/create', query: { isbn: isbn13 } });
+      openUnknownIsbnModal(isbn13, 'search');
     }
   } finally {
     importingExternalIsbn.value = null;
@@ -960,6 +1060,33 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
         </button>
       </div>
 
+      <!-- Barre d'ajout lot Photo IA en cours (verrouillée + bouton Arrêter avec choix) -->
+      <div
+        v-if="jobsStore.activePhotoCommitJob"
+        class="ds-banner ds-banner--warning photo-lock-banner"
+        role="status"
+      >
+        <div class="ds-stack--xs">
+          <strong>
+            {{
+              t('scan.photoCommitRunning', {
+                done: jobsStore.activePhotoCommitJob.progressDone,
+                total: Math.max(1, jobsStore.activePhotoCommitJob.progressTotal)
+              })
+            }}
+          </strong>
+          <span class="photo-lock-banner__hint">{{ t('scan.photoCommitLockHint') }}</span>
+        </div>
+        <button
+          type="button"
+          class="ds-btn ds-btn--sm ds-btn--danger"
+          :disabled="cancellingPhotoJob"
+          @click="openCancelPhotoModal('photo_commit')"
+        >
+          {{ t('scan.stopJobBtn') }}
+        </button>
+      </div>
+
       <!-- Résultats du lot Photo IA actif ou historique -->
       <template v-if="displayedPhotoJob">
         <div class="ds-panel ds-row ds-row--between photo-status-bar">
@@ -981,6 +1108,15 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
 
           <div class="ds-row">
             <button
+              v-if="isPhotoJobLocked"
+              type="button"
+              class="ds-btn ds-btn--danger ds-btn--sm"
+              :disabled="cancellingPhotoJob"
+              @click="openCancelPhotoModal('photo_ocr')"
+            >
+              {{ t('scan.stopJobBtn') }}
+            </button>
+            <button
               v-if="displayedPhotoJob.status === 'error'"
               type="button"
               class="ds-btn ds-btn--primary ds-btn--sm"
@@ -991,7 +1127,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
               {{ photoRetryingOcr ? t('app.loading') : t('scan.photoRetryOcrBtn') }}
             </button>
             <button
-              v-if="unresolvedItems.length > 0"
+              v-if="!isPhotoJobLocked && unresolvedItems.length > 0"
               type="button"
               class="ds-btn ds-btn--sm"
               @click="handleRetryFailed"
@@ -1000,6 +1136,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
               {{ t('scan.retryAllFailed', { count: unresolvedItems.length }) }}
             </button>
             <button
+              v-if="!isPhotoJobLocked"
               type="button"
               class="ds-btn ds-btn--ghost ds-btn--sm"
               @click="handleClearActivePhotoJob"
@@ -1008,6 +1145,22 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
               {{ isViewingHistory ? t('app.delete') : t('scan.clearBatch') }}
             </button>
           </div>
+        </div>
+
+        <!-- Verrouillage UI tant que l'analyse Photo IA n'est pas terminée (évite toute modification prématurée) -->
+        <div v-if="isPhotoJobLocked" class="ds-card ds-stack photo-locked-card" role="status">
+          <p class="ds-text-muted photo-locked-card__hint">{{ t('scan.photoLockProgressHint') }}</p>
+          <div v-if="photoResult?.previewUrl" class="photo-locked-card__preview">
+            <img :src="photoResult.previewUrl" :alt="t('scan.photoAnalyzedPreviewTitle')" />
+          </div>
+        </div>
+
+        <div
+          v-else-if="displayedPhotoJob.status === 'done' && photoResult?.stoppedEarly"
+          class="ds-banner ds-banner--info"
+          role="status"
+        >
+          {{ t('scan.photoStoppedPartialNotice', { count: photoResult.items.length }) }}
         </div>
 
         <div v-if="displayedPhotoJob.errorMessage" class="ds-banner ds-banner--danger ds-row ds-row--between" role="alert">
@@ -1023,6 +1176,8 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
           </button>
         </div>
 
+        <!-- Résultats affichés UNIQUEMENT une fois l'analyse terminée (ou arrêtée avec conservation) -->
+        <template v-if="!isPhotoJobLocked">
         <!-- Identifiés -->
         <div v-if="identifiedItems.length > 0" class="ds-card ds-stack">
           <h2>{{ t('scan.identifiedSection', { count: identifiedItems.length }) }}</h2>
@@ -1198,6 +1353,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
           :preview-url="photoResult?.previewUrl ?? null"
           @close="activePhotoItemId = null"
         />
+        </template>
       </template>
 
       <!-- Historique Photo IA replié par défaut (30 jours glissants) -->
@@ -1340,13 +1496,14 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
               </p>
             </div>
             <div class="ds-row">
-              <router-link
+              <button
                 v-if="entry.status === 'not_found'"
-                :to="{ path: '/book/create', query: { isbn: entry.isbn13 } }"
+                type="button"
                 class="ds-btn ds-btn--sm"
+                @click="openUnknownIsbnModal(entry.isbn13, 'burst')"
               >
                 {{ t('book.manualCreateBtn') }}
-              </router-link>
+              </button>
               <button
                 type="button"
                 class="ds-btn ds-btn--ghost ds-btn--sm"
@@ -1427,7 +1584,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
 
     <!-- ==================== ONGLET 4 : RECHERCHE TEXTUELLE MULTI-CRITÈRES ==================== -->
     <div v-else-if="scanStore.activeTab === 'search'" class="ds-stack">
-      <form class="ds-card ds-stack" @submit.prevent="scanStore.runCatalogSearch()">
+      <form class="ds-card ds-stack" @submit.prevent="handleRunCatalogSearch">
         <div class="ds-grid-2">
           <div class="ds-field">
             <label class="ds-label" for="s-title">{{ t('scan.fieldTitle') }}</label>
@@ -1486,17 +1643,32 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
           }}
         </div>
 
-        <p
+        <div
           v-if="
             !scanStore.searchSeriesDiscovery?.options.length &&
             scanStore.searchSeries.length === 0 &&
             scanStore.searchBooks.length === 0 &&
             scanStore.searchExternalBooks.length === 0
           "
-          class="ds-card ds-text-muted"
+          class="ds-card ds-stack"
         >
-          {{ t('scan.searchEmpty') }}
-        </p>
+          <p class="ds-text-muted scan-empty-msg">
+            {{
+              searchedUnknownIsbn
+                ? t('scan.searchUnknownIsbnPrompt', { isbn: searchedUnknownIsbn })
+                : t('scan.searchEmpty')
+            }}
+          </p>
+          <div v-if="searchedUnknownIsbn">
+            <button
+              type="button"
+              class="ds-btn ds-btn--primary ds-btn--sm"
+              @click="openUnknownIsbnModal(searchedUnknownIsbn, 'search')"
+            >
+              {{ t('scan.searchUnknownIsbnBtn') }}
+            </button>
+          </div>
+        </div>
 
         <!-- Sélecteur unifié de série & tomes (même ergonomie que Dictée IA & Photo IA) -->
         <div
@@ -1661,10 +1833,63 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
     <div v-else class="ds-stack">
       <CollectionImportPanel id-prefix="scan-import" />
     </div>
+
+    <!-- Modale DRY partagée pour tout ISBN inconnu (Scan simple, Mode Rafale, Recherche texte) -->
+    <UnknownIsbnModal
+      :open="unknownIsbnModalOpen"
+      :isbn="unknownIsbnValue"
+      @close="unknownIsbnModalOpen = false"
+      @created="handleUnknownIsbnCreated"
+    />
+
+    <!-- Modale DRY d'annulation avec choix pour Photo IA (analyse OCR & ajout lot) -->
+    <CancelJobModal
+      :open="cancelPhotoModalOpen && Boolean(cancelTargetPhotoJob)"
+      :kind="cancelPhotoKind"
+      :processed-count="cancelTargetPhotoJob?.progressDone ?? 0"
+      :total-count="cancelTargetPhotoJob?.progressTotal ?? 0"
+      :busy="cancellingPhotoJob"
+      @close="cancelPhotoModalOpen = false"
+      @confirm="handleConfirmCancelPhotoJob"
+    />
   </section>
 </template>
 
 <style scoped>
+.photo-lock-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.photo-lock-banner__hint {
+  font-size: 0.85rem;
+  opacity: 0.9;
+}
+
+.photo-locked-card__hint {
+  margin: 0;
+}
+
+.photo-locked-card__preview {
+  max-width: 240px;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+}
+
+.photo-locked-card__preview img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.scan-empty-msg {
+  margin: 0;
+}
+
 .scan-modes-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

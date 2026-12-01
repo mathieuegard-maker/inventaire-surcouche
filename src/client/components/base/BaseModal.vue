@@ -117,6 +117,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   padding: var(--space-4);
+  overscroll-behavior: contain;
 }
 
 .base-modal__panel {
@@ -154,6 +155,7 @@ onBeforeUnmount(() => {
 .base-modal__body {
   padding: var(--space-5);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .base-modal__footer {

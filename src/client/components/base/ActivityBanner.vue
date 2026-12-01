@@ -160,6 +160,7 @@ const activeBanner = computed<BannerItem | null>(() => {
               certainCount?: number;
               doubtCount?: number;
               unmatchedCount?: number;
+              stoppedEarly?: boolean;
             })
           : null;
       const hasBuckets = typeof res?.certainCount === 'number' && typeof res?.doubtCount === 'number';
@@ -170,16 +171,20 @@ const activeBanner = computed<BannerItem | null>(() => {
         tone: doubts > 0 || failed > 0 ? 'warning' : 'success',
         to: '/scan?tab=import#import-report',
         dismissImportJobId: doneImportJob.id,
-        text: hasBuckets
-          ? t('profile.importBannerDone', {
-              certain: res!.certainCount!,
-              doubts,
-              failed
+        text: res?.stoppedEarly
+          ? t('profile.importStoppedPartialBanner', {
+              imported: res.importedCount ?? doneImportJob.progressDone
             })
-          : t('profile.importBannerDoneSimple', {
-              imported: res?.importedCount ?? doneImportJob.progressDone,
-              failed
-            })
+          : hasBuckets
+            ? t('profile.importBannerDone', {
+                certain: res!.certainCount!,
+                doubts,
+                failed
+              })
+            : t('profile.importBannerDoneSimple', {
+                imported: res?.importedCount ?? doneImportJob.progressDone,
+                failed
+              })
       };
     }
 

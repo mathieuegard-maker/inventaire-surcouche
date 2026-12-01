@@ -4,6 +4,7 @@
 import { Hono, type MiddlewareHandler } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import {
+  cancelJobSchema,
   commitPhotoJobSchema,
   commitVoiceJobSchema,
   createPhotoJobSchema,
@@ -173,6 +174,32 @@ export function createJobsRoutes(deps: {
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no'
       }
+    });
+  });
+
+  // Annulation unifiée avec choix utilisateur ('discard' | 'keep_processed') — partagée Import & Photo IA
+  router.post('/:jobId/cancel', zValidator('json', cancelJobSchema), (c) => {
+    const auth = c.get('auth')!;
+    const jobId = c.req.param('jobId');
+    const body = c.req.valid('json');
+    const existing = deps.jobRepo.findJobById(jobId);
+    if (!existing) {
+      throw new AppError(404, 'JOB_NOT_FOUND', 'Traitement introuvable.');
+    }
+    const authorized = existing.library_id
+      ? existing.library_id === auth.libraryId
+      : existing.user_id === auth.userId;
+    if (!authorized) {
+      throw new AppError(403, 'FORBIDDEN', 'Accès refusé à ce traitement.');
+    }
+    const updated = deps.worker.requestCancelJob(jobId, body.mode);
+    if (updated?.status === 'cancelled' && existing.type === 'photo_commit' && body.mode === 'discard') {
+      deps.photoAiService.restorePhotoJobAfterDiscardedCommit(existing);
+    }
+    return c.json({
+      ok: true,
+      mode: body.mode,
+      job: updated ? mapJobRowToView(updated) : null
     });
   });
 

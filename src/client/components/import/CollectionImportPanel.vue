@@ -5,12 +5,13 @@ import { computed, ref } from 'vue';
 import { Upload } from '@lucide/vue';
 import ImportMappingView from './ImportMappingView.vue';
 import ImportReportPanel from './ImportReportPanel.vue';
+import CancelJobModal from '../modals/CancelJobModal.vue';
 import { useJobsStore } from '../../stores/jobs.store';
 import { useUiStore } from '../../stores/ui.store';
 import { apiRequest, ApiClientError } from '../../api/client';
 import { t } from '../../../shared/locales';
 import type { ImportColumnMapping, ImportFilePreview } from '../../../shared/bibliographic/collection-import.util';
-import type { BackgroundJobView } from '../../../shared/types/domain.types';
+import type { BackgroundJobView, JobCancelMode } from '../../../shared/types/domain.types';
 
 interface CollectionImportResultView {
   filename: string;
@@ -20,6 +21,8 @@ interface CollectionImportResultView {
   resolvedBySearchCount: number;
   skippedCount: number;
   unmatchedCount: number;
+  stoppedEarly?: boolean;
+  cancelMode?: JobCancelMode;
   unmatched: Array<{
     rowNumber: number;
     isbn: string | null;
@@ -50,6 +53,8 @@ const importUploading = ref(false);
 const importPreviewLoading = ref(false);
 const importPreviewData = ref<ImportFilePreview | null>(null);
 const importError = ref('');
+const cancelModalOpen = ref(false);
+const cancellingImport = ref(false);
 
 const latestImportJob = computed(() => jobsStore.latestCollectionImportJob);
 const importIsRunning = computed(
@@ -182,6 +187,26 @@ async function handleConfirmMappedImport(payload: {
     importUploading.value = false;
   }
 }
+
+async function handleConfirmCancelImport(mode: JobCancelMode): Promise<void> {
+  if (!latestImportJob.value || cancellingImport.value) return;
+  cancellingImport.value = true;
+  try {
+    const doneCount = latestImportJob.value.progressDone;
+    await jobsStore.cancelJob(latestImportJob.value.id, mode);
+    cancelModalOpen.value = false;
+    uiStore.pushToast(
+      mode === 'discard'
+        ? t('scan.cancelJobDiscardedToast')
+        : t('scan.cancelJobStoppingKeepToast', { count: doneCount }),
+      'info'
+    );
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    cancellingImport.value = false;
+  }
+}
 </script>
 
 <template>
@@ -253,13 +278,30 @@ async function handleConfirmMappedImport(payload: {
       </div>
     </form>
 
-    <div v-if="latestImportJob && importIsRunning" class="ds-banner ds-banner--warning" role="status">
-      {{
-        t('profile.importRunning', {
-          done: latestImportJob.progressDone,
-          total: latestImportJob.progressTotal || 1
-        })
-      }}
+    <div v-if="latestImportJob && importIsRunning" class="ds-banner ds-banner--warning import-running-banner" role="status">
+      <div class="ds-stack--xs">
+        <strong>
+          {{
+            t('profile.importRunning', {
+              done: latestImportJob.progressDone,
+              total: latestImportJob.progressTotal || 1
+            })
+          }}
+        </strong>
+        <span class="import-running-banner__hint">{{ t('profile.importLockHint') }}</span>
+      </div>
+      <button
+        type="button"
+        class="ds-btn ds-btn--sm ds-btn--danger"
+        :disabled="cancellingImport"
+        @click="cancelModalOpen = true"
+      >
+        {{ t('scan.stopJobBtn') }}
+      </button>
+    </div>
+
+    <div v-else-if="latestImportJob?.status === 'cancelled'" class="ds-banner ds-banner--info" role="status">
+      {{ t('profile.importCancelledNotice') }}
     </div>
 
     <div v-else-if="latestImportJob?.status === 'error'" class="ds-banner ds-banner--danger" role="alert">
@@ -282,13 +324,37 @@ async function handleConfirmMappedImport(payload: {
     </div>
 
     <ImportReportPanel
-      :latest-job-id="latestImportJob?.id ?? null"
+      v-if="!importIsRunning"
+      :latest-job-id="latestImportJob?.status === 'done' ? latestImportJob.id : null"
       :latest-job-status="latestImportJob?.status ?? null"
+    />
+
+    <CancelJobModal
+      :open="cancelModalOpen && Boolean(latestImportJob && importIsRunning)"
+      kind="import"
+      :processed-count="latestImportJob?.progressDone ?? 0"
+      :total-count="latestImportJob?.progressTotal ?? 0"
+      :busy="cancellingImport"
+      @close="cancelModalOpen = false"
+      @confirm="handleConfirmCancelImport"
     />
   </div>
 </template>
 
 <style scoped>
+.import-running-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.import-running-banner__hint {
+  font-size: 0.85rem;
+  opacity: 0.9;
+}
+
 .import-unmatched-list {
   margin: var(--space-2) 0 0;
   padding-left: var(--space-5);

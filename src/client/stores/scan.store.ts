@@ -10,6 +10,7 @@ import type {
   BackgroundJobView,
   BookView,
   CatalogSearchSeriesDiscovery,
+  JobCancelMode,
   OwnershipStatus,
   SeriesView
 } from '../../shared/types/domain.types';
@@ -86,6 +87,8 @@ export interface PhotoJobResultPayload {
   previewUrl: string | null;
   notifyOnComplete?: boolean;
   committedAt?: string | null;
+  stoppedEarly?: boolean;
+  cancelMode?: JobCancelMode;
   items: PhotoJobItem[];
 }
 
@@ -194,6 +197,32 @@ export const useScanStore = defineStore('scan', () => {
       isIntegral?: boolean;
       integralMode?: 'create_separate' | 'convert_self';
       includedVolumes?: string[];
+      chosenOption?: {
+        isbn13: string;
+        title: string;
+        seriesName?: string | null;
+        volumeNumber?: string | null;
+        authors?: string[];
+        publisher?: string | null;
+        publishYear?: string | null;
+        coverUrl?: string | null;
+        source?: string;
+        bookId?: string | null;
+        isIntegral?: boolean;
+        includedVolumes?: string[];
+        siblingIsbns?: string[];
+        editionCount?: number;
+      };
+      createdBook?: {
+        bookId: string;
+        title: string;
+        ownershipStatus: 'owned' | 'wish';
+        coverUrl?: string | null;
+        primaryIsbn13?: string | null;
+        seriesName?: string | null;
+        volumeNumber?: number | null;
+        authors?: string[];
+      };
     }
   ): Promise<BackgroundJobView> {
     const res = await apiRequest<{ ok: true; job: BackgroundJobView }>(
@@ -376,6 +405,15 @@ export const useScanStore = defineStore('scan', () => {
 
   function clearBurstSelection(): void {
     burstSelectedBookIds.value = [];
+  }
+
+  function resolveBurstEntryWithCreatedBook(isbn13: string, book: BookView): void {
+    const clean = isbnUtil.normalizeToIsbn13(isbn13) ?? isbn13.trim();
+    const target = burstItems.value.find((it) => it.isbn13 === clean || it.isbn13 === isbn13);
+    if (target) {
+      target.status = 'found';
+      target.book = book;
+    }
   }
 
   function removeBurstItem(isbn13: string): void {
@@ -582,6 +620,7 @@ export const useScanStore = defineStore('scan', () => {
     archivePhotoJob,
     deletePhotoJob,
     captureBurstIsbn,
+    resolveBurstEntryWithCreatedBook,
     toggleBurstBookSelection,
     clearBurstSelection,
     removeBurstItem,

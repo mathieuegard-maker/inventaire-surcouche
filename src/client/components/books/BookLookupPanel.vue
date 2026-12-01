@@ -26,6 +26,7 @@ const props = withDefaults(
     busy?: boolean;
     initialHints?: BookLookupHints;
     prefillHints?: BookLookupHints;
+    prefillLabel?: string;
     allowManualCreate?: boolean;
     selectLabel?: string;
     formId?: string;
@@ -38,6 +39,7 @@ const props = withDefaults(
     busy: false,
     initialHints: undefined,
     prefillHints: undefined,
+    prefillLabel: undefined,
     allowManualCreate: false,
     selectLabel: undefined,
     formId: 'book-lookup-panel-form',
@@ -187,7 +189,7 @@ defineExpose({ reset });
           :disabled="searching || busy"
           @click="applyPrefillFromFile"
         >
-          {{ t('scan.lookupPrefillFromFileBtn') }}
+          {{ prefillLabel || t('scan.lookupPrefillFromFileBtn') }}
         </button>
         <button
           v-if="hasAnyInput"
