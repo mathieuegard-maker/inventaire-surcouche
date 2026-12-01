@@ -71,6 +71,7 @@ interface AdminCatalogItem {
   coverUrl: string | null;
   lockedFields: string[];
   primaryIsbn13: string | null;
+  householdsCount: number;
   updatedAt: string;
 }
 
@@ -455,6 +456,46 @@ async function submitBulkEdit(): Promise<void> {
     uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
   } finally {
     bulkSaving.value = false;
+  }
+}
+
+// Suppression définitive Catalogue Maître (unitaire ou lot)
+const deleteModalOpen = ref(false);
+const deleteTargetIds = ref<string[]>([]);
+const deleteTargetHouseholdsCount = ref(0);
+const deletingBooks = ref(false);
+
+function openDeleteModal(ids: string[]): void {
+  if (ids.length === 0) return;
+  deleteTargetIds.value = [...ids];
+  const byId = new Map(catalogItems.value.map((it) => [it.id, it]));
+  deleteTargetHouseholdsCount.value = ids.reduce((acc, id) => acc + (byId.get(id)?.householdsCount ?? 0), 0);
+  deleteModalOpen.value = true;
+}
+
+async function confirmDeleteBooks(): Promise<void> {
+  if (deleteTargetIds.value.length === 0) return;
+  deletingBooks.value = true;
+  try {
+    const res = await apiRequest<{
+      ok: true;
+      deletedBooksCount: number;
+      deletedSeriesCount: number;
+      deletedFranchisesCount: number;
+    }>('/api/admin/catalog/delete', {
+      method: 'POST',
+      body: { bookIds: deleteTargetIds.value }
+    });
+    deleteModalOpen.value = false;
+    const removedSet = new Set(deleteTargetIds.value);
+    selectedBookIds.value = selectedBookIds.value.filter((id) => !removedSet.has(id));
+    deleteTargetIds.value = [];
+    uiStore.pushToast(t('admin.bulkDeletedToast', { count: res.deletedBooksCount }), 'success');
+    await Promise.all([loadCatalog(), loadOverview(), libraryStore.syncNow({ forceFullPull: true })]);
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    deletingBooks.value = false;
   }
 }
 
@@ -926,14 +967,27 @@ onMounted(() => {
                 <span v-if="item.lockedFields.length > 0" class="ds-badge ds-badge--accent">
                   {{ t('admin.lockedBadge', { count: item.lockedFields.length }) }}
                 </span>
+                <span v-if="item.householdsCount > 0" class="ds-badge">
+                  {{ t('admin.householdsCountBadge', { count: item.householdsCount }) }}
+                </span>
               </div>
             </div>
           </div>
 
-          <button type="button" class="ds-btn ds-btn--sm" @click="openBulkModal([item.id], item)">
-            <Edit3 :size="14" aria-hidden="true" />
-            {{ t('app.edit') }}
-          </button>
+          <div class="ds-row admin-book-actions">
+            <button type="button" class="ds-btn ds-btn--sm" @click="openBulkModal([item.id], item)">
+              <Edit3 :size="14" aria-hidden="true" />
+              {{ t('app.edit') }}
+            </button>
+            <button
+              type="button"
+              class="ds-btn ds-btn--danger-soft ds-btn--sm"
+              :aria-label="t('app.delete')"
+              @click="openDeleteModal([item.id])"
+            >
+              <Trash2 :size="14" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -955,6 +1009,14 @@ onMounted(() => {
           >
             <Edit3 :size="14" aria-hidden="true" />
             {{ t('admin.bulkEditBtn', { count: selectedBookIds.length }) }}
+          </button>
+          <button
+            type="button"
+            class="ds-btn ds-btn--danger-soft ds-btn--sm"
+            @click="openDeleteModal(selectedBookIds)"
+          >
+            <Trash2 :size="14" aria-hidden="true" />
+            {{ t('admin.bulkDeleteBtn', { count: selectedBookIds.length }) }}
           </button>
         </template>
       </BatchActionBar>
@@ -1230,6 +1292,29 @@ onMounted(() => {
         </button>
         <button type="button" class="ds-btn ds-btn--primary" :disabled="bulkSaving" @click="submitBulkEdit">
           {{ bulkSaving ? t('app.loading') : t('app.save') }}
+        </button>
+      </template>
+    </BaseModal>
+
+    <!-- Modale Confirmation Suppression Catalogue Maître -->
+    <BaseModal
+      :open="deleteModalOpen"
+      :title="t('admin.bulkDeleteConfirmTitle', { count: deleteTargetIds.length })"
+      max-width="460px"
+      @close="deleteModalOpen = false"
+    >
+      <div class="ds-stack--sm">
+        <p>{{ t('admin.bulkDeleteConfirmDesc') }}</p>
+        <p v-if="deleteTargetHouseholdsCount > 0" class="ds-banner ds-banner--warning" role="alert">
+          {{ t('admin.bulkDeleteHouseholdsWarning', { count: deleteTargetHouseholdsCount }) }}
+        </p>
+      </div>
+      <template #footer>
+        <button type="button" class="ds-btn" :disabled="deletingBooks" @click="deleteModalOpen = false">
+          {{ t('app.cancel') }}
+        </button>
+        <button type="button" class="ds-btn ds-btn--danger" :disabled="deletingBooks" @click="confirmDeleteBooks">
+          {{ deletingBooks ? t('app.loading') : t('app.delete') }}
         </button>
       </template>
     </BaseModal>

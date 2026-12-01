@@ -20,6 +20,10 @@ export const adminCatalogPatchSchema = z.object({
   })
 });
 
+export const adminCatalogDeleteSchema = z.object({
+  bookIds: z.array(z.string().trim().min(1)).min(1).max(200)
+});
+
 export const adminMaintenanceTaskSchema = z.enum([
   'release_sweep',
   'sister_editions',

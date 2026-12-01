@@ -5,6 +5,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import {
   adminBenchmarkGradeSchema,
+  adminCatalogDeleteSchema,
   adminCatalogPatchSchema,
   adminDefaultGenresSchema,
   adminMaintenanceTaskSchema,
@@ -46,6 +47,12 @@ export function createAdminRoutes(deps: {
   router.patch('/catalog/bulk', zValidator('json', adminCatalogPatchSchema), (c) => {
     const body = c.req.valid('json');
     const result = deps.adminService.updateCatalogBulk(body);
+    return c.json({ ok: true, ...result });
+  });
+
+  router.post('/catalog/delete', zValidator('json', adminCatalogDeleteSchema), (c) => {
+    const { bookIds } = c.req.valid('json');
+    const result = deps.adminService.deleteCatalogBooks(bookIds);
     return c.json({ ok: true, ...result });
   });
 

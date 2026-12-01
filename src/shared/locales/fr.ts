@@ -1426,7 +1426,15 @@ export const fr = {
     filterNoSeries: 'Sans série',
     pageSizeLabel: 'Par page',
     lockedBadge: 'Verrouillé ({count})',
+    householdsCountBadge: '{count} foyer(s)',
     bulkEditBtn: 'Modifier la sélection ({count})',
+    bulkDeleteBtn: 'Supprimer ({count})',
+    bulkDeleteConfirmTitle: 'Supprimer {count} œuvre(s) du Catalogue Maître ?',
+    bulkDeleteConfirmDesc:
+      'Cette suppression est définitive : les œuvres sélectionnées seront retirées du Catalogue Maître ainsi que de tous les foyers qui les possèdent ou les souhaitent. Les séries devenues vides seront aussi nettoyées.',
+    bulkDeleteHouseholdsWarning:
+      'Attention : {count} foyer(s) ont actuellement au moins une de ces œuvres dans leur bibliothèque.',
+    bulkDeletedToast: '{count} œuvre(s) supprimée(s) du Catalogue Maître.',
     bulkModalTitle: 'Édition Catalogue Maître — Couche 2 ({count} livre(s))',
     bulkModalHint:
       'Seuls les champs cochés seront modifiés et inscrits dans locked_fields (protégés contre les robots).',

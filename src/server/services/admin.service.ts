@@ -79,6 +79,7 @@ export interface AdminCatalogBookItem {
   coverUrl: string | null;
   lockedFields: string[];
   primaryIsbn13: string | null;
+  householdsCount: number;
   updatedAt: string;
 }
 
@@ -187,6 +188,7 @@ export class AdminService {
         coverUrl: r.cover_key ? `/api/covers/${r.cover_key}` : null,
         lockedFields: parseJsonArray(r.locked_fields_json),
         primaryIsbn13: editions[0]?.isbn13 ?? null,
+        householdsCount: Number(r.households_count ?? 0),
         updatedAt: r.updated_at
       };
     });
@@ -293,6 +295,39 @@ export class AdminService {
     });
 
     return { updatedCount, lockedFieldsAdded: lockedToAdd };
+  }
+
+  /**
+   * Suppression définitive d'une ou plusieurs œuvres du Catalogue Maître (admin uniquement) :
+   * cascade SQLite vers éditions, bibliothèques foyers, prêts, lectures, réservations et alertes,
+   * recalcul des séries touchées, nettoyage des séries/franchises devenues vides et purge du cache ISBN.
+   */
+  deleteCatalogBooks(bookIds: string[]): {
+    deletedBooksCount: number;
+    deletedSeriesCount: number;
+    deletedFranchisesCount: number;
+  } {
+    const uniqueIds = Array.from(new Set(bookIds.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      return { deletedBooksCount: 0, deletedSeriesCount: 0, deletedFranchisesCount: 0 };
+    }
+
+    let deletedBooksCount = 0;
+    let deletedSeriesCount = 0;
+    let deletedFranchisesCount = 0;
+
+    this.db.transaction(() => {
+      const del = this.adminRepo.deleteCatalogBooksByIds(uniqueIds);
+      deletedBooksCount = del.deletedBooksCount;
+      const cleaned = this.adminRepo.cleanupOrphanSeriesAndFranchises(del.touchedSeriesIds);
+      deletedSeriesCount = cleaned.deletedSeriesCount;
+      deletedFranchisesCount = cleaned.deletedFranchisesCount;
+      if (del.deletedIsbns.length > 0) {
+        this.adminRepo.purgeExternalCacheByIsbns(del.deletedIsbns);
+      }
+    });
+
+    return { deletedBooksCount, deletedSeriesCount, deletedFranchisesCount };
   }
 
   listUsers() {

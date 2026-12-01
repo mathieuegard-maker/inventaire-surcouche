@@ -64,6 +64,8 @@ describe('Jalon 7 — Social anti-spoiler, Statistiques/Export & Administration 
       mainCategory?: string;
       ownershipStatus: 'owned' | 'wish';
       pageCount?: number;
+      seriesName?: string;
+      volumeNumber?: number;
     }
   ) {
     const res = await ctx.app.request('/api/books/manual', {
@@ -73,6 +75,10 @@ describe('Jalon 7 — Social anti-spoiler, Statistiques/Export & Administration 
         title: input.title,
         authors: input.authors ?? ['Auteur Test'],
         scriptwriters: input.scriptwriters ?? [],
+        seriesName: input.seriesName ?? null,
+        volumeNumber: input.volumeNumber ?? null,
+        oneShot: !input.seriesName,
+        expandSeries: false,
         publisher: 'Éditeur Test',
         pageCount: input.pageCount ?? 120,
         mainCategory: input.mainCategory ?? 'BD',
@@ -796,5 +802,83 @@ describe('Jalon 7 — Social anti-spoiler, Statistiques/Export & Administration 
 
     const lockedAfter = ctx.repos.catalogRepo.findBookById(lockedBook.id)!;
     expect(JSON.parse(lockedAfter.scriptwriters_json)).toEqual(['Auteur Verrouillé']);
+  });
+
+  it('Admin POST /api/admin/catalog/delete supprime les œuvres en cascade et nettoie séries/franchises vides (v1.2.2)', async () => {
+    const admin = await registerUser('AdminDel', 'admin@biblio.test');
+    const regular = await registerUser('UserDel', 'user-del@biblio.test');
+
+    const b1 = await createManualBook(admin.cookie, {
+      title: 'Aya Test T.1',
+      authors: ['Marguerite Abouet'],
+      seriesName: 'Aya Test',
+      volumeNumber: 1,
+      ownershipStatus: 'owned'
+    });
+    const b2 = await createManualBook(admin.cookie, {
+      title: 'Aya Test T.2',
+      authors: ['Marguerite Abouet'],
+      seriesName: 'Aya Test',
+      volumeNumber: 2,
+      ownershipStatus: 'owned'
+    });
+
+    const b1Row = ctx.repos.catalogRepo.findBookById(b1.id)!;
+    expect(b1Row.series_id).toBeTruthy();
+    const seriesId = b1Row.series_id!;
+    const franchiseId = ctx.repos.catalogRepo.findSeriesById(seriesId)!.franchise_id!;
+    expect(franchiseId).toBeTruthy();
+
+    // Non-admin bloqué (403)
+    const forbidden = await ctx.app.request('/api/admin/catalog/delete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: regular.cookie },
+      body: JSON.stringify({ bookIds: [b1.id] })
+    });
+    expect(forbidden.status).toBe(403);
+
+    // Vérifie householdsCount sur GET /api/admin/catalog
+    const listRes = await ctx.app.request('/api/admin/catalog?search=Aya%20Test', {
+      headers: { cookie: admin.cookie }
+    });
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { items: Array<{ id: string; householdsCount: number }> };
+    expect(listBody.items.find((it) => it.id === b1.id)?.householdsCount).toBe(1);
+
+    // Suppression du tome 1 uniquement -> série conservée avec known_volumes_count = 1
+    const del1 = await ctx.app.request('/api/admin/catalog/delete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: admin.cookie },
+      body: JSON.stringify({ bookIds: [b1.id] })
+    });
+    expect(del1.status).toBe(200);
+    const del1Body = (await del1.json()) as {
+      deletedBooksCount: number;
+      deletedSeriesCount: number;
+      deletedFranchisesCount: number;
+    };
+    expect(del1Body.deletedBooksCount).toBe(1);
+    expect(del1Body.deletedSeriesCount).toBe(0);
+    expect(del1Body.deletedFranchisesCount).toBe(0);
+    expect(ctx.repos.catalogRepo.findBookById(b1.id)).toBeNull();
+    expect(ctx.repos.catalogRepo.findSeriesById(seriesId)?.known_volumes_count).toBe(1);
+
+    // Suppression du dernier tome -> série ET franchise orpheline supprimées
+    const del2 = await ctx.app.request('/api/admin/catalog/delete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: admin.cookie },
+      body: JSON.stringify({ bookIds: [b2.id] })
+    });
+    expect(del2.status).toBe(200);
+    const del2Body = (await del2.json()) as {
+      deletedBooksCount: number;
+      deletedSeriesCount: number;
+      deletedFranchisesCount: number;
+    };
+    expect(del2Body.deletedBooksCount).toBe(1);
+    expect(del2Body.deletedSeriesCount).toBe(1);
+    expect(del2Body.deletedFranchisesCount).toBe(1);
+    expect(ctx.repos.catalogRepo.findSeriesById(seriesId)).toBeNull();
+    expect(db.get('SELECT id FROM franchises WHERE id = ?', [franchiseId])).toBeNull();
   });
 });

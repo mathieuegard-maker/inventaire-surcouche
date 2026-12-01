@@ -35,6 +35,7 @@ export interface AdminCatalogBookRow {
   subgenres_json: string;
   cover_key: string | null;
   locked_fields_json: string;
+  households_count: number;
   updated_at: string;
 }
 
@@ -205,7 +206,9 @@ export class AdminRepository {
       `SELECT b.id, b.title, b.series_id, s.canonical_name AS series_name, b.volume_number,
               b.authors_json, b.scriptwriters_json, b.illustrators_json, b.colorists_json,
               b.publisher, b.publish_year, b.main_category, b.subgenres_json,
-              b.cover_key, b.locked_fields_json, b.updated_at
+              b.cover_key, b.locked_fields_json,
+              (SELECT COUNT(*) FROM library_books lb WHERE lb.book_id = b.id AND lb.deleted_at IS NULL AND lb.status IN ('owned', 'wish')) AS households_count,
+              b.updated_at
        FROM books b
        LEFT JOIN series s ON s.id = b.series_id
        ${whereSql}
@@ -274,6 +277,88 @@ export class AdminRepository {
     vals.push(fields.lockedFieldsJson, fields.updatedAt, bookId);
 
     this.db.run(`UPDATE books SET ${sets.join(', ')} WHERE id = ?`, vals);
+  }
+
+  deleteCatalogBooksByIds(bookIds: string[]): {
+    deletedBooksCount: number;
+    touchedSeriesIds: string[];
+    deletedIsbns: string[];
+  } {
+    const touchedSeries = new Set<string>();
+    const deletedIsbns = new Set<string>();
+    let deletedBooksCount = 0;
+
+    for (const bookId of bookIds) {
+      const bookRow = this.db.get<{ id: string; series_id: string | null }>(
+        'SELECT id, series_id FROM books WHERE id = ? LIMIT 1',
+        [bookId]
+      );
+      if (!bookRow) continue;
+      if (bookRow.series_id) touchedSeries.add(bookRow.series_id);
+
+      const eds = this.db.all<{ isbn13: string }>(
+        'SELECT isbn13 FROM book_editions WHERE book_id = ?',
+        [bookId]
+      );
+      for (const ed of eds) {
+        if (ed.isbn13) deletedIsbns.add(ed.isbn13);
+      }
+
+      const res = this.db.run('DELETE FROM books WHERE id = ?', [bookId]);
+      deletedBooksCount += res.changes;
+    }
+
+    return {
+      deletedBooksCount,
+      touchedSeriesIds: Array.from(touchedSeries),
+      deletedIsbns: Array.from(deletedIsbns)
+    };
+  }
+
+  cleanupOrphanSeriesAndFranchises(candidateSeriesIds: string[]): {
+    deletedSeriesCount: number;
+    deletedFranchisesCount: number;
+  } {
+    const candidateFranchiseIds = new Set<string>();
+    let deletedSeriesCount = 0;
+
+    for (const seriesId of candidateSeriesIds) {
+      const remaining = Number(
+        this.db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM books WHERE series_id = ?', [seriesId])?.cnt ?? 0
+      );
+      if (remaining === 0) {
+        const serRow = this.db.get<{ franchise_id: string | null }>(
+          'SELECT franchise_id FROM series WHERE id = ? LIMIT 1',
+          [seriesId]
+        );
+        if (serRow?.franchise_id) candidateFranchiseIds.add(serRow.franchise_id);
+        deletedSeriesCount += this.db.run('DELETE FROM series WHERE id = ?', [seriesId]).changes;
+      } else {
+        this.db.run('UPDATE series SET known_volumes_count = ? WHERE id = ?', [remaining, seriesId]);
+      }
+    }
+
+    let deletedFranchisesCount = 0;
+    for (const franchiseId of candidateFranchiseIds) {
+      const remainingSeries = Number(
+        this.db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM series WHERE franchise_id = ?', [franchiseId])
+          ?.cnt ?? 0
+      );
+      if (remainingSeries === 0) {
+        deletedFranchisesCount += this.db.run('DELETE FROM franchises WHERE id = ?', [franchiseId]).changes;
+      }
+    }
+
+    return { deletedSeriesCount, deletedFranchisesCount };
+  }
+
+  purgeExternalCacheByIsbns(isbns: string[]): number {
+    let purged = 0;
+    for (const isbn of isbns) {
+      if (!isbn) continue;
+      purged += this.db.run('DELETE FROM external_cache WHERE cache_key LIKE ?', [`%${isbn}%`]).changes;
+    }
+    return purged;
   }
 
   listUsersWithLibraryAndAi(): AdminUserRow[] {

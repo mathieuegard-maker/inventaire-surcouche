@@ -1088,18 +1088,20 @@ describe('Jalon 6 — Séries, Auteurs, Nouveautés & CRON Calendaire Idempotent
     expect(alixSeries!.ownedCount).toBe(1);
   });
 
-  it('n’émet aucune alerte lors du 1er enrichissement initial et filtre strictement par date récente (v2.21.0)', async () => {
-    // 1. Validation pure de isRecentReleaseYear : début d'année vs reste de l'année
-    const nov2026 = new Date('2026-11-30T12:00:00Z');
-    expect(isRecentReleaseYear('2026', nov2026)).toBe(true);
-    expect(isRecentReleaseYear('2027', nov2026)).toBe(true);
-    expect(isRecentReleaseYear('2025', nov2026)).toBe(false);
-    expect(isRecentReleaseYear('2004', nov2026)).toBe(false);
-    expect(isRecentReleaseYear(null, nov2026)).toBe(false);
+  it('n’émet aucune alerte lors du 1er enrichissement initial, filtre [N-1..N+1] toute l’année et auto-nettoie les vieilles alertes (v1.2.2)', async () => {
+    // 1. Validation pure de isRecentReleaseYear : année précédente, année en cours et année + 1 toute l'année
+    const dec2026 = new Date('2026-12-01T12:00:00Z');
+    expect(isRecentReleaseYear('2025', dec2026)).toBe(true);
+    expect(isRecentReleaseYear('2026', dec2026)).toBe(true);
+    expect(isRecentReleaseYear('2027', dec2026)).toBe(true);
+    expect(isRecentReleaseYear('2024', dec2026)).toBe(false);
+    expect(isRecentReleaseYear('2004', dec2026)).toBe(false);
+    expect(isRecentReleaseYear(null, dec2026)).toBe(false);
 
     const feb2027 = new Date('2027-02-10T12:00:00Z');
-    expect(isRecentReleaseYear('2026', feb2027)).toBe(true); // année - 1 acceptée en début d'année
+    expect(isRecentReleaseYear('2026', feb2027)).toBe(true);
     expect(isRecentReleaseYear('2027', feb2027)).toBe(true);
+    expect(isRecentReleaseYear('2028', feb2027)).toBe(true);
     expect(isRecentReleaseYear('2025', feb2027)).toBe(false);
     expect(isRecentReleaseYear('2004', feb2027)).toBe(false);
 
@@ -1131,17 +1133,101 @@ describe('Jalon 6 — Séries, Auteurs, Nouveautés & CRON Calendaire Idempotent
       })
     });
     const body = (await created.json()) as { book: { seriesId: string } };
-    db.run('UPDATE series SET wikidata_qid = ?, is_complete_expanded = 0 WHERE id = ?', [
-      'Q999999',
-      body.book.seriesId
-    ]);
+    const seriesId = body.book.seriesId;
+    const libraryId = appCtx.repos.libraryRepo.findLibraryByUserId(
+      appCtx.repos.userRepo.findByEmail('baseline@biblio.test')!.id
+    )!.id;
 
-    const firstPass = await appCtx.services.notificationService.checkReleasesForLibrary(
-      appCtx.repos.libraryRepo.findLibraryByUserId(
-        appCtx.repos.userRepo.findByEmail('baseline@biblio.test')!.id
-      )!.id,
-      nov2026
-    );
+    db.run('UPDATE series SET wikidata_qid = ?, is_complete_expanded = 0 WHERE id = ?', ['Q999999', seriesId]);
+
+    const firstPass = await appCtx.services.notificationService.checkReleasesForLibrary(libraryId, dec2026);
     expect(firstPass.newAlertsCount).toBe(0);
+
+    // 3. Auto-nettoyage à la lecture (listActiveReleaseAlerts) :
+    //    - vieille alerte 2018 héritée -> auto-acquittée
+    //    - alerte langue étrangère (nl) récente -> auto-acquittée
+    //    - alerte titre intégrale récente (même avec is_integral = 0) -> auto-acquittée
+    //    - alerte valide 2025 en français dans la série possédée -> conservée !
+    const nowIso = dec2026.toISOString();
+    const insertBookAndAlert = (params: {
+      id: string;
+      alertId: string;
+      title: string;
+      year: string | null;
+      lang: string;
+      vol: number | null;
+    }) => {
+      db.run(
+        `INSERT INTO books (
+           id, work_canonical_id, series_id, title, normalized_title, volume_number, volume_label, sort_order,
+           is_hors_serie, is_integral, included_volumes_json, authors_json, scriptwriters_json, illustrators_json,
+           publisher, collection_name, publish_year, page_count, description, language, main_category,
+           subgenres_json, cover_key, wikidata_qid, inventaire_uri, source_origin, locked_fields_json,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '[]', '["Auteur Saga"]', '[]', '[]', 'Éditeur', NULL, ?, 48, NULL, ?, 'BD', '[]', NULL, NULL, NULL, 'auto', '[]', ?, ?)`,
+        [
+          params.id,
+          `work_${params.id}`,
+          seriesId,
+          params.title,
+          params.title.toLowerCase(),
+          params.vol,
+          params.vol ? String(params.vol) : null,
+          params.vol,
+          params.year,
+          params.lang,
+          nowIso,
+          nowIso
+        ]
+      );
+      db.run(
+        `INSERT INTO series_release_alerts (id, library_id, series_id, book_id, detected_at, dismissed_at)
+         VALUES (?, ?, ?, ?, ?, NULL)`,
+        [params.alertId, libraryId, seriesId, params.id, nowIso]
+      );
+    };
+
+    insertBookAndAlert({
+      id: 'bk_rel_old_2018',
+      alertId: 'alt_rel_old_2018',
+      title: 'Ma Saga — Ancien tome',
+      year: '2018',
+      lang: 'fr',
+      vol: 2
+    });
+    insertBookAndAlert({
+      id: 'bk_rel_nl_2026',
+      alertId: 'alt_rel_nl_2026',
+      title: 'Mijn Saga',
+      year: '2026',
+      lang: 'nl',
+      vol: 3
+    });
+    insertBookAndAlert({
+      id: 'bk_rel_int_2026',
+      alertId: 'alt_rel_int_2026',
+      title: "Ma Saga L'intégrale Tome 1",
+      year: '2026',
+      lang: 'fr',
+      vol: null
+    });
+    insertBookAndAlert({
+      id: 'bk_rel_ok_2025',
+      alertId: 'alt_rel_ok_2025',
+      title: 'Ma Saga — Nouveauté 2025',
+      year: '2025',
+      lang: 'fr',
+      vol: 4
+    });
+
+    const activeAlerts = appCtx.services.notificationService.listActiveReleaseAlerts(libraryId, dec2026);
+    expect(activeAlerts.map((a) => a.alertId)).toEqual(['alt_rel_ok_2025']);
+
+    // Vérifie que les 3 alertes invalides ont bien été marquées dismissed_at en base SQLite
+    const remainingRaw = db.all<{ id: string }>(
+      'SELECT id FROM series_release_alerts WHERE library_id = ? AND dismissed_at IS NULL',
+      [libraryId]
+    );
+    expect(remainingRaw.map((r) => r.id)).toEqual(['alt_rel_ok_2025']);
   });
 });

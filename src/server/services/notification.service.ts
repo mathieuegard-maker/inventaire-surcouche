@@ -72,8 +72,7 @@ function getLocalPartsInTimezone(date: Date, timezone: string): {
 /**
  * Vérifie qu'une année de parution correspond bien à une nouveauté récente :
  * - Année obligatoire (un tome sans année ou d'une ancienne année ex. 2004 n'est jamais une nouveauté) ;
- * - En début d'année (janvier à mars), accepte `année - 1`, `année` ou `année + 1` (à paraître) ;
- * - Le reste de l'année (avril à décembre), accepte uniquement `année` ou `année + 1`.
+ * - Accepte toute l'année : l'année précédente (`année - 1`), l'année en cours (`année`) et `année + 1` (à paraître).
  */
 export function isRecentReleaseYear(publishYear: string | null | undefined, nowDate = new Date()): boolean {
   if (!publishYear) return false;
@@ -83,10 +82,29 @@ export function isRecentReleaseYear(publishYear: string | null | undefined, nowD
   if (!Number.isFinite(year)) return false;
 
   const currentYear = nowDate.getUTCFullYear();
-  const isEarlyYear = nowDate.getUTCMonth() <= 2; // janvier, février, mars
-  const minYear = isEarlyYear ? currentYear - 1 : currentYear;
+  const minYear = currentYear - 1;
   const maxYear = currentYear + 1;
   return year >= minYear && year <= maxYear;
+}
+
+const RELEASE_INTEGRAL_TITLE_RE = /\b(int[eé]grale?s?|coffret|omnibus|compilation|compil['’]?)\b/i;
+
+function isFrenchOrUnspecifiedLanguage(language: string | null | undefined): boolean {
+  if (!language || !language.trim()) return true;
+  return /^fr(?:[-_]|$)/i.test(language.trim());
+}
+
+/**
+ * Règle métier DRY unique d'éligibilité d'un tome aux Nouveautés d'une série suivie
+ * (appliquée à la détection ET à la lecture / auto-nettoyage des alertes).
+ */
+function isEligibleReleaseBook(book: BookView, seriesId: string, nowDate: Date): boolean {
+  if (book.ownershipStatus === 'owned' || book.ownedViaIntegral) return false;
+  if (book.isIntegral || RELEASE_INTEGRAL_TITLE_RE.test(book.title)) return false;
+  if (book.seriesId !== seriesId || book.hiddenSeriesIds.includes(seriesId)) return false;
+  if (!isFrenchOrUnspecifiedLanguage(book.language)) return false;
+  if (!isRecentReleaseYear(book.publishYear, nowDate)) return false;
+  return true;
 }
 
 export class NotificationService {
@@ -216,38 +234,45 @@ export class NotificationService {
   }
 
   /**
-   * Liste les alertes nouveautés actives d'un foyer, en filtrant automatiquement tout tome déjà possédé
-   * (directement OU couvert par une intégrale possédée).
+   * Liste les alertes nouveautés actives d'un foyer, en filtrant et auto-acquittant silencieusement
+   * toute alerte devenue invalide (tome acquis ou couvert par intégrale, série plus possédée,
+   * date trop ancienne ou absente, intégrale, langue non-FR ou livre exclu en Couche 3).
    */
-  listActiveReleaseAlerts(libraryId: string): ReleaseAlertView[] {
+  listActiveReleaseAlerts(libraryId: string, nowDate = new Date()): ReleaseAlertView[] {
     const rawAlerts = this.notifRepo.listActiveAlerts(libraryId);
     if (rawAlerts.length === 0) return [];
 
-    // Récupère les intégrales possédées du foyer pour filtrage anti-faux-positif
+    // Récupère les séries possédées et les intégrales possédées du foyer (Couche 3 incluse)
     const ownedLibRows = this.libraryRepo
       .listLibraryBooks(libraryId)
       .filter((r) => r.status === 'owned' && !r.deleted_at);
 
+    const ownedSeriesIds = new Set<string>();
     const ownedIntegrals: BookView[] = [];
     for (const lr of ownedLibRows) {
       const br = this.catalogRepo.findBookById(lr.book_id);
       if (!br) continue;
       const mv = this.ingestionService.buildMergedBookView(br, lr);
+      if (mv.seriesId && !mv.hiddenSeriesIds.includes(mv.seriesId)) {
+        ownedSeriesIds.add(mv.seriesId);
+      }
       if (mv.isIntegral && mv.includedVolumes.length > 0) ownedIntegrals.push(mv);
     }
 
-    const now = new Date().toISOString();
+    const now = nowDate.toISOString();
     const out: ReleaseAlertView[] = [];
 
     for (const alert of rawAlerts) {
       const bookRow = this.catalogRepo.findBookById(alert.book_id);
-      if (!bookRow) continue;
+      if (!bookRow || !ownedSeriesIds.has(alert.series_id)) {
+        this.notifRepo.dismissAlert(libraryId, alert.id, now);
+        continue;
+      }
       const libRow = this.libraryRepo.findLibraryBook(libraryId, bookRow.id);
       const merged = this.ingestionService.buildMergedBookView(bookRow, libRow);
       const [annotated] = annotateIntegralCoverage([merged], ownedIntegrals);
 
-      // Si entre-temps le foyer a acquis ce tome (ou une intégrale qui le couvre), on acquitte silencieusement !
-      if (annotated.ownershipStatus === 'owned' || annotated.ownedViaIntegral) {
+      if (!isEligibleReleaseBook(annotated, alert.series_id, nowDate)) {
         this.notifRepo.dismissAlert(libraryId, alert.id, now);
         continue;
       }
@@ -268,10 +293,10 @@ export class NotificationService {
   /**
    * Vérifie les sorties sur toutes les séries suivies par un foyer :
    * - Baseline silencieuse : le 1er enrichissement d'une série (`is_complete_expanded === 0`) ne crée aucune alerte ;
-   * - Delta strict : seuls les tomes nouvellement apparus après l'enrichissement initial (ou ajoutés au catalogue
-   *   après le début du suivi du foyer) sont candidats ;
-   * - Sécurité date de parution : année en cours (ou année - 1 uniquement en début d'année janv.–mars), jamais de vieux tomes ;
-   * - Zéro faux positif sur les tomes déjà possédés, couverts par une intégrale, ou les rééditions intégrales.
+   * - Delta strict : seuls les tomes nouvellement ajoutés à la série (absents avant cette passe OU créés au catalogue
+   *   après l'enrichissement initial de la série et après le début du suivi du foyer) sont candidats ;
+   * - Sécurité date de parution : année précédente ou année en cours (+ année + 1 à paraître), jamais de vieux tomes ;
+   * - Zéro faux positif sur les tomes déjà possédés, couverts par une intégrale, intégrales, exclusions Couche 3 ou non-FR.
    */
   async checkReleasesForLibrary(
     libraryId: string,
@@ -289,7 +314,7 @@ export class NotificationService {
       if (!br) continue;
       const mv = this.ingestionService.buildMergedBookView(br, lr);
       ownedViews.push(mv);
-      if (mv.seriesId) {
+      if (mv.seriesId && !mv.hiddenSeriesIds.includes(mv.seriesId)) {
         followedSeriesIds.add(mv.seriesId);
         const prev = firstFollowedAtBySeries.get(mv.seriesId);
         const addedAt = lr.added_at || lr.updated_at;
@@ -306,6 +331,9 @@ export class NotificationService {
     for (const seriesId of followedSeriesIds) {
       const seriesBefore = this.catalogRepo.findSeriesById(seriesId);
       const wasAlreadyExpanded = Boolean(seriesBefore && seriesBefore.is_complete_expanded === 1);
+      const lastCheckedBeforeMs = seriesBefore?.last_checked_at
+        ? new Date(seriesBefore.last_checked_at).getTime()
+        : NaN;
       const bookIdsBefore = new Set(this.catalogRepo.listBooksBySeriesId(seriesId).map((b) => b.id));
 
       await this.seriesGraphService.expandSeriesByGraph(seriesId);
@@ -325,7 +353,7 @@ export class NotificationService {
 
       let maxOwnedVol = 0;
       for (const b of annotated) {
-        if (b.ownershipStatus === 'owned') {
+        if (b.ownershipStatus === 'owned' && b.seriesId === seriesId && !b.hiddenSeriesIds.includes(seriesId)) {
           if (b.volumeNumber && b.volumeNumber > maxOwnedVol) maxOwnedVol = b.volumeNumber;
           for (const inc of b.includedVolumes) {
             const n = parseInt(inc, 10);
@@ -338,24 +366,22 @@ export class NotificationService {
       const graceThresholdMs = firstFollowedAt ? new Date(firstFollowedAt).getTime() + 5 * 60 * 1000 : null;
 
       for (const candidate of annotated) {
-        // Jamais d'alerte sur un livre déjà possédé (directement OU couvert par une intégrale possédée) ni sur une intégrale
-        if (candidate.ownershipStatus === 'owned' || candidate.ownedViaIntegral || candidate.isIntegral) continue;
+        // Règle d'éligibilité complète (non possédé, non intégrale, Couche 3 intacte, FR, année [N-1..N+1])
+        if (!isEligibleReleaseBook(candidate, seriesId, nowDate)) continue;
         // On alerte uniquement sur les tomes suivants (> maxOwnedVol) ou sans numéro
         if (maxOwnedVol > 0 && candidate.volumeNumber !== null && candidate.volumeNumber <= maxOwnedVol) {
           continue;
         }
-        // Sécurité absolue sur la date de sortie : année en cours (ou année - 1 en début d'année janv.–mars)
-        if (!isRecentReleaseYear(candidate.publishYear, nowDate)) {
-          continue;
-        }
 
-        // Delta strict : nouvellement découvert lors de cette passe OU créé au catalogue après la mise en suivi du foyer
+        // Delta strict : nouvellement apparu dans cette passe OU créé au catalogue après la baseline série + suivi foyer
         const newlyDiscoveredNow = !bookIdsBefore.has(candidate.id);
         const createdAtRaw = bookCreatedAtById.get(candidate.id);
         const createdAtMs = createdAtRaw ? new Date(createdAtRaw).getTime() : NaN;
         const createdAfterFollow =
           graceThresholdMs !== null && Number.isFinite(createdAtMs) && createdAtMs > graceThresholdMs;
-        if (!newlyDiscoveredNow && !createdAfterFollow) {
+        const createdAfterInitialBaseline =
+          !Number.isFinite(lastCheckedBeforeMs) || (Number.isFinite(createdAtMs) && createdAtMs > lastCheckedBeforeMs);
+        if (!newlyDiscoveredNow && !(createdAfterFollow && createdAfterInitialBaseline)) {
           continue;
         }
 
@@ -369,6 +395,9 @@ export class NotificationService {
         if (inserted) newAlertsCount++;
       }
     }
+
+    // Auto-nettoyage des éventuelles alertes obsolètes du foyer (ex. ancien millésime ou série supprimée)
+    this.listActiveReleaseAlerts(libraryId, nowDate);
 
     return { checkedSeriesCount: followedSeriesIds.size, newAlertsCount };
   }
@@ -403,7 +432,7 @@ export class NotificationService {
         if (lastLocal.dateKey === local.dateKey) continue;
       }
 
-      const alerts = this.listActiveReleaseAlerts(pref.library_id);
+      const alerts = this.listActiveReleaseAlerts(pref.library_id, nowDate);
       if (alerts.length === 0) continue;
 
       const summaryTitle = `${alerts.length} nouveauté(s) dans vos séries`;
