@@ -724,33 +724,38 @@ async function disableWebPush(): Promise<void> {
           <ScanBarcode :size="18" aria-hidden="true" />
           <h2>{{ t('profile.quickShortcutTitle') }}</h2>
         </div>
-        <p class="ds-text-muted">{{ t('profile.quickShortcutDesc') }}</p>
+        <p class="ds-text-muted profile-shortcut-lead">{{ t('profile.quickShortcutDesc') }}</p>
 
-        <div class="ds-stack--sm">
-          <div class="ds-panel quick-shortcut-step">
-            <strong>{{ t('profile.quickShortcutMethod1Title') }}</strong>
-            <p class="ds-text-muted">{{ t('profile.quickShortcutMethod1Steps') }}</p>
-          </div>
-          <div class="ds-panel quick-shortcut-step">
-            <strong>{{ t('profile.quickShortcutMethod2Title') }}</strong>
-            <p class="ds-text-muted">{{ t('profile.quickShortcutMethod2Steps') }}</p>
-          </div>
-          <div class="ds-panel quick-shortcut-step">
-            <strong>{{ t('profile.quickShortcutMethod3Title') }}</strong>
-            <p class="ds-text-muted">{{ t('profile.quickShortcutMethod3Steps') }}</p>
-          </div>
-        </div>
+        <details class="ds-accordion profile-shortcut-details">
+          <summary>{{ t('profile.quickShortcutExpandBtn') }}</summary>
+          <div class="ds-stack profile-shortcut-details__body">
+            <div class="ds-stack--sm">
+              <div class="ds-panel quick-shortcut-step">
+                <strong>{{ t('profile.quickShortcutMethod1Title') }}</strong>
+                <p class="ds-text-muted">{{ t('profile.quickShortcutMethod1Steps') }}</p>
+              </div>
+              <div class="ds-panel quick-shortcut-step">
+                <strong>{{ t('profile.quickShortcutMethod2Title') }}</strong>
+                <p class="ds-text-muted">{{ t('profile.quickShortcutMethod2Steps') }}</p>
+              </div>
+              <div class="ds-panel quick-shortcut-step">
+                <strong>{{ t('profile.quickShortcutMethod3Title') }}</strong>
+                <p class="ds-text-muted">{{ t('profile.quickShortcutMethod3Steps') }}</p>
+              </div>
+            </div>
 
-        <div class="ds-row">
-          <button type="button" class="ds-btn ds-btn--primary ds-btn--sm" @click="handleOpenQuickCheck">
-            <ScanBarcode :size="15" aria-hidden="true" />
-            {{ t('profile.quickShortcutTestBtn') }}
-          </button>
-          <button type="button" class="ds-btn ds-btn--sm" @click="copyQuickCheckUrl">
-            <Copy :size="15" aria-hidden="true" />
-            {{ t('profile.quickShortcutCopyUrlBtn') }}
-          </button>
-        </div>
+            <div class="ds-row">
+              <button type="button" class="ds-btn ds-btn--primary ds-btn--sm" @click="handleOpenQuickCheck">
+                <ScanBarcode :size="15" aria-hidden="true" />
+                {{ t('profile.quickShortcutTestBtn') }}
+              </button>
+              <button type="button" class="ds-btn ds-btn--sm" @click="copyQuickCheckUrl">
+                <Copy :size="15" aria-hidden="true" />
+                {{ t('profile.quickShortcutCopyUrlBtn') }}
+              </button>
+            </div>
+          </div>
+        </details>
       </div>
 
       <div class="ds-card ds-stack">
@@ -1244,6 +1249,14 @@ async function disableWebPush(): Promise<void> {
 
 .profile-actions-end {
   justify-content: flex-end;
+}
+
+.profile-shortcut-lead {
+  margin: 0;
+}
+
+.profile-shortcut-details__body {
+  padding-top: var(--space-3);
 }
 
 .quick-shortcut-step {

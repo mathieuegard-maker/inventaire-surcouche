@@ -45,6 +45,9 @@ export const photoEditedFieldsSchema = z.object({
   seriesName: z.string().trim().max(200).nullable().optional(),
   volumeNumber: z.number().int().min(0).max(9999).nullable().optional(),
   authors: z.array(z.string().trim().min(1).max(150)).max(30).optional(),
+  scriptwriters: z.array(z.string().trim().min(1).max(150)).max(30).optional(),
+  illustrators: z.array(z.string().trim().min(1).max(150)).max(30).optional(),
+  colorists: z.array(z.string().trim().min(1).max(150)).max(30).optional(),
   publisher: z.string().trim().max(150).nullable().optional(),
   mainCategory: z
     .enum([
@@ -111,7 +114,8 @@ export const transcribeVoiceSchema = z.object({
 
 export const createVoiceAnalyzeJobSchema = z.object({
   transcript: z.string().trim().min(2).max(15_000),
-  sessionToken: z.string().trim().min(8).max(80).optional()
+  sessionToken: z.string().trim().min(8).max(80).optional(),
+  notifyOnComplete: z.boolean().optional().default(false)
 });
 
 export const updateVoiceJobItemSchema = z.object({

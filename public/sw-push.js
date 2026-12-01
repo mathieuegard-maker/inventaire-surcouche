@@ -26,19 +26,25 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/releases';
+  const rawUrl = (event.notification.data && event.notification.data.url) || '/releases';
+  const targetUrl = new URL(rawUrl, self.location.origin).href;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         if ('focus' in client) {
-          client.focus();
-          if ('navigate' in client) client.navigate(targetUrl);
-          return;
+          return client.focus().then((focused) => {
+            const win = focused || client;
+            if ('navigate' in win) {
+              return win.navigate(targetUrl).catch(() => self.clients.openWindow(targetUrl));
+            }
+            return win;
+          });
         }
       }
       if (self.clients.openWindow) {
         return self.clients.openWindow(targetUrl);
       }
+      return undefined;
     })
   );
 });

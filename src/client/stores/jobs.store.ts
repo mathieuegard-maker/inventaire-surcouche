@@ -116,10 +116,15 @@ export const useJobsStore = defineStore('jobs', () => {
       (incoming.type === 'photo_commit' ||
         incoming.type === 'voice_commit' ||
         incoming.type === 'series_batch_commit' ||
-        incoming.type === 'series_expand' ||
-        incoming.type === 'series_enrich_volumes' ||
-        incoming.type === 'series_apply_edition_covers' ||
         incoming.type === 'collection_import') &&
+      incoming.status === 'done' &&
+      prevStatus !== 'done'
+    ) {
+      void useLibraryStore().syncNow({ forceFullPull: true });
+    } else if (
+      (incoming.type === 'series_expand' ||
+        incoming.type === 'series_enrich_volumes' ||
+        incoming.type === 'series_apply_edition_covers') &&
       incoming.status === 'done' &&
       prevStatus !== 'done'
     ) {

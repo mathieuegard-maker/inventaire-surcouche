@@ -48,6 +48,9 @@ export interface PhotoItemEditedFields {
   seriesName?: string | null;
   volumeNumber?: number | null;
   authors?: string[];
+  scriptwriters?: string[];
+  illustrators?: string[];
+  colorists?: string[];
   publisher?: string | null;
   mainCategory?: BookMainCategory;
 }
@@ -1148,6 +1151,15 @@ export class PhotoAiService {
           const cleanAuthors = input.patch.editedFields.authors.map((a) => a.trim()).filter(Boolean);
           if (cleanAuthors.length > 0) cleaned.authors = cleanAuthors;
         }
+        if (input.patch.editedFields.scriptwriters !== undefined) {
+          cleaned.scriptwriters = input.patch.editedFields.scriptwriters.map((a) => a.trim()).filter(Boolean);
+        }
+        if (input.patch.editedFields.illustrators !== undefined) {
+          cleaned.illustrators = input.patch.editedFields.illustrators.map((a) => a.trim()).filter(Boolean);
+        }
+        if (input.patch.editedFields.colorists !== undefined) {
+          cleaned.colorists = input.patch.editedFields.colorists.map((a) => a.trim()).filter(Boolean);
+        }
         if (input.patch.editedFields.publisher !== undefined) {
           cleaned.publisher = input.patch.editedFields.publisher?.trim() || null;
         }
@@ -1584,6 +1596,15 @@ export class PhotoAiService {
               if (item.editedFields.authors && item.editedFields.authors.length > 0) {
                 overridePatch.authors = item.editedFields.authors;
               }
+              if (item.editedFields.scriptwriters !== undefined) {
+                overridePatch.scriptwriters = item.editedFields.scriptwriters;
+              }
+              if (item.editedFields.illustrators !== undefined) {
+                overridePatch.illustrators = item.editedFields.illustrators;
+              }
+              if (item.editedFields.colorists !== undefined) {
+                overridePatch.colorists = item.editedFields.colorists;
+              }
               if (item.editedFields.publisher !== undefined) overridePatch.publisher = item.editedFields.publisher;
               if (item.editedFields.mainCategory) overridePatch.mainCategory = item.editedFields.mainCategory;
             }
@@ -1640,6 +1661,9 @@ export class PhotoAiService {
         if (ef.title) sepOverrides.title = ef.title;
         if (ef.seriesName !== undefined) sepOverrides.seriesName = ef.seriesName;
         if (ef.authors && ef.authors.length > 0) sepOverrides.authors = ef.authors;
+        if (ef.scriptwriters !== undefined) sepOverrides.scriptwriters = ef.scriptwriters;
+        if (ef.illustrators !== undefined) sepOverrides.illustrators = ef.illustrators;
+        if (ef.colorists !== undefined) sepOverrides.colorists = ef.colorists;
         if (ef.publisher !== undefined) sepOverrides.publisher = ef.publisher;
         if (ef.mainCategory) sepOverrides.mainCategory = ef.mainCategory;
       }

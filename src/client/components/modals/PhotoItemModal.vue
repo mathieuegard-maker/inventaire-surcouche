@@ -7,6 +7,7 @@ import PhotoLightboxModal from '../base/PhotoLightboxModal.vue';
 import BookLookupModal, { type BookLookupHints } from './BookLookupModal.vue';
 import BookCreateModal from './BookCreateModal.vue';
 import type { BookCreateFormInitial } from '../books/BookCreateForm.vue';
+import CreatorsFields, { mergeCreatorFields } from '../books/CreatorsFields.vue';
 import IntegralFields from '../books/IntegralFields.vue';
 import {
   useScanStore,
@@ -63,6 +64,9 @@ const editTitle = ref('');
 const editSeries = ref('');
 const editVolume = ref('');
 const editAuthors = ref('');
+const editScriptwriters = ref('');
+const editIllustrators = ref('');
+const editColorists = ref('');
 const editPublisher = ref('');
 const editCategory = ref<BookMainCategory | ''>('');
 
@@ -78,6 +82,9 @@ function openEditModal(): void {
       : (opt?.volumeNumber ?? props.item.hint.volumeNumber ?? '');
   editVolume.value = rawVol;
   editAuthors.value = (ef?.authors ?? opt?.authors ?? (props.item.hint.author ? [props.item.hint.author] : [])).join(', ');
+  editScriptwriters.value = (ef?.scriptwriters ?? []).join(', ');
+  editIllustrators.value = (ef?.illustrators ?? []).join(', ');
+  editColorists.value = (ef?.colorists ?? []).join(', ');
   editPublisher.value = ef?.publisher !== undefined ? (ef.publisher ?? '') : (opt?.publisher ?? props.item.hint.publisher ?? '');
   editCategory.value = ef?.mainCategory ?? '';
   editModalOpen.value = true;
@@ -86,15 +93,20 @@ function openEditModal(): void {
 async function saveEditedFields(): Promise<void> {
   if (!props.item) return;
   const parsedVol = editVolume.value.trim() ? parseInt(editVolume.value.trim(), 10) : null;
-  const authorsArr = editAuthors.value
-    .split(/[,;&]/)
-    .map((a) => a.trim())
-    .filter(Boolean);
+  const mergedCreators = mergeCreatorFields({
+    authorsText: editAuthors.value,
+    scriptwritersText: editScriptwriters.value,
+    illustratorsText: editIllustrators.value,
+    coloristsText: editColorists.value
+  });
   const editedFields: PhotoItemEditedFields = {
     title: editTitle.value.trim() || null,
     seriesName: editSeries.value.trim() || null,
     volumeNumber: parsedVol !== null && Number.isFinite(parsedVol) && parsedVol >= 0 ? parsedVol : null,
-    authors: authorsArr.length > 0 ? authorsArr : undefined,
+    authors: mergedCreators.authors.length > 0 ? mergedCreators.authors : undefined,
+    ...(mergedCreators.scriptwriters.length > 0 ? { scriptwriters: mergedCreators.scriptwriters } : {}),
+    ...(mergedCreators.illustrators.length > 0 ? { illustrators: mergedCreators.illustrators } : {}),
+    ...(mergedCreators.colorists.length > 0 ? { colorists: mergedCreators.colorists } : {}),
     publisher: editPublisher.value.trim() || null,
     ...(editCategory.value ? { mainCategory: editCategory.value } : {})
   };
@@ -650,10 +662,13 @@ async function handleManualBookCreated(book: BookView): Promise<void> {
         </div>
       </div>
 
-      <div class="ds-field">
-        <label class="ds-label" for="pe-authors">{{ t('book.authorsLabel') }}</label>
-        <input id="pe-authors" v-model="editAuthors" type="text" class="ds-input" />
-      </div>
+      <CreatorsFields
+        v-model:authors-text="editAuthors"
+        v-model:scriptwriters-text="editScriptwriters"
+        v-model:illustrators-text="editIllustrators"
+        v-model:colorists-text="editColorists"
+        id-prefix="pe"
+      />
 
       <div class="ds-grid-2">
         <div class="ds-field">
@@ -661,7 +676,7 @@ async function handleManualBookCreated(book: BookView): Promise<void> {
           <input id="pe-pub" v-model="editPublisher" type="text" class="ds-input" />
         </div>
         <div class="ds-field">
-          <label class="ds-label" for="pe-cat">{{ t('book.mainCategoryLabel') }}</label>
+          <label class="ds-label" for="pe-cat">{{ t('book.categoryLabel') }}</label>
           <select id="pe-cat" v-model="editCategory" class="ds-input">
             <option value="">—</option>
             <option v-for="cat in CATEGORIES" :key="cat" :value="cat">{{ cat }}</option>

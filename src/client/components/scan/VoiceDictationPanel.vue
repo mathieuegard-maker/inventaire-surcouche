@@ -7,6 +7,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   AlertTriangle,
+  Bell,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -25,8 +26,10 @@ import HelpTooltip from '../base/HelpTooltip.vue';
 import SeriesVolumePicker, { type SeriesPickerBadge } from '../acquisition/SeriesVolumePicker.vue';
 import LibraryCommitProgressCard from '../acquisition/LibraryCommitProgressCard.vue';
 import { apiRequest, ApiClientError } from '../../api/client';
+import { useWebPushPrompt } from '../../composables/useWebPushPrompt';
 import { useAuthStore } from '../../stores/auth.store';
 import { useJobsStore } from '../../stores/jobs.store';
+import { useScanStore } from '../../stores/scan.store';
 import { useUiStore } from '../../stores/ui.store';
 import type {
   BackgroundJobView,
@@ -45,7 +48,10 @@ type RecorderPhase = 'idle' | 'recording' | 'paused' | 'transcribing';
 
 const authStore = useAuthStore();
 const jobsStore = useJobsStore();
+const scanStore = useScanStore();
 const uiStore = useUiStore();
+const { notifyOnComplete, enabling: notifyEnabling, toggleNotify } = useWebPushPrompt();
+const lastCommitTargetStatus = ref<'owned' | 'wish'>('owned');
 
 const phase = ref<RecorderPhase>('idle');
 const helpOpen = ref(false);
@@ -614,6 +620,7 @@ async function submitAnalyzeTranscript(): Promise<void> {
   if (clean.length < 2) return;
   analyzingSubmit.value = true;
   recorderError.value = '';
+  scanStore.clearCommitBanner();
   try {
     const res = await apiRequest<{
       ok: true;
@@ -624,10 +631,12 @@ async function submitAnalyzeTranscript(): Promise<void> {
       method: 'POST',
       body: {
         transcript: clean,
-        sessionToken: sessionToken.value ?? undefined
+        sessionToken: sessionToken.value ?? undefined,
+        notifyOnComplete: notifyOnComplete.value
       }
     });
     sessionToken.value = res.sessionToken;
+    notifyOnComplete.value = false;
     updateQuotaLocally(res.quota);
     jobsStore.upsertJob(res.job);
   } catch (err) {
@@ -702,6 +711,7 @@ async function commitVoiceSelection(targetStatus: 'owned' | 'wish'): Promise<voi
   const job = displayedVoiceJob.value;
   if (!job || totalSelectedToCommit.value === 0) return;
   committing.value = true;
+  lastCommitTargetStatus.value = targetStatus;
   try {
     const res = await apiRequest<{
       ok: true;
@@ -716,6 +726,14 @@ async function commitVoiceSelection(targetStatus: 'owned' | 'wish'): Promise<voi
     if (res.commitJob) {
       jobsStore.upsertJob(res.commitJob);
     } else {
+      const count = res.targetCount ?? 0;
+      const msg =
+        count > 0
+          ? t(targetStatus === 'wish' ? 'scan.commitSuccessBannerCountWish' : 'scan.commitSuccessBannerCountOwned', {
+              count
+            })
+          : t(targetStatus === 'wish' ? 'scan.commitSuccessBannerWish' : 'scan.commitSuccessBannerOwned');
+      scanStore.setCommitBanner(msg, targetStatus);
       resetVoiceHomeState();
       void jobsStore.refreshVoiceHistory();
     }
@@ -757,7 +775,16 @@ watch(
       const finished = jobsStore.jobs.find((j) => j.id === prevJob.id);
       if (finished?.status === 'done') {
         const resObj = (finished.result ?? {}) as { committedCount?: number };
-        uiStore.pushToast(t('scan.voice.commitDoneToast', { count: resObj.committedCount ?? 0 }), 'success');
+        const count = resObj.committedCount ?? 0;
+        const kind = lastCommitTargetStatus.value;
+        const msg =
+          count > 0
+            ? t(kind === 'wish' ? 'scan.commitSuccessBannerCountWish' : 'scan.commitSuccessBannerCountOwned', {
+                count
+              })
+            : t(kind === 'wish' ? 'scan.commitSuccessBannerWish' : 'scan.commitSuccessBannerOwned');
+        scanStore.setCommitBanner(msg, kind);
+        uiStore.pushToast(t('scan.voice.commitDoneToast', { count }), 'success');
       }
       resetVoiceHomeState();
       void jobsStore.refreshVoiceHistory();
@@ -947,6 +974,17 @@ onBeforeUnmount(() => {
           aria-describedby="voice-transcript-hint"
           rows="5"
         ></textarea>
+
+        <label class="ds-checkbox voice-notify-toggle">
+          <input
+            type="checkbox"
+            :checked="notifyOnComplete"
+            :disabled="notifyEnabling || analyzingSubmit"
+            @change="toggleNotify"
+          />
+          <Bell :size="15" aria-hidden="true" />
+          <span>{{ t('scan.voice.notifyToggle') }}</span>
+        </label>
 
         <div class="ds-row ds-row--between voice-analyze-bar">
           <button
@@ -1493,6 +1531,14 @@ onBeforeUnmount(() => {
   max-block-size: 20lh;
   line-height: 1.5;
   resize: vertical;
+}
+
+.voice-notify-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.88rem;
+  cursor: pointer;
 }
 
 .voice-analyze-bar {

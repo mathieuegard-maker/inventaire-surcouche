@@ -457,7 +457,8 @@ export function createJobsRoutes(deps: {
       libraryId: auth.libraryId,
       isAdmin: auth.isAdmin,
       transcript: body.transcript,
-      sessionToken: body.sessionToken
+      sessionToken: body.sessionToken,
+      notifyOnComplete: body.notifyOnComplete
     });
     deps.worker.nudge();
     return c.json({ ok: true, ...created }, 201);

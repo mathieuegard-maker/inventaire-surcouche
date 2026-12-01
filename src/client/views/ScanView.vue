@@ -7,6 +7,7 @@ import { useRoute, useRouter } from 'vue-router';
 import {
   Bell,
   Camera,
+  CheckCircle2,
   Clock,
   Image as ImageIcon,
   Mic,
@@ -23,7 +24,6 @@ import {
 import BookCard from '../components/books/BookCard.vue';
 import SeriesCard from '../components/books/SeriesCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
-import BaseModal from '../components/base/BaseModal.vue';
 import HelpTooltip from '../components/base/HelpTooltip.vue';
 import CameraBarcodeModal from '../components/modals/CameraBarcodeModal.vue';
 import PhotoItemModal from '../components/modals/PhotoItemModal.vue';
@@ -44,7 +44,8 @@ import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
 import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
-import { apiRequest, ApiClientError } from '../api/client';
+import { ApiClientError } from '../api/client';
+import { useWebPushPrompt } from '../composables/useWebPushPrompt';
 import type { BackgroundJobView, BookView, JobCancelMode } from '../../shared/types/domain.types';
 import { t } from '../../shared/locales';
 
@@ -117,10 +118,8 @@ interface QueuedPhoto {
 const cameraPhotoInputRef = ref<HTMLInputElement | null>(null);
 const galleryPhotoInputRef = ref<HTMLInputElement | null>(null);
 const queuedPhotos = ref<QueuedPhoto[]>([]);
-const notifyOnComplete = ref(false);
-const notifyModalOpen = ref(false);
-const notifyEnabling = ref(false);
-const notifyPermissionError = ref('');
+const { notifyOnComplete, enabling: notifyEnabling, toggleNotify: handleToggleNotify } = useWebPushPrompt();
+const lastPhotoCommitTarget = ref<'owned' | 'wish'>('owned');
 const photoUploading = ref(false);
 const photoRetryingOcr = ref(false);
 const photoCommitting = ref(false);
@@ -373,115 +372,10 @@ function removeQueuedPhoto(photoId: string): void {
   queuedPhotos.value = queuedPhotos.value.filter((p) => p.id !== photoId);
 }
 
-function urlBase64ToUint8Array(base64String: string): Uint8Array {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
-  const out = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; i++) out[i] = rawData.charCodeAt(i);
-  return out;
-}
-
-async function handleToggleNotify(event: Event): Promise<void> {
-  const checked = (event.target as HTMLInputElement).checked;
-  if (!checked) {
-    notifyOnComplete.value = false;
-    return;
-  }
-
-  // Vérifie si le Push Web est déjà autorisé et abonné côté serveur
-  try {
-    const res = await apiRequest<{
-      ok: true;
-      prefs: { vapidPublicKey: string; hasPushSubscription: boolean };
-    }>('/api/notifications/prefs');
-
-    const browserGranted = typeof Notification !== 'undefined' && Notification.permission === 'granted';
-    if (browserGranted && res.prefs.hasPushSubscription) {
-      notifyOnComplete.value = true;
-      return;
-    }
-
-    if (!res.prefs.vapidPublicKey || !('serviceWorker' in navigator) || !('PushManager' in window)) {
-      notifyOnComplete.value = false;
-      uiStore.pushToast(t('profile.notifPushNotSupported'), 'warning');
-      return;
-    }
-
-    if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
-      notifyOnComplete.value = false;
-      uiStore.pushToast(t('scan.photoNotifyPermissionDenied'), 'warning');
-      return;
-    }
-
-    // Déclenche directement la boîte de dialogue système du navigateur (zéro modale intermédiaire superflue)
-    await authorizePushForPhoto();
-    if (!notifyOnComplete.value && notifyPermissionError.value) {
-      uiStore.pushToast(notifyPermissionError.value, 'warning');
-    }
-  } catch {
-    notifyOnComplete.value = false;
-    uiStore.pushToast(t('profile.notifPushNotSupported'), 'warning');
-  }
-}
-
-async function authorizePushForPhoto(): Promise<void> {
-  notifyEnabling.value = true;
-  notifyPermissionError.value = '';
-  try {
-    const res = await apiRequest<{
-      ok: true;
-      prefs: { vapidPublicKey: string };
-    }>('/api/notifications/prefs');
-
-    if (!res.prefs.vapidPublicKey || !('serviceWorker' in navigator) || !('PushManager' in window)) {
-      notifyPermissionError.value = t('profile.notifPushNotSupported');
-      return;
-    }
-
-    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-      const perm = await Notification.requestPermission();
-      if (perm !== 'granted') {
-        notifyPermissionError.value = t('scan.photoNotifyPermissionDenied');
-        notifyOnComplete.value = false;
-        return;
-      }
-    } else if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
-      notifyPermissionError.value = t('scan.photoNotifyPermissionDenied');
-      notifyOnComplete.value = false;
-      return;
-    }
-
-    const reg = await navigator.serviceWorker.ready;
-    const keyBytes = urlBase64ToUint8Array(res.prefs.vapidPublicKey);
-    const sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: keyBytes.buffer as ArrayBuffer
-    });
-    const json = sub.toJSON();
-    if (json.endpoint && json.keys?.p256dh && json.keys?.auth) {
-      await apiRequest('/api/notifications/push', {
-        method: 'POST',
-        body: {
-          endpoint: json.endpoint,
-          keys: { p256dh: json.keys.p256dh, auth: json.keys.auth }
-        }
-      });
-      notifyOnComplete.value = true;
-      notifyModalOpen.value = false;
-      uiStore.pushToast(t('profile.notifPushEnabledToast'), 'success');
-    }
-  } catch {
-    notifyPermissionError.value = t('profile.notifPushNotSupported');
-    notifyOnComplete.value = false;
-  } finally {
-    notifyEnabling.value = false;
-  }
-}
-
 async function handleLaunchPhotoBatch(): Promise<void> {
   if (queuedPhotos.value.length === 0 || photoUploading.value) return;
   photoUploading.value = true;
+  scanStore.clearCommitBanner();
   const photosToSend = [...queuedPhotos.value];
   const wantsNotify = notifyOnComplete.value;
   let lastJob: BackgroundJobView | null = null;
@@ -544,6 +438,7 @@ async function handleRetryOcr(): Promise<void> {
 async function handleCommitPhoto(target: 'owned' | 'wish'): Promise<void> {
   if (!displayedPhotoJob.value || selectedPhotoCount.value === 0) return;
   photoCommitting.value = true;
+  lastPhotoCommitTarget.value = target;
   const wasHistory = isViewingHistory.value;
   try {
     const outcome = await scanStore.commitPhotoJob(displayedPhotoJob.value.id, target, {
@@ -552,6 +447,13 @@ async function handleCommitPhoto(target: 'owned' | 'wish'): Promise<void> {
     if (outcome.queued) {
       uiStore.pushToast(t('scan.photoCommitStartedToast', { count: outcome.targetCount }), 'info');
     } else {
+      const msg =
+        outcome.committedCount > 0
+          ? t(target === 'wish' ? 'scan.commitSuccessBannerCountWish' : 'scan.commitSuccessBannerCountOwned', {
+              count: outcome.committedCount
+            })
+          : t(target === 'wish' ? 'scan.commitSuccessBannerWish' : 'scan.commitSuccessBannerOwned');
+      scanStore.setCommitBanner(msg, target);
       uiStore.pushToast(t('scan.photoCommittedToast', { count: outcome.committedCount }), 'success');
     }
     if (!wasHistory) {
@@ -601,6 +503,19 @@ watch(
   () => jobsStore.activePhotoCommitJob,
   (nextJob, prevJob) => {
     if (prevJob && !nextJob) {
+      const finished = jobsStore.jobs.find((j) => j.id === prevJob.id);
+      if (finished?.status === 'done') {
+        const resObj = (finished.result ?? {}) as { committedCount?: number };
+        const count = resObj.committedCount ?? 0;
+        const kind = lastPhotoCommitTarget.value;
+        const msg =
+          count > 0
+            ? t(kind === 'wish' ? 'scan.commitSuccessBannerCountWish' : 'scan.commitSuccessBannerCountOwned', {
+                count
+              })
+            : t(kind === 'wish' ? 'scan.commitSuccessBannerWish' : 'scan.commitSuccessBannerOwned');
+        scanStore.setCommitBanner(msg, kind);
+      }
       viewingHistoryJobId.value = null;
       selectedActiveJobId.value = null;
       void jobsStore.refreshPhotoHistory();
@@ -684,6 +599,15 @@ async function handleBurstBatchAction(action: BatchActionType): Promise<void> {
       coverUrl: firstBook.coverUrl ?? null
     });
     scanStore.clearBurstItems();
+    const bannerMsg =
+      eligible.length === 1
+        ? t(target === 'wish' ? 'scan.commitSuccessBannerSingleWish' : 'scan.commitSuccessBannerSingleOwned', {
+            title: firstBook.title
+          })
+        : t(target === 'wish' ? 'scan.commitSuccessBannerCountWish' : 'scan.commitSuccessBannerCountOwned', {
+            count: eligible.length
+          });
+    scanStore.setCommitBanner(bannerMsg, target);
     uiStore.pushToast(t('batch.statusUpdatedToast'), 'success');
   } finally {
     burstCommitting.value = false;
@@ -852,11 +776,20 @@ watch(
   () => jobsStore.activeSeriesBatchCommitJob,
   (nextJob, prevJob) => {
     if (prevJob && !nextJob) {
+      const finished = jobsStore.jobs.find((j) => j.id === prevJob.id);
       if (pendingSearchSeriesHistory.value) {
+        const meta = pendingSearchSeriesHistory.value;
         scanStore.recordRecentSearchHistory({
           source: 'search',
-          ...pendingSearchSeriesHistory.value
+          ...meta
         });
+        if (!finished || finished.status === 'done') {
+          const msg = t(
+            meta.action === 'wish' ? 'scan.commitSuccessBannerCountWish' : 'scan.commitSuccessBannerCountOwned',
+            { count: meta.count }
+          );
+          scanStore.setCommitBanner(msg, meta.action);
+        }
         pendingSearchSeriesHistory.value = null;
       }
       scanStore.clearSearchForm();
@@ -902,6 +835,13 @@ async function handleCommitSearchSeries(targetStatus: 'owned' | 'wish'): Promise
         count: outcome.committedCount || selectedCount,
         coverUrl: seriesCover
       });
+      const doneCount = outcome.committedCount || selectedCount;
+      scanStore.setCommitBanner(
+        t(targetStatus === 'wish' ? 'scan.commitSuccessBannerCountWish' : 'scan.commitSuccessBannerCountOwned', {
+          count: doneCount
+        }),
+        targetStatus
+      );
       scanStore.clearSearchForm();
     }
   } catch (err) {
@@ -923,6 +863,7 @@ const searchedUnknownIsbn = computed<string | null>(() => {
 });
 
 async function handleRunCatalogSearch(): Promise<void> {
+  scanStore.clearCommitBanner();
   await scanStore.runCatalogSearch();
   if (searchedUnknownIsbn.value) {
     openUnknownIsbnModal(searchedUnknownIsbn.value, 'search');
@@ -1030,6 +971,27 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
       </router-link>
     </div>
 
+    <!-- Bandeau vert de confirmation après ajout (Photo IA, Dictée IA, Rafale, Scan simple, Recherche) -->
+    <div
+      v-if="scanStore.lastCommitBanner"
+      class="ds-banner ds-banner--success ds-row ds-row--between scan-success-banner"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="ds-row">
+        <CheckCircle2 :size="18" aria-hidden="true" />
+        <strong>{{ scanStore.lastCommitBanner.message }}</strong>
+      </span>
+      <button
+        type="button"
+        class="ds-btn ds-btn--ghost ds-btn--sm"
+        :aria-label="t('app.close')"
+        @click="scanStore.clearCommitBanner()"
+      >
+        <X :size="15" aria-hidden="true" />
+      </button>
+    </div>
+
     <!-- ==================== ONGLET 1 : PHOTO IA 100 % SERVEUR ==================== -->
     <div v-if="scanStore.activeTab === 'photo'" class="ds-stack">
       <!-- Zone de capture (masquée uniquement quand on consulte un lot historique pour garder la page épurée) -->
@@ -1108,6 +1070,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
             <input
               type="checkbox"
               :checked="notifyOnComplete"
+              :disabled="notifyEnabling || photoUploading"
               @change="handleToggleNotify"
             />
             <Bell :size="15" aria-hidden="true" />
@@ -1509,39 +1472,6 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
           </div>
         </div>
       </details>
-
-      <!-- Modale d'autorisation Web Push pour « Me notifier » -->
-      <BaseModal
-        :open="notifyModalOpen"
-        :title="t('scan.photoNotifyPermissionTitle')"
-        max-width="440px"
-        @close="notifyModalOpen = false; notifyOnComplete = false"
-      >
-        <div class="ds-stack">
-          <p>{{ t('scan.photoNotifyPermissionDesc') }}</p>
-          <div v-if="notifyPermissionError" class="ds-banner ds-banner--warning" role="alert">
-            {{ notifyPermissionError }}
-          </div>
-        </div>
-        <template #footer>
-          <button
-            type="button"
-            class="ds-btn"
-            :disabled="notifyEnabling"
-            @click="notifyModalOpen = false; notifyOnComplete = false"
-          >
-            {{ t('app.cancel') }}
-          </button>
-          <button
-            type="button"
-            class="ds-btn ds-btn--primary"
-            :disabled="notifyEnabling"
-            @click="authorizePushForPhoto"
-          >
-            {{ notifyEnabling ? t('app.loading') : t('scan.photoNotifyPermissionBtn') }}
-          </button>
-        </template>
-      </BaseModal>
     </div>
 
     <!-- ==================== ONGLET 1B : DICTÉE VOCALE IA 100 % SERVEUR ==================== -->
@@ -1674,6 +1604,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
         <CameraBarcodeModal
           :open="simpleCameraOpen"
           mode="simple"
+          :banner-message="scanStore.lastCommitBanner?.message ?? ''"
           @close="simpleCameraOpen = false"
           @detected="resolveAndOpenSimple"
         />

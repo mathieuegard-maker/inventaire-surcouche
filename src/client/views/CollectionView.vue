@@ -98,7 +98,9 @@ const filteredBooks = computed(() => {
 });
 
 const filteredSeries = computed(() => {
-  const ownedSeries = libraryStore.series.filter((s) => s.ownedCount > 0);
+  const ownedSeries = libraryStore.series.filter(
+    (s) => s.ownedCount > 0 || (booksBySeriesId.value.get(s.id)?.length ?? 0) > 0
+  );
   const list = applySeriesListFilters(ownedSeries, state.filters, booksBySeriesId.value);
 
   if (state.sortBy === 'alpha') {

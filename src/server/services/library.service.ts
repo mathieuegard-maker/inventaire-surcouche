@@ -58,6 +58,7 @@ export interface SyncPullPayload {
   serverTime: string;
   isFullSync: boolean;
   books: BookView[];
+  totalActiveBooksCount: number;
   series: SeriesView[];
   deletedBookIds: string[];
   loans: ActiveLoanView[];
@@ -299,9 +300,13 @@ export class LibraryService {
       const annotatedSeriesViews = annotateIntegralCoverage(visibleSeriesViews, visibleSeriesViews);
       const unitaryViews = annotatedSeriesViews.filter((b) => !b.isIntegral);
       const progressPool = unitaryViews.length > 0 ? unitaryViews : annotatedSeriesViews;
-      const ownedCount = progressPool.filter(
+      const coveredOwnedCount = progressPool.filter(
         (b) => b.ownershipStatus === 'owned' || Boolean(b.ownedViaIntegral)
       ).length;
+      // Si l'utilisateur possède uniquement une intégrale dont la plage n'est pas encore renseignée (ex. S.O.S. Bonheur),
+      // la série reste bien comptée comme possédée afin qu'aucun ouvrage ne disparaisse entre Séries et One-shots.
+      const directOwnedCount = annotatedSeriesViews.filter((b) => b.ownershipStatus === 'owned').length;
+      const ownedCount = coveredOwnedCount > 0 ? coveredOwnedCount : directOwnedCount;
       const knownVolumesCount =
         unitaryViews.length > 0 ? unitaryViews.length : Math.max(sRow.known_volumes_count, annotatedSeriesViews.length);
 
@@ -353,6 +358,7 @@ export class LibraryService {
       serverTime,
       isFullSync,
       books: booksToReturn,
+      totalActiveBooksCount: annotatedActiveViews.length,
       series: seriesViews,
       deletedBookIds,
       loans,
@@ -598,9 +604,11 @@ export class LibraryService {
         const prevBookId = idx > 0 ? navPool[idx - 1].id : null;
         const nextBookId = idx >= 0 && idx < navPool.length - 1 ? navPool[idx + 1].id : null;
 
-        const ownedCount = progressPool.filter(
+        const coveredOwnedCount = progressPool.filter(
           (sb) => sb.ownershipStatus === 'owned' || Boolean(sb.ownedViaIntegral)
         ).length;
+        const directOwnedCount = annotatedSeries.filter((sb) => sb.ownershipStatus === 'owned').length;
+        const ownedCount = coveredOwnedCount > 0 ? coveredOwnedCount : directOwnedCount;
 
         seriesContext = {
           seriesId: seriesRow.id,

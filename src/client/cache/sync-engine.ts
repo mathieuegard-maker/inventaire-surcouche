@@ -17,6 +17,7 @@ interface SyncPullResponse {
   serverTime: string;
   isFullSync: boolean;
   books: BookView[];
+  totalActiveBooksCount?: number;
   series: SeriesView[];
   deletedBookIds: string[];
   loans: ActiveLoanView[];
@@ -38,7 +39,11 @@ export async function enqueueOutboxOp(op: SyncOutboxOperation): Promise<void> {
  * 2. Tire le delta depuis `last_sync_at` (ou snapshot complet au premier chargement).
  * 3. Met à jour le miroir IndexedDB (sans images base64).
  */
-export async function runSyncCycle(options?: { forceFullPull?: boolean; libraryId?: string }): Promise<{
+export async function runSyncCycle(options?: {
+  forceFullPull?: boolean;
+  libraryId?: string;
+  _reconciled?: boolean;
+}): Promise<{
   pushedCount: number;
   pulledBooksCount: number;
   unreadAlertsCount: number;
@@ -123,6 +128,23 @@ export async function runSyncCycle(options?: { forceFullPull?: boolean; libraryI
     await localDb.pending_offline_scans.clear();
     if (typeof caches !== 'undefined') {
       await caches.delete('biblio-covers-v2').catch(() => {});
+    }
+  }
+
+  // Auto-réconciliation : si après un pull incrémental le nombre de livres en cache local
+  // diverge du total actif serveur (ex. delta manqué ou concurrence batch), on refait 1 pull complet.
+  if (
+    !pullRes.isFullSync &&
+    !options?._reconciled &&
+    typeof pullRes.totalActiveBooksCount === 'number'
+  ) {
+    const localCount = await localDb.mirror_books.count();
+    if (localCount !== pullRes.totalActiveBooksCount) {
+      return runSyncCycle({
+        ...options,
+        forceFullPull: true,
+        _reconciled: true
+      });
     }
   }
 

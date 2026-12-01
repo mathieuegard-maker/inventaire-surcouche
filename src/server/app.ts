@@ -433,7 +433,10 @@ export function createApp(options: CreateAppOptions) {
     textBookResolver,
     seriesDiscovery,
     bookIdentifier,
-    onJobChanged: (row) => worker.notifyJobRow(row)
+    onJobChanged: (row) => worker.notifyJobRow(row),
+    onNotifyUser: async ({ userId, title, body, url }) => {
+      await notificationService.sendDirectPushToUser(userId, { title, body, url });
+    }
   });
 
   const seriesCoverEditionService = new SeriesCoverEditionService({

@@ -4,6 +4,7 @@
      directement intégrée dans la fiche Série (SeriesDetailView.vue). -->
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue';
+import CreatorsFields, { mergeCreatorFields } from './CreatorsFields.vue';
 import IntegralFields from './IntegralFields.vue';
 import CoverPicker from './CoverPicker.vue';
 import { useLibraryStore } from '../../stores/library.store';
@@ -18,6 +19,9 @@ export interface BookCreateFormInitial {
   isbn13?: string;
   title?: string;
   authors?: string[];
+  scriptwriters?: string[];
+  illustrators?: string[];
+  colorists?: string[];
   seriesId?: string | null;
   seriesName?: string | null;
   volumeNumber?: string;
@@ -68,6 +72,9 @@ const uiStore = useUiStore();
 const isbn13 = ref('');
 const title = ref('');
 const authorsText = ref('');
+const scriptwritersText = ref('');
+const illustratorsText = ref('');
+const coloristsText = ref('');
 const seriesName = ref('');
 const initialSeriesId = ref<string | null>(null);
 const initialSeriesNameKey = ref('');
@@ -91,6 +98,9 @@ function applyInitial(init?: BookCreateFormInitial): void {
   isbn13.value = init?.isbn13 ?? '';
   title.value = init?.title ?? '';
   authorsText.value = (init?.authors ?? []).join(', ');
+  scriptwritersText.value = (init?.scriptwriters ?? []).join(', ');
+  illustratorsText.value = (init?.illustrators ?? []).join(', ');
+  coloristsText.value = (init?.colorists ?? []).join(', ');
   seriesName.value = init?.seriesName ?? '';
   initialSeriesId.value = init?.seriesId ?? null;
   initialSeriesNameKey.value = init?.seriesName ? normalizeTextKey(init.seriesName) : '';
@@ -126,6 +136,9 @@ async function handlePrefill(): Promise<void> {
     }
     title.value = preview.title;
     if (preview.authors.length > 0) authorsText.value = preview.authors.join(', ');
+    if (preview.scriptwriters.length > 0) scriptwritersText.value = preview.scriptwriters.join(', ');
+    if (preview.illustrators.length > 0) illustratorsText.value = preview.illustrators.join(', ');
+    if ((preview.colorists ?? []).length > 0) coloristsText.value = (preview.colorists ?? []).join(', ');
     if (preview.seriesName) {
       seriesName.value = preview.seriesName;
       oneShot.value = false;
@@ -160,10 +173,12 @@ async function handleCreate(): Promise<void> {
   if (!title.value.trim()) return;
   submitting.value = true;
   try {
-    const parsedAuthors = authorsText.value
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const mergedCreators = mergeCreatorFields({
+      authorsText: authorsText.value,
+      scriptwritersText: scriptwritersText.value,
+      illustratorsText: illustratorsText.value,
+      coloristsText: coloristsText.value
+    });
     const parsedVol = /^\d+$/.test(volumeNumber.value.trim()) ? parseInt(volumeNumber.value.trim(), 10) : null;
     const parsedPages = /^\d+$/.test(pageCount.value.trim()) ? parseInt(pageCount.value.trim(), 10) : null;
     const trimmedSeries = seriesName.value.trim();
@@ -176,7 +191,10 @@ async function handleCreate(): Promise<void> {
     const { book } = await libraryStore.createManualBook({
       isbn13: isbn13.value.trim() || undefined,
       title: title.value.trim(),
-      authors: parsedAuthors,
+      authors: mergedCreators.authors,
+      scriptwriters: mergedCreators.scriptwriters,
+      illustrators: mergedCreators.illustrators,
+      colorists: mergedCreators.colorists,
       seriesId: keepInitialSeriesId ? initialSeriesId.value : null,
       seriesName: oneShot.value ? null : trimmedSeries || null,
       volumeNumber: oneShot.value ? null : parsedVol,
@@ -234,10 +252,13 @@ onMounted(() => {
       <input :id="`${idPrefix}-title`" v-model="title" type="text" class="ds-input" required />
     </div>
 
-    <div class="ds-field">
-      <label class="ds-label" :for="`${idPrefix}-authors`">{{ t('book.authorsLabel') }}</label>
-      <input :id="`${idPrefix}-authors`" v-model="authorsText" type="text" class="ds-input" />
-    </div>
+    <CreatorsFields
+      v-model:authors-text="authorsText"
+      v-model:scriptwriters-text="scriptwritersText"
+      v-model:illustrators-text="illustratorsText"
+      v-model:colorists-text="coloristsText"
+      :id-prefix="idPrefix"
+    />
 
     <div class="ds-grid-2">
       <div class="ds-field">

@@ -6,6 +6,7 @@ import { Image, RotateCcw, Search } from '@lucide/vue';
 import BaseModal from '../components/base/BaseModal.vue';
 import BookLookupModal from '../components/modals/BookLookupModal.vue';
 import CoverChangeModal from '../components/modals/CoverChangeModal.vue';
+import CreatorsFields, { mergeCreatorFields } from '../components/books/CreatorsFields.vue';
 import IntegralFields from '../components/books/IntegralFields.vue';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
@@ -121,38 +122,22 @@ async function handleSave(): Promise<void> {
   if (!book.value) return;
   saving.value = true;
   try {
-    const splitNames = (raw: string): string[] =>
-      raw
-        .split(/[,;]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-    const parsedAuthors = splitNames(authorsText.value);
-    const parsedScriptwriters = splitNames(scriptwritersText.value);
-    const parsedIllustrators = splitNames(illustratorsText.value);
-    const parsedColorists = splitNames(coloristsText.value);
-    // Maintenir `authors` synchronisé avec les rôles renseignés (recherche, tri auteur, stats)
-    const effectiveAuthors: string[] = [];
-    const seenAuthorKeys = new Set<string>();
-    const addAuthor = (name: string) => {
-      const k = name.toLowerCase();
-      if (!k || seenAuthorKeys.has(k)) return;
-      seenAuthorKeys.add(k);
-      effectiveAuthors.push(name);
-    };
-    for (const a of parsedAuthors) addAuthor(a);
-    for (const a of parsedScriptwriters) addAuthor(a);
-    for (const a of parsedIllustrators) addAuthor(a);
-    for (const a of parsedColorists) addAuthor(a);
+    const mergedCreators = mergeCreatorFields({
+      authorsText: authorsText.value,
+      scriptwritersText: scriptwritersText.value,
+      illustratorsText: illustratorsText.value,
+      coloristsText: coloristsText.value
+    });
 
     const parsedVol = /^\d+$/.test(volumeNumber.value.trim()) ? parseInt(volumeNumber.value.trim(), 10) : null;
     const parsedPages = /^\d+$/.test(pageCount.value.trim()) ? parseInt(pageCount.value.trim(), 10) : null;
 
     await libraryStore.saveBookOverrides(book.value.id, {
       title: title.value.trim(),
-      authors: effectiveAuthors,
-      scriptwriters: parsedScriptwriters,
-      illustrators: parsedIllustrators,
-      colorists: parsedColorists,
+      authors: mergedCreators.authors,
+      scriptwriters: mergedCreators.scriptwriters,
+      illustrators: mergedCreators.illustrators,
+      colorists: mergedCreators.colorists,
       oneShotForced: oneShotForced.value,
       seriesName: oneShotForced.value ? null : (seriesName.value.trim() || null),
       volumeNumber: parsedVol,
@@ -258,28 +243,13 @@ onMounted(() => {
         <input id="edit-title" v-model="title" type="text" class="ds-input" required />
       </div>
 
-      <div class="ds-field">
-        <label class="ds-label" for="edit-authors">{{ t('book.authorsLabel') }}</label>
-        <input id="edit-authors" v-model="authorsText" type="text" class="ds-input" />
-      </div>
-
-      <div class="ds-panel ds-stack--sm">
-        <div class="ds-grid-3">
-          <div class="ds-field">
-            <label class="ds-label" for="edit-scriptwriters">{{ t('book.scriptwritersEditLabel') }}</label>
-            <input id="edit-scriptwriters" v-model="scriptwritersText" type="text" class="ds-input" />
-          </div>
-          <div class="ds-field">
-            <label class="ds-label" for="edit-illustrators">{{ t('book.illustratorsEditLabel') }}</label>
-            <input id="edit-illustrators" v-model="illustratorsText" type="text" class="ds-input" />
-          </div>
-          <div class="ds-field">
-            <label class="ds-label" for="edit-colorists">{{ t('book.coloristsEditLabel') }}</label>
-            <input id="edit-colorists" v-model="coloristsText" type="text" class="ds-input" />
-          </div>
-        </div>
-        <p class="ds-text-muted edit-creators-hint">{{ t('book.creatorsEditHint') }}</p>
-      </div>
+      <CreatorsFields
+        v-model:authors-text="authorsText"
+        v-model:scriptwriters-text="scriptwritersText"
+        v-model:illustrators-text="illustratorsText"
+        v-model:colorists-text="coloristsText"
+        id-prefix="edit"
+      />
 
       <div class="ds-grid-2">
         <div class="ds-field">

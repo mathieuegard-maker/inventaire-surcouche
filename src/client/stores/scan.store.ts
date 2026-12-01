@@ -51,8 +51,17 @@ export interface PhotoItemEditedFields {
   seriesName?: string | null;
   volumeNumber?: number | null;
   authors?: string[];
+  scriptwriters?: string[];
+  illustrators?: string[];
+  colorists?: string[];
   publisher?: string | null;
   mainCategory?: BookMainCategory;
+}
+
+export interface ScanCommitBanner {
+  message: string;
+  kind: 'owned' | 'wish';
+  createdAt: number;
 }
 
 export interface PhotoJobItem {
@@ -668,8 +677,21 @@ export const useScanStore = defineStore('scan', () => {
     searchSelectedVolumes.value = [];
   }
 
+  const lastCommitBanner = ref<ScanCommitBanner | null>(null);
+
+  function setCommitBanner(message: string, kind: 'owned' | 'wish' = 'owned'): void {
+    lastCommitBanner.value = { message, kind, createdAt: Date.now() };
+  }
+
+  function clearCommitBanner(): void {
+    lastCommitBanner.value = null;
+  }
+
   return {
     activeTab,
+    lastCommitBanner,
+    setCommitBanner,
+    clearCommitBanner,
     burstItems,
     burstSelectedBookIds,
     recentSearchHistory,

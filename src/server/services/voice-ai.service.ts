@@ -175,6 +175,12 @@ export class VoiceAiService {
   private readonly seriesDiscovery: SeriesDiscoveryService;
   private readonly bookIdentifier: BookIdentifierService;
   private readonly onJobChanged?: (job: BackgroundJobRow) => void;
+  private readonly onNotifyUser?: (payload: {
+    userId: string;
+    title: string;
+    body: string;
+    url: string;
+  }) => Promise<void> | void;
   private readonly sessions = new Map<string, VoiceSessionState>();
 
   constructor(deps: {
@@ -192,6 +198,7 @@ export class VoiceAiService {
     seriesDiscovery?: SeriesDiscoveryService;
     bookIdentifier?: BookIdentifierService;
     onJobChanged?: (job: BackgroundJobRow) => void;
+    onNotifyUser?: (payload: { userId: string; title: string; body: string; url: string }) => Promise<void> | void;
   }) {
     this.config = deps.config;
     this.gemini = deps.gemini;
@@ -213,6 +220,7 @@ export class VoiceAiService {
       });
     this.bookIdentifier = deps.bookIdentifier ?? new BookIdentifierService({ connectors: deps.connectors });
     this.onJobChanged = deps.onJobChanged;
+    this.onNotifyUser = deps.onNotifyUser;
   }
 
   private appendLog(entry: {
@@ -451,6 +459,7 @@ export class VoiceAiService {
     isAdmin: boolean;
     transcript: string;
     sessionToken?: string;
+    notifyOnComplete?: boolean;
   }): {
     job: BackgroundJobView;
     sessionToken: string;
@@ -514,7 +523,8 @@ export class VoiceAiService {
       payload: {
         transcript: cleanTranscript,
         sessionToken: session.token,
-        consumedNewCredit
+        consumedNewCredit,
+        notifyOnComplete: Boolean(input.notifyOnComplete)
       },
       progressTotal: 1,
       now
@@ -950,6 +960,25 @@ export class VoiceAiService {
           : await this.resolveSingleBookIntent(entry, libraryId, traceCtx);
       items.push(resolved);
       ctx.reportProgress(i + 1, total, { transcript, items: [...items], committedAt: null } satisfies VoiceJobResultPayload);
+    }
+
+    const notifyOnComplete = Boolean(ctx.payload.notifyOnComplete);
+    if (notifyOnComplete && userId && !ctx.isCancelled() && this.onNotifyUser) {
+      const seriesCount = items.filter((it) => it.kind === 'series').length;
+      const booksCount = items.filter((it) => it.kind === 'book').length;
+      try {
+        await this.onNotifyUser({
+          userId,
+          title: 'Ma Biblio — Analyse vocale terminée',
+          body:
+            items.length > 0
+              ? `${seriesCount} série(s) et ${booksCount} livre(s) prêt(s) à valider.`
+              : 'Analyse terminée : aucun ouvrage reconnu dans votre dictée.',
+          url: '/scan?tab=voice'
+        });
+      } catch {
+        // non bloquant
+      }
     }
 
     return {

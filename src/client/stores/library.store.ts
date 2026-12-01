@@ -157,23 +157,46 @@ export const useLibraryStore = defineStore('library', () => {
     isHydrated.value = true;
   }
 
+  let pendingSyncRequested = false;
+  let pendingSyncForceFull = false;
+
   async function syncNow(options?: { forceFullPull?: boolean }): Promise<boolean> {
-    if (isSyncing.value) return false;
-    isSyncing.value = true;
-    try {
-      const authStore = useAuthStore();
-      const outcome = await runSyncCycle({
-        ...options,
-        libraryId: authStore.profile?.library.id
-      });
-      await hydrateFromLocalCache();
-      if (authStore.profile) {
-        authStore.profile = { ...authStore.profile, unreadAlertsCount: outcome.unreadAlertsCount };
-      }
+    if (isSyncing.value) {
+      // Ne jamais jeter un appel concurrent (ex. fin de photo_commit pendant un series_expand) :
+      // on coalescera automatiquement en un unique rattrapage dès la fin du cycle en cours.
+      pendingSyncRequested = true;
+      if (options?.forceFullPull) pendingSyncForceFull = true;
       return true;
-    } catch {
-      await hydrateFromLocalCache();
-      return false;
+    }
+
+    isSyncing.value = true;
+    let nextForceFull = Boolean(options?.forceFullPull);
+    let lastSuccess = false;
+
+    try {
+      while (true) {
+        pendingSyncRequested = false;
+        pendingSyncForceFull = false;
+        try {
+          const authStore = useAuthStore();
+          const outcome = await runSyncCycle({
+            forceFullPull: nextForceFull,
+            libraryId: authStore.profile?.library.id
+          });
+          await hydrateFromLocalCache();
+          if (authStore.profile) {
+            authStore.profile = { ...authStore.profile, unreadAlertsCount: outcome.unreadAlertsCount };
+          }
+          lastSuccess = true;
+        } catch {
+          await hydrateFromLocalCache();
+          lastSuccess = false;
+        }
+
+        if (!pendingSyncRequested) break;
+        nextForceFull = pendingSyncForceFull;
+      }
+      return lastSuccess;
     } finally {
       isSyncing.value = false;
     }
@@ -537,6 +560,9 @@ export const useLibraryStore = defineStore('library', () => {
     isbn13?: string;
     title: string;
     authors: string[];
+    scriptwriters?: string[];
+    illustrators?: string[];
+    colorists?: string[];
     seriesName?: string | null;
     seriesId?: string | null;
     volumeNumber?: number | null;

@@ -40,6 +40,10 @@ function handleSimpleScanStatusSaved(status: 'owned' | 'wish'): void {
   const b = book.value;
   if (!b) return;
   const from = route.query.from;
+  const confirmMsg = t(
+    status === 'wish' ? 'scan.commitSuccessBannerSingleWish' : 'scan.commitSuccessBannerSingleOwned',
+    { title: b.title }
+  );
   if (from === 'simple-scan') {
     scanStore.recordRecentSearchHistory({
       source: 'simple',
@@ -49,6 +53,8 @@ function handleSimpleScanStatusSaved(status: 'owned' | 'wish'): void {
       bookId: b.id,
       coverUrl: b.coverUrl
     });
+    scanStore.setCommitBanner(confirmMsg, status);
+    uiStore.pushToast(confirmMsg, 'success');
     void router.push({ path: '/scan', query: { tab: 'simple' } });
   } else if (from === 'search') {
     scanStore.recordRecentSearchHistory({
@@ -59,6 +65,7 @@ function handleSimpleScanStatusSaved(status: 'owned' | 'wish'): void {
       bookId: b.id,
       coverUrl: b.coverUrl
     });
+    uiStore.pushToast(confirmMsg, 'success');
   }
 }
 

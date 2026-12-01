@@ -17,13 +17,15 @@ const props = withDefaults(
     flashState?: 'none' | 'added' | 'duplicate';
     scannedCount?: number;
     lastScannedLabel?: string;
+    bannerMessage?: string;
   }>(),
   {
     mode: 'simple',
     title: '',
     flashState: 'none',
     scannedCount: 0,
-    lastScannedLabel: ''
+    lastScannedLabel: '',
+    bannerMessage: ''
   }
 );
 
@@ -289,6 +291,11 @@ onBeforeUnmount(() => {
 <template>
   <BaseModal :open="open" :title="modalTitle" max-width="540px" @close="emit('close')">
     <div class="ds-stack--sm" @pointerdown.once="triggerHaptic(1)">
+      <div v-if="bannerMessage" class="ds-banner ds-banner--success camera-success-banner" role="status" aria-live="polite">
+        <CheckCircle2 :size="16" aria-hidden="true" />
+        <span>{{ bannerMessage }}</span>
+      </div>
+
       <p class="ds-text-muted camera-help">
         {{ mode === 'burst' ? t('scan.burstHelpText') : t('scan.cameraHint') }}
       </p>
@@ -351,6 +358,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.camera-success-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
 .camera-help {
   margin: 0;
   font-size: 0.85rem;
