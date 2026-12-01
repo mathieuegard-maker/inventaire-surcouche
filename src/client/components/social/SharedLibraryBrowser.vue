@@ -96,9 +96,15 @@ const filteredBooks = computed(() => {
 
 const totalPages = computed(() => Math.max(1, Math.ceil(filteredBooks.value.length / pageSize.value)));
 
-watch([statusFilter, filters, pageSize], () => {
+watch([statusFilter, filters], () => {
   page.value = 1;
 }, { deep: true });
+
+watch(pageSize, (nextSize, prevSize) => {
+  if (!prevSize || nextSize === prevSize) return;
+  const firstIndex = Math.max(0, (page.value - 1) * prevSize);
+  page.value = Math.max(1, Math.floor(firstIndex / nextSize) + 1);
+});
 
 const paginatedBooks = computed(() => {
   const start = (page.value - 1) * pageSize.value;

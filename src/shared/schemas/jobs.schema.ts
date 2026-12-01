@@ -40,6 +40,28 @@ export const photoCreatedBookSchema = z.object({
   authors: z.array(z.string().trim().max(150)).max(30).optional()
 });
 
+export const photoEditedFieldsSchema = z.object({
+  title: z.string().trim().max(300).nullable().optional(),
+  seriesName: z.string().trim().max(200).nullable().optional(),
+  volumeNumber: z.number().int().min(0).max(9999).nullable().optional(),
+  authors: z.array(z.string().trim().min(1).max(150)).max(30).optional(),
+  publisher: z.string().trim().max(150).nullable().optional(),
+  mainCategory: z
+    .enum([
+      'BD',
+      'Manga',
+      'Comics',
+      'Roman',
+      'Jeunesse',
+      'Essai',
+      'Poésie / Théâtre',
+      'Pratique',
+      'Art / Beau livre',
+      'Autre'
+    ])
+    .optional()
+});
+
 export const updatePhotoJobItemSchema = z.object({
   selected: z.boolean().optional(),
   ignored: z.boolean().optional(),
@@ -50,7 +72,8 @@ export const updatePhotoJobItemSchema = z.object({
   integralMode: z.enum(['create_separate', 'convert_self']).optional(),
   includedVolumes: z.array(z.string().trim().max(20)).max(200).optional(),
   chosenOption: photoChosenOptionSchema.optional(),
-  createdBook: photoCreatedBookSchema.optional()
+  createdBook: photoCreatedBookSchema.optional(),
+  editedFields: photoEditedFieldsSchema.nullable().optional()
 });
 
 export const retryPhotoItemBnfSchema = z.object({

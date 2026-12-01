@@ -15,6 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'updated'): void;
+  (e: 'status-saved', status: 'owned' | 'wish'): void;
 }>();
 
 const libraryStore = useLibraryStore();
@@ -35,6 +36,7 @@ async function setStatus(status: 'owned' | 'wish'): Promise<void> {
       uiStore.pushToast(t('batch.offlineQueuedToast'), 'info');
     }
     emit('updated');
+    emit('status-saved', status);
   } finally {
     busy.value = false;
   }

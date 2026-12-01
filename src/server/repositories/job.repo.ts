@@ -375,6 +375,18 @@ export class JobRepository {
     );
   }
 
+  listVoiceHistoryForUser(userId: string, libraryId: string, cutoffIso: string, limit = 100): BackgroundJobRow[] {
+    return this.db.all<BackgroundJobRow>(
+      `SELECT * FROM background_jobs
+       WHERE type = 'voice_ai'
+         AND (library_id = ? OR (library_id IS NULL AND user_id = ?))
+         AND created_at >= ?
+       ORDER BY created_at DESC
+       LIMIT ?`,
+      [libraryId, userId, cutoffIso, limit]
+    );
+  }
+
   countActivePhotoJobsForUser(userId: string): number {
     const row = this.db.get<{ cnt: number }>(
       `SELECT COUNT(*) AS cnt FROM background_jobs

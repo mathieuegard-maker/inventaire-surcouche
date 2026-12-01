@@ -35,6 +35,8 @@ import CancelJobModal from '../components/modals/CancelJobModal.vue';
 import CollectionImportPanel from '../components/import/CollectionImportPanel.vue';
 import VoiceDictationPanel from '../components/scan/VoiceDictationPanel.vue';
 import SeriesVolumePicker from '../components/acquisition/SeriesVolumePicker.vue';
+import LibraryCommitProgressCard from '../components/acquisition/LibraryCommitProgressCard.vue';
+import RecentSearchHistoryAccordion from '../components/acquisition/RecentSearchHistoryAccordion.vue';
 import { useScanStore, type PhotoJobItem, type PhotoJobResultPayload, type ScanTab } from '../stores/scan.store';
 import { useJobsStore } from '../stores/jobs.store';
 import { useLibraryStore } from '../stores/library.store';
@@ -120,7 +122,6 @@ const notifyModalOpen = ref(false);
 const notifyEnabling = ref(false);
 const notifyPermissionError = ref('');
 const photoUploading = ref(false);
-const photoSentBanner = ref(false);
 const photoRetryingOcr = ref(false);
 const photoCommitting = ref(false);
 const activePhotoItemId = ref<string | null>(null);
@@ -253,17 +254,25 @@ function getPhotoItemCoverUrl(item: PhotoJobItem): string | null {
 }
 
 function getPhotoItemDisplayTitle(item: PhotoJobItem): string {
+  if (item.editedFields?.title) return item.editedFields.title;
   const chosen = findSelectedPhotoOption(item);
   return chosen?.title || item.hint.title;
 }
 
 function getPhotoItemSubtitle(item: PhotoJobItem): string {
   const chosen = findSelectedPhotoOption(item);
+  const ef = item.editedFields;
   const parts: string[] = [];
-  const series = chosen?.seriesName || item.hint.series;
-  const vol = chosen?.volumeNumber || item.hint.volumeNumber;
-  const publisher = chosen?.publisher || item.hint.publisher;
-  const author = (chosen?.authors.length ? chosen.authors.join(', ') : '') || item.hint.author;
+  const series = ef?.seriesName !== undefined ? ef.seriesName : (chosen?.seriesName || item.hint.series);
+  const vol =
+    ef?.volumeNumber !== undefined
+      ? (ef.volumeNumber !== null ? String(ef.volumeNumber) : null)
+      : (chosen?.volumeNumber || item.hint.volumeNumber);
+  const publisher = ef?.publisher !== undefined ? ef.publisher : (chosen?.publisher || item.hint.publisher);
+  const author =
+    (ef?.authors?.length ? ef.authors.join(', ') : '') ||
+    (chosen?.authors.length ? chosen.authors.join(', ') : '') ||
+    item.hint.author;
 
   if (series) parts.push(series);
   if (vol) parts.push(`T.${vol}`);
@@ -344,7 +353,6 @@ async function handlePhotoFilesAdded(event: Event): Promise<void> {
   const files = Array.from(input.files ?? []);
   if (files.length === 0) return;
 
-  photoSentBanner.value = false;
   viewingHistoryJobId.value = null;
 
   for (const file of files) {
@@ -400,10 +408,20 @@ async function handleToggleNotify(event: Event): Promise<void> {
       return;
     }
 
-    notifyPermissionError.value = '';
-    notifyModalOpen.value = true;
+    if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+      notifyOnComplete.value = false;
+      uiStore.pushToast(t('scan.photoNotifyPermissionDenied'), 'warning');
+      return;
+    }
+
+    // Déclenche directement la boîte de dialogue système du navigateur (zéro modale intermédiaire superflue)
+    await authorizePushForPhoto();
+    if (!notifyOnComplete.value && notifyPermissionError.value) {
+      uiStore.pushToast(notifyPermissionError.value, 'warning');
+    }
   } catch {
-    notifyOnComplete.value = true;
+    notifyOnComplete.value = false;
+    uiStore.pushToast(t('profile.notifPushNotSupported'), 'warning');
   }
 }
 
@@ -479,7 +497,6 @@ async function handleLaunchPhotoBatch(): Promise<void> {
       });
     }
     queuedPhotos.value = [];
-    photoSentBanner.value = true;
     viewingHistoryJobId.value = null;
     if (lastJob) {
       selectedActiveJobId.value = lastJob.id;
@@ -539,7 +556,6 @@ async function handleCommitPhoto(target: 'owned' | 'wish'): Promise<void> {
     }
     if (!wasHistory) {
       selectedActiveJobId.value = null;
-      photoSentBanner.value = false;
     }
     void jobsStore.refreshPhotoHistory();
   } catch (err) {
@@ -581,6 +597,17 @@ function closeHistoryJob(): void {
   activePhotoItemId.value = null;
 }
 
+watch(
+  () => jobsStore.activePhotoCommitJob,
+  (nextJob, prevJob) => {
+    if (prevJob && !nextJob) {
+      viewingHistoryJobId.value = null;
+      selectedActiveJobId.value = null;
+      void jobsStore.refreshPhotoHistory();
+    }
+  }
+);
+
 // ==================== ONGLET 2 : MODE RAFALE ====================
 const burstFlash = ref<'none' | 'added' | 'duplicate'>('none');
 const lastBurstLabel = ref('');
@@ -588,6 +615,7 @@ const burstDeleteOpen = ref(false);
 const burstLendOpen = ref(false);
 const burstGenreOpen = ref(false);
 const burstBusy = ref(false);
+const burstCommitting = ref(false);
 
 const burstFoundBooks = computed(() =>
   scanStore.burstItems
@@ -643,9 +671,23 @@ async function handleBurstBatchAction(action: BatchActionType): Promise<void> {
     return;
   }
   const target = action === 'ADD_OWNED' ? 'owned' : 'wish';
-  await libraryStore.applyBatchStatus({ bookIds: eligible.map((b) => b.id), status: target });
-  scanStore.clearBurstSelection();
-  uiStore.pushToast(t('batch.statusUpdatedToast'), 'success');
+  burstCommitting.value = true;
+  try {
+    await libraryStore.applyBatchStatus({ bookIds: eligible.map((b) => b.id), status: target });
+    const firstBook = eligible[0];
+    scanStore.recordRecentSearchHistory({
+      source: 'burst',
+      action: target,
+      title: eligible.length === 1 ? firstBook.title : `${firstBook.title} (+${eligible.length - 1})`,
+      count: eligible.length,
+      bookId: eligible.length === 1 ? firstBook.id : null,
+      coverUrl: firstBook.coverUrl ?? null
+    });
+    scanStore.clearBurstItems();
+    uiStore.pushToast(t('batch.statusUpdatedToast'), 'success');
+  } finally {
+    burstCommitting.value = false;
+  }
 }
 
 async function confirmBurstDelete(payload: {
@@ -722,7 +764,20 @@ function handleUnknownIsbnCreated(book: BookView): void {
     scanStore.resolveBurstEntryWithCreatedBook(isbn, book);
     return;
   }
-  void router.push(`/book/${encodeURIComponent(book.id)}`);
+  if (book.ownershipStatus === 'owned' || book.ownershipStatus === 'wish') {
+    scanStore.recordRecentSearchHistory({
+      source: source === 'simple' ? 'simple' : 'search',
+      action: book.ownershipStatus,
+      title: book.title,
+      count: 1,
+      bookId: book.id,
+      coverUrl: book.coverUrl
+    });
+  }
+  void router.push({
+    path: `/book/${encodeURIComponent(book.id)}`,
+    query: source === 'simple' ? { from: 'simple-scan' } : { from: 'search' }
+  });
 }
 
 // ==================== ONGLET 3 : SCAN SIMPLE ====================
@@ -742,7 +797,7 @@ async function resolveAndOpenSimple(raw: string): Promise<void> {
   try {
     const book = await libraryStore.resolveIsbnPreview(isbn13);
     if (book) {
-      await router.push(`/book/${encodeURIComponent(book.id)}`);
+      await router.push({ path: `/book/${encodeURIComponent(book.id)}`, query: { from: 'simple-scan' } });
     } else {
       openUnknownIsbnModal(isbn13, 'simple');
     }
@@ -753,11 +808,21 @@ async function resolveAndOpenSimple(raw: string): Promise<void> {
 
 function openSearchBook(bookId: string): void {
   libraryStore.setNavigationList(scanStore.searchBooks.map((b) => b.id));
-  void router.push(`/book/${encodeURIComponent(bookId)}`);
+  void router.push({ path: `/book/${encodeURIComponent(bookId)}`, query: { from: 'search' } });
 }
 
 // ==================== ONGLET 4 : RECHERCHE TEXTUELLE ====================
 const importingExternalIsbn = ref<string | null>(null);
+const pendingSearchSeriesHistory = ref<{
+  action: 'owned' | 'wish';
+  title: string;
+  count: number;
+  coverUrl: string | null;
+} | null>(null);
+
+const searchBatchCommitting = computed(
+  () => scanStore.searchCommitting || Boolean(jobsStore.activeSeriesBatchCommitJob)
+);
 
 const activeSearchSeriesOption = computed(() => {
   const disc = scanStore.searchSeriesDiscovery;
@@ -783,22 +848,61 @@ const searchOtherSeries = computed(() => {
   return scanStore.searchSeries.filter((s) => !pickerIds.has(s.id));
 });
 
+watch(
+  () => jobsStore.activeSeriesBatchCommitJob,
+  (nextJob, prevJob) => {
+    if (prevJob && !nextJob) {
+      if (pendingSearchSeriesHistory.value) {
+        scanStore.recordRecentSearchHistory({
+          source: 'search',
+          ...pendingSearchSeriesHistory.value
+        });
+        pendingSearchSeriesHistory.value = null;
+      }
+      scanStore.clearSearchForm();
+    }
+  }
+);
+
 async function handleCommitSearchSeries(targetStatus: 'owned' | 'wish'): Promise<void> {
   if (scanStore.searchSelectedVolumes.length === 0 || scanStore.searchCommitting) return;
+  const seriesTitle =
+    activeSearchSeriesOption.value?.canonicalName ||
+    scanStore.searchSeriesDiscovery?.querySeriesName ||
+    t('scan.tabSearch');
+  const seriesCover = activeSearchSeriesOption.value?.coverUrl ?? null;
+  const selectedCount = scanStore.searchSelectedVolumes.length;
+
   try {
     const outcome = await scanStore.commitSearchSeriesSelection(targetStatus);
     if (outcome.queued) {
+      pendingSearchSeriesHistory.value = {
+        action: targetStatus,
+        title: seriesTitle,
+        count: outcome.targetCount || selectedCount,
+        coverUrl: seriesCover
+      };
       uiStore.pushToast(t('scan.searchSeriesCommitQueuedToast', { count: outcome.targetCount }), 'info');
-    } else if (outcome.unresolvedLabels.length > 0) {
-      uiStore.pushToast(
-        t('scan.searchSeriesCommitPartialToast', {
-          count: outcome.committedCount,
-          missing: outcome.unresolvedLabels.length
-        }),
-        'warning'
-      );
     } else {
-      uiStore.pushToast(t('scan.searchSeriesCommitDoneToast', { count: outcome.committedCount }), 'success');
+      if (outcome.unresolvedLabels.length > 0) {
+        uiStore.pushToast(
+          t('scan.searchSeriesCommitPartialToast', {
+            count: outcome.committedCount,
+            missing: outcome.unresolvedLabels.length
+          }),
+          'warning'
+        );
+      } else {
+        uiStore.pushToast(t('scan.searchSeriesCommitDoneToast', { count: outcome.committedCount }), 'success');
+      }
+      scanStore.recordRecentSearchHistory({
+        source: 'search',
+        action: targetStatus,
+        title: seriesTitle,
+        count: outcome.committedCount || selectedCount,
+        coverUrl: seriesCover
+      });
+      scanStore.clearSearchForm();
     }
   } catch (err) {
     uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
@@ -830,7 +934,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
   try {
     const book = await libraryStore.resolveIsbnPreview(isbn13);
     if (book) {
-      await router.push(`/book/${encodeURIComponent(book.id)}`);
+      await router.push({ path: `/book/${encodeURIComponent(book.id)}`, query: { from: 'search' } });
     } else {
       openUnknownIsbnModal(isbn13, 'search');
     }
@@ -1025,10 +1129,6 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
           </button>
         </div>
 
-        <div v-if="photoSentBanner" class="ds-banner ds-banner--info" role="status">
-          {{ t('scan.photoSentBackgroundHint') }}
-        </div>
-
         <!-- Aide discrète dépliable -->
         <details class="ds-accordion">
           <summary>{{ t('scan.photoHelpSummary') }}</summary>
@@ -1060,35 +1160,19 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
         </button>
       </div>
 
-      <!-- Barre d'ajout lot Photo IA en cours (verrouillée + bouton Arrêter avec choix) -->
-      <div
+      <!-- Barre d'ajout lot Photo IA en cours (composant unique DRY + bouton Arrêter avec choix) -->
+      <LibraryCommitProgressCard
         v-if="jobsStore.activePhotoCommitJob"
-        class="ds-banner ds-banner--warning photo-lock-banner"
-        role="status"
-      >
-        <div class="ds-stack--xs">
-          <strong>
-            {{
-              t('scan.photoCommitRunning', {
-                done: jobsStore.activePhotoCommitJob.progressDone,
-                total: Math.max(1, jobsStore.activePhotoCommitJob.progressTotal)
-              })
-            }}
-          </strong>
-          <span class="photo-lock-banner__hint">{{ t('scan.photoCommitLockHint') }}</span>
-        </div>
-        <button
-          type="button"
-          class="ds-btn ds-btn--sm ds-btn--danger"
-          :disabled="cancellingPhotoJob"
-          @click="openCancelPhotoModal('photo_commit')"
-        >
-          {{ t('scan.stopJobBtn') }}
-        </button>
-      </div>
+        :done="jobsStore.activePhotoCommitJob.progressDone"
+        :total="jobsStore.activePhotoCommitJob.progressTotal"
+        :hint="t('scan.photoCommitLockHint')"
+        cancellable
+        :busy="cancellingPhotoJob"
+        @cancel="openCancelPhotoModal('photo_commit')"
+      />
 
-      <!-- Résultats du lot Photo IA actif ou historique -->
-      <template v-if="displayedPhotoJob">
+      <!-- Résultats du lot Photo IA actif ou historique (masqués pendant l'ajout en bibliothèque) -->
+      <template v-if="displayedPhotoJob && !jobsStore.activePhotoCommitJob">
         <div class="ds-panel ds-row ds-row--between photo-status-bar">
           <strong>
             {{
@@ -1207,9 +1291,12 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
                   <strong>{{ getPhotoItemDisplayTitle(item) }}</strong>
                   <span class="ds-text-muted">{{ getPhotoItemSubtitle(item) }}</span>
                   <span
-                    v-if="item.committedAction || item.alreadyStatus !== 'none' || item.ignored"
+                    v-if="item.editedFields || item.committedAction || item.alreadyStatus !== 'none' || item.ignored"
                     class="ds-chips"
                   >
+                    <span v-if="item.editedFields" class="ds-badge ds-badge--accent">
+                      {{ t('scan.photoEditItemBadge') }}
+                    </span>
                     <span v-if="item.committedAction === 'owned'" class="ds-badge ds-badge--success">
                       {{ t('scan.photoActionBadgeOwned') }}
                     </span>
@@ -1261,9 +1348,12 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
                   <strong>{{ getPhotoItemDisplayTitle(item) }}</strong>
                   <span class="ds-text-muted">{{ getPhotoItemSubtitle(item) }}</span>
                   <span
-                    v-if="item.committedAction || item.alreadyStatus !== 'none' || item.ignored"
+                    v-if="item.editedFields || item.committedAction || item.alreadyStatus !== 'none' || item.ignored"
                     class="ds-chips"
                   >
+                    <span v-if="item.editedFields" class="ds-badge ds-badge--accent">
+                      {{ t('scan.photoEditItemBadge') }}
+                    </span>
                     <span v-if="item.committedAction === 'owned'" class="ds-badge ds-badge--success">
                       {{ t('scan.photoActionBadgeOwned') }}
                     </span>
@@ -1364,7 +1454,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
             <strong>{{ t('scan.photoHistoryTitle') }} ({{ jobsStore.photoHistory.length }})</strong>
           </span>
           <span class="ds-text-muted photo-history-retention">
-            {{ t('scan.photoHistoryRetentionHint', { days: jobsStore.photoHistoryRetentionDays }) }}
+            {{ t('scan.photoHistoryRetentionHint') }}
           </span>
         </summary>
 
@@ -1459,70 +1549,76 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
 
     <!-- ==================== ONGLET 2 : MODE RAFALE ==================== -->
     <div v-else-if="scanStore.activeTab === 'burst'" class="ds-stack">
-      <div class="ds-card ds-row ds-row--between">
-        <button type="button" class="ds-btn ds-btn--primary" @click="burstCameraOpen = true">
-          <ScanBarcode :size="17" aria-hidden="true" />
-          {{ t('scan.burstOpenCameraBtn') }}
-        </button>
-        <button
-          v-if="scanStore.burstItems.length > 0"
-          type="button"
-          class="ds-btn ds-btn--ghost ds-btn--sm"
-          @click="scanStore.clearBurstItems()"
-        >
-          {{ t('scan.burstClearBtn') }}
-        </button>
-      </div>
+      <LibraryCommitProgressCard v-if="burstCommitting" />
 
-      <p v-if="scanStore.burstItems.length === 0" class="ds-card ds-text-muted">
-        {{ t('scan.burstEmpty') }}
-      </p>
+      <template v-else>
+        <div class="ds-card ds-row ds-row--between">
+          <button type="button" class="ds-btn ds-btn--primary" @click="burstCameraOpen = true">
+            <ScanBarcode :size="17" aria-hidden="true" />
+            {{ t('scan.burstOpenCameraBtn') }}
+          </button>
+          <button
+            v-if="scanStore.burstItems.length > 0"
+            type="button"
+            class="ds-btn ds-btn--ghost ds-btn--sm"
+            @click="scanStore.clearBurstItems()"
+          >
+            {{ t('scan.burstClearBtn') }}
+          </button>
+        </div>
 
-      <div v-else class="ds-media-grid">
-        <template v-for="entry in scanStore.burstItems" :key="entry.isbn13">
-          <BookCard
-            v-if="entry.book"
-            :book="entry.book"
-            selectable
-            :selected="burstSelectedSet.has(entry.book.id)"
-            @toggle-select="(id) => scanStore.toggleBurstBookSelection(id)"
-            @open="openBurstBook"
-          />
-          <div v-else class="ds-panel ds-row ds-row--between">
-            <div>
-              <strong>{{ entry.isbn13 }}</strong>
-              <p class="ds-text-muted">
-                {{ entry.status === 'resolving' ? t('app.loading') : t('scan.burstNotFoundLabel') }}
-              </p>
+        <p v-if="scanStore.burstItems.length === 0" class="ds-card ds-text-muted">
+          {{ t('scan.burstEmpty') }}
+        </p>
+
+        <div v-else class="ds-media-grid">
+          <template v-for="entry in scanStore.burstItems" :key="entry.isbn13">
+            <BookCard
+              v-if="entry.book"
+              :book="entry.book"
+              selectable
+              :selected="burstSelectedSet.has(entry.book.id)"
+              @toggle-select="(id) => scanStore.toggleBurstBookSelection(id)"
+              @open="openBurstBook"
+            />
+            <div v-else class="ds-panel ds-row ds-row--between">
+              <div>
+                <strong>{{ entry.isbn13 }}</strong>
+                <p class="ds-text-muted">
+                  {{ entry.status === 'resolving' ? t('app.loading') : t('scan.burstNotFoundLabel') }}
+                </p>
+              </div>
+              <div class="ds-row">
+                <button
+                  v-if="entry.status === 'not_found'"
+                  type="button"
+                  class="ds-btn ds-btn--sm"
+                  @click="openUnknownIsbnModal(entry.isbn13, 'burst')"
+                >
+                  {{ t('book.manualCreateBtn') }}
+                </button>
+                <button
+                  type="button"
+                  class="ds-btn ds-btn--ghost ds-btn--sm"
+                  :aria-label="t('app.delete')"
+                  @click="scanStore.removeBurstItem(entry.isbn13)"
+                >
+                  <X :size="15" aria-hidden="true" />
+                </button>
+              </div>
             </div>
-            <div class="ds-row">
-              <button
-                v-if="entry.status === 'not_found'"
-                type="button"
-                class="ds-btn ds-btn--sm"
-                @click="openUnknownIsbnModal(entry.isbn13, 'burst')"
-              >
-                {{ t('book.manualCreateBtn') }}
-              </button>
-              <button
-                type="button"
-                class="ds-btn ds-btn--ghost ds-btn--sm"
-                :aria-label="t('app.delete')"
-                @click="scanStore.removeBurstItem(entry.isbn13)"
-              >
-                <X :size="15" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        </template>
-      </div>
+          </template>
+        </div>
 
-      <BatchActionBar
-        :selected-books="burstSelectedBooks"
-        @action="handleBurstBatchAction"
-        @open-genres="burstGenreOpen = true"
-        @clear="scanStore.clearBurstSelection()"
-      />
+        <RecentSearchHistoryAccordion />
+
+        <BatchActionBar
+          :selected-books="burstSelectedBooks"
+          @action="handleBurstBatchAction"
+          @open-genres="burstGenreOpen = true"
+          @clear="scanStore.clearBurstSelection()"
+        />
+      </template>
 
       <CameraBarcodeModal
         :open="burstCameraOpen"
@@ -1563,27 +1659,38 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
     </div>
 
     <!-- ==================== ONGLET 3 : SCAN SIMPLE ==================== -->
-    <div v-else-if="scanStore.activeTab === 'simple'" class="ds-card ds-stack">
-      <button
-        type="button"
-        class="ds-btn ds-btn--primary ds-btn--lg"
-        :disabled="simpleLoading"
-        @click="simpleCameraOpen = true"
-      >
-        <Camera :size="18" aria-hidden="true" />
-        {{ simpleLoading ? t('app.loading') : t('scan.openSimpleCamera') }}
-      </button>
+    <div v-else-if="scanStore.activeTab === 'simple'" class="ds-stack">
+      <div class="ds-card ds-stack">
+        <button
+          type="button"
+          class="ds-btn ds-btn--primary ds-btn--lg"
+          :disabled="simpleLoading"
+          @click="simpleCameraOpen = true"
+        >
+          <Camera :size="18" aria-hidden="true" />
+          {{ simpleLoading ? t('app.loading') : t('scan.openSimpleCamera') }}
+        </button>
 
-      <CameraBarcodeModal
-        :open="simpleCameraOpen"
-        mode="simple"
-        @close="simpleCameraOpen = false"
-        @detected="resolveAndOpenSimple"
-      />
+        <CameraBarcodeModal
+          :open="simpleCameraOpen"
+          mode="simple"
+          @close="simpleCameraOpen = false"
+          @detected="resolveAndOpenSimple"
+        />
+      </div>
+
+      <RecentSearchHistoryAccordion />
     </div>
 
     <!-- ==================== ONGLET 4 : RECHERCHE TEXTUELLE MULTI-CRITÈRES ==================== -->
     <div v-else-if="scanStore.activeTab === 'search'" class="ds-stack">
+      <LibraryCommitProgressCard
+        v-if="searchBatchCommitting"
+        :done="jobsStore.activeSeriesBatchCommitJob?.progressDone"
+        :total="jobsStore.activeSeriesBatchCommitJob?.progressTotal"
+      />
+
+      <template v-else>
       <form class="ds-card ds-stack" @submit.prevent="handleRunCatalogSearch">
         <div class="ds-grid-2">
           <div class="ds-field">
@@ -1634,15 +1741,6 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
       </form>
 
       <template v-if="scanStore.hasSearched && !scanStore.searchLoading">
-        <div v-if="jobsStore.activeSeriesBatchCommitJob" class="ds-banner ds-banner--info" role="status">
-          {{
-            t('scan.searchSeriesBatchRunningBanner', {
-              done: jobsStore.activeSeriesBatchCommitJob.progressDone,
-              total: Math.max(1, jobsStore.activeSeriesBatchCommitJob.progressTotal)
-            })
-          }}
-        </div>
-
         <div
           v-if="
             !scanStore.searchSeriesDiscovery?.options.length &&
@@ -1826,6 +1924,9 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
             </div>
           </div>
         </component>
+      </template>
+
+      <RecentSearchHistoryAccordion />
       </template>
     </div>
 

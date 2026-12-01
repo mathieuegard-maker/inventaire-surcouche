@@ -312,7 +312,7 @@ async function confirmDetach(): Promise<void> {
             />
           </div>
 
-          <div v-if="preview.canTransferOwned" class="ds-segmented" role="tablist">
+          <div v-if="preview.canTransferOwned" class="ds-segmented detach-pick-tabs" role="tablist">
             <button
               type="button"
               role="tab"
@@ -687,6 +687,20 @@ async function confirmDetach(): Promise<void> {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.detach-pick-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.detach-pick-tabs .ds-segmented__btn {
+  width: 100%;
+  white-space: normal;
+  line-height: 1.2;
+  padding: 0.45rem 0.35rem;
+  font-size: 0.8rem;
 }
 
 .detach-search-wrap {

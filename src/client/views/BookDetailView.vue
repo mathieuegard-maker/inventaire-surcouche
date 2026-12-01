@@ -22,6 +22,7 @@ import IntegralFields from '../components/books/IntegralFields.vue';
 import CoverChangeModal from '../components/modals/CoverChangeModal.vue';
 import SeriesAttachModal from '../components/modals/SeriesAttachModal.vue';
 import { useLibraryStore, type BookSeriesContext } from '../stores/library.store';
+import { useScanStore } from '../stores/scan.store';
 import { useUiStore } from '../stores/ui.store';
 import { apiRequest, ApiClientError } from '../api/client';
 import { formatIntegralRangeLabel } from '../../shared/bibliographic/integral.util';
@@ -32,7 +33,34 @@ import { t } from '../../shared/locales';
 const route = useRoute();
 const router = useRouter();
 const libraryStore = useLibraryStore();
+const scanStore = useScanStore();
 const uiStore = useUiStore();
+
+function handleSimpleScanStatusSaved(status: 'owned' | 'wish'): void {
+  const b = book.value;
+  if (!b) return;
+  const from = route.query.from;
+  if (from === 'simple-scan') {
+    scanStore.recordRecentSearchHistory({
+      source: 'simple',
+      action: status,
+      title: b.title,
+      count: 1,
+      bookId: b.id,
+      coverUrl: b.coverUrl
+    });
+    void router.push({ path: '/scan', query: { tab: 'simple' } });
+  } else if (from === 'search') {
+    scanStore.recordRecentSearchHistory({
+      source: 'search',
+      action: status,
+      title: b.title,
+      count: 1,
+      bookId: b.id,
+      coverUrl: b.coverUrl
+    });
+  }
+}
 
 const loading = ref(true);
 const book = ref<BookView | null>(null);
@@ -459,7 +487,7 @@ async function confirmResetOverrides(): Promise<void> {
 
           <!-- Actions principales en gros boutons -->
           <div class="book-actions-block">
-            <BookActions :book="book" @updated="loadBook" />
+            <BookActions :book="book" @updated="loadBook" @status-saved="handleSimpleScanStatusSaved" />
 
             <!-- Tiroir « Autres actions » -->
             <button

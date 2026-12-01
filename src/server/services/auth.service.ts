@@ -264,11 +264,14 @@ export class AuthService {
         ? this.libraryRepo.findByFamilyInviteCode(input.inviteCode)
         : null;
 
+      let assignedLibraryId: string;
       if (invitedLibrary) {
         this.libraryRepo.addMember(invitedLibrary.id, userId, 'member', now);
+        assignedLibraryId = invitedLibrary.id;
       } else {
+        assignedLibraryId = generateId('lib');
         this.libraryRepo.createLibrary({
-          id: generateId('lib'),
+          id: assignedLibraryId,
           name: `Foyer de ${cleanUsername}`,
           ownerUserId: userId,
           familyInviteCode: generateShareCode('FAM'),
@@ -277,11 +280,17 @@ export class AuthService {
         });
       }
 
-      // Suivi ami automatique si un jeton PUB-... valide est fourni
+      // Amitié réciproque automatique si un jeton PUB-... valide est fourni
       if (input.friendToken) {
         const friendLib = this.libraryRepo.findByFriendShareToken(input.friendToken);
-        if (friendLib && friendLib.owner_user_id !== userId) {
+        if (friendLib && friendLib.id !== assignedLibraryId) {
           this.libraryRepo.addFriendConnection(userId, friendLib.id, now);
+          const friendMembers = this.libraryRepo.listMembers(friendLib.id);
+          for (const member of friendMembers) {
+            if (member.user_id !== userId) {
+              this.libraryRepo.addFriendConnection(member.user_id, assignedLibraryId, now);
+            }
+          }
         }
       }
     });
@@ -332,8 +341,16 @@ export class AuthService {
     if (input.friendToken) {
       const friendLib = this.libraryRepo.findByFriendShareToken(input.friendToken);
       const myLib = this.libraryRepo.findLibraryByUserId(user.id);
-      if (friendLib && friendLib.id !== myLib?.id) {
-        this.libraryRepo.addFriendConnection(user.id, friendLib.id, now);
+      if (friendLib && myLib && friendLib.id !== myLib.id) {
+        this.db.transaction(() => {
+          this.libraryRepo.addFriendConnection(user.id, friendLib.id, now);
+          const friendMembers = this.libraryRepo.listMembers(friendLib.id);
+          for (const member of friendMembers) {
+            if (member.user_id !== user.id) {
+              this.libraryRepo.addFriendConnection(member.user_id, myLib.id, now);
+            }
+          }
+        });
       }
     }
 

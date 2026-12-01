@@ -1,12 +1,13 @@
 <!-- src/client/views/LoginView.vue -->
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Mail } from '@lucide/vue';
 import ContactModal from '../components/contact/ContactModal.vue';
+import InviteWelcomeModal from '../components/modals/InviteWelcomeModal.vue';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
-import { ApiClientError } from '../api/client';
+import { apiRequest, ApiClientError } from '../api/client';
 import { t } from '../../shared/locales';
 
 type AuthMode = 'login' | 'register' | 'forgot-step-1' | 'forgot-step-2';
@@ -34,6 +35,40 @@ const friendParam = computed(() => {
 
 const acceptInviteFamily = ref(true);
 const acceptInviteFriend = ref(true);
+
+const invitePreview = ref<{ kind: 'family' | 'friend'; inviterName: string; libraryName: string } | null>(null);
+const inviteWelcomeOpen = ref(false);
+
+watch(
+  () => [inviteParam.value, friendParam.value, route.query.skipWelcome] as const,
+  async ([inv, frd, skip]) => {
+    if (!inv && !frd) {
+      invitePreview.value = null;
+      inviteWelcomeOpen.value = false;
+      return;
+    }
+    // Pour un nouvel arrivant sur lien d'invitation, proposer directement l'onglet Inscription
+    if (mode.value === 'login') {
+      mode.value = 'register';
+    }
+    try {
+      const params = new URLSearchParams();
+      if (inv) params.set('invite', inv);
+      else if (frd) params.set('friend', frd);
+      const res = await apiRequest<{
+        ok: true;
+        preview: { kind: 'family' | 'friend'; inviterName: string; libraryName: string } | null;
+      }>(`/api/social/invite-preview?${params.toString()}`);
+      invitePreview.value = res.preview;
+      if (res.preview && skip !== '1') {
+        inviteWelcomeOpen.value = true;
+      }
+    } catch {
+      invitePreview.value = null;
+    }
+  },
+  { immediate: true }
+);
 
 // Champs Connexion
 const loginIdentifier = ref('');
@@ -428,6 +463,16 @@ async function handleForgotStep2(): Promise<void> {
     </div>
 
     <ContactModal :open="contactModalOpen" @close="contactModalOpen = false" />
+
+    <InviteWelcomeModal
+      v-if="invitePreview"
+      :open="inviteWelcomeOpen"
+      :kind="invitePreview.kind"
+      :inviter-name="invitePreview.inviterName"
+      :library-name="invitePreview.libraryName"
+      @close="inviteWelcomeOpen = false"
+      @primary="inviteWelcomeOpen = false"
+    />
   </section>
 </template>
 

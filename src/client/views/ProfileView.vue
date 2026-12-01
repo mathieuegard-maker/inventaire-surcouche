@@ -23,7 +23,6 @@ import {
 } from '@lucide/vue';
 import BaseModal from '../components/base/BaseModal.vue';
 import ContactModal from '../components/contact/ContactModal.vue';
-import CollectionImportPanel from '../components/import/CollectionImportPanel.vue';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
 import { apiDownloadFile, apiRequest, ApiClientError } from '../api/client';
@@ -34,14 +33,14 @@ import type {
   ThemeId
 } from '../../shared/types/domain.types';
 
-type ProfileTab = 'account' | 'appearance' | 'genres' | 'stats' | 'notifications';
+type ProfileTab = 'account' | 'appearance' | 'genres' | 'stats' | 'notifications' | 'help';
 
 const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const uiStore = useUiStore();
 
-const validTabs: ProfileTab[] = ['account', 'appearance', 'genres', 'stats', 'notifications'];
+const validTabs: ProfileTab[] = ['account', 'appearance', 'genres', 'stats', 'notifications', 'help'];
 
 function resolveInitialTab(): ProfileTab {
   const raw = typeof route.query.tab === 'string' ? route.query.tab : 'account';
@@ -496,6 +495,17 @@ async function enableWebPush(): Promise<void> {
   }
   notifBusy.value = true;
   try {
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      const perm = await Notification.requestPermission();
+      if (perm !== 'granted') {
+        uiStore.pushToast(t('scan.photoNotifyPermissionDenied'), 'warning');
+        return;
+      }
+    } else if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
+      uiStore.pushToast(t('scan.photoNotifyPermissionDenied'), 'warning');
+      return;
+    }
+
     const reg = await navigator.serviceWorker.ready;
     const keyBytes = urlBase64ToUint8Array(vapidPublicKey.value);
     const sub = await reg.pushManager.subscribe({
@@ -614,6 +624,18 @@ async function disableWebPush(): Promise<void> {
       >
         <Bell :size="16" aria-hidden="true" />
         <span>{{ t('profile.tabNotifications') }}</span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        class="profile-tab-btn"
+        :class="{ 'profile-tab-btn--active': activeTab === 'help' }"
+        :aria-selected="activeTab === 'help'"
+        @click="selectTab('help')"
+      >
+        <Mail :size="16" aria-hidden="true" />
+        <span>{{ t('profile.tabHelp') }}</span>
       </button>
     </div>
 
@@ -742,22 +764,6 @@ async function disableWebPush(): Promise<void> {
           <button type="button" class="ds-btn" @click="triggerExport('json')">
             <Download :size="15" aria-hidden="true" />
             {{ t('profile.exportJsonBtn') }}
-          </button>
-        </div>
-      </div>
-
-      <CollectionImportPanel id-prefix="prof-import" />
-
-      <div class="ds-card ds-stack">
-        <div class="ds-row">
-          <Mail :size="18" aria-hidden="true" />
-          <h2>{{ t('contact.profileCardTitle') }}</h2>
-        </div>
-        <p class="ds-text-muted">{{ t('contact.profileCardDesc') }}</p>
-        <div class="ds-row">
-          <button type="button" class="ds-btn" @click="contactModalOpen = true">
-            <Mail :size="15" aria-hidden="true" />
-            {{ t('contact.openBtn') }}
           </button>
         </div>
       </div>
@@ -1036,7 +1042,7 @@ async function disableWebPush(): Promise<void> {
     </div>
 
     <!-- ==================== ONGLET 5 : NOTIFICATIONS ==================== -->
-    <div v-else class="ds-card ds-stack">
+    <div v-else-if="activeTab === 'notifications'" class="ds-card ds-stack">
       <h2>{{ t('profile.tabNotifications') }}</h2>
 
       <form class="ds-stack" @submit.prevent="saveNotificationPrefs">
@@ -1115,6 +1121,23 @@ async function disableWebPush(): Promise<void> {
           </button>
         </div>
       </form>
+    </div>
+
+    <!-- ==================== ONGLET 6 : AIDE & CONTACT ==================== -->
+    <div v-else-if="activeTab === 'help'" class="ds-stack">
+      <div class="ds-card ds-stack">
+        <div class="ds-row">
+          <Mail :size="18" aria-hidden="true" />
+          <h2>{{ t('contact.profileCardTitle') }}</h2>
+        </div>
+        <p class="ds-text-muted">{{ t('contact.profileCardDesc') }}</p>
+        <div class="ds-row">
+          <button type="button" class="ds-btn ds-btn--primary" @click="contactModalOpen = true">
+            <Mail :size="15" aria-hidden="true" />
+            {{ t('contact.openBtn') }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- Modale de confirmation de suppression définitive -->

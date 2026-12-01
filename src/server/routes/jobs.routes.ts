@@ -367,6 +367,16 @@ export function createJobsRoutes(deps: {
 
   // ==================== DICTÉE VOCALE IA 100 % SERVEUR ====================
 
+  router.get('/voice/history', (c) => {
+    const auth = c.get('auth')!;
+    const jobs = deps.voiceAiService.listVoiceHistory({
+      userId: auth.userId,
+      libraryId: auth.libraryId,
+      retentionDays: 30
+    });
+    return c.json({ ok: true, retentionDays: 30, jobs });
+  });
+
   router.post('/voice/transcribe', voiceRateLimit, zValidator('json', transcribeVoiceSchema), async (c) => {
     const auth = c.get('auth')!;
     const body = c.req.valid('json');

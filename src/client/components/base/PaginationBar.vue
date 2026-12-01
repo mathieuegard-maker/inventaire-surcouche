@@ -67,7 +67,6 @@ function onSelectPageSize(event: Event): void {
   const val = Number((event.target as HTMLSelectElement).value);
   if (Number.isFinite(val) && val > 0) {
     emit('update:pageSize', val);
-    scrollToTop();
   }
 }
 </script>

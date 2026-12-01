@@ -66,6 +66,17 @@ const friendUrl = computed(() =>
 );
 
 const joinCodeInput = ref('');
+
+watch(
+  () => route.query.join,
+  (rawJoin) => {
+    if (typeof rawJoin === 'string' && rawJoin.trim()) {
+      activeTab.value = 'family';
+      joinCodeInput.value = rawJoin.trim();
+    }
+  },
+  { immediate: true }
+);
 const joiningFamily = ref(false);
 const savingPolicy = ref(false);
 const addFriendModalOpen = ref(false);
@@ -474,15 +485,20 @@ async function handleRestoreFriend(libraryId: string): Promise<void> {
               </span>
             </div>
 
-            <button
+            <div
               v-if="isFamilyOwner && familyMembers.length >= 2 && member.userId !== authStore.profile?.user.id"
-              type="button"
-              class="ds-btn ds-btn--sm"
-              @click="openDetachWizard(member.userId)"
+              class="ds-row"
             >
-              <UserMinus :size="14" aria-hidden="true" />
-              {{ t('social.detachMemberBtn') }}
-            </button>
+              <HelpTooltip :title="t('social.detachMemberBtn')" :text="t('social.detachMemberHelp')" />
+              <button
+                type="button"
+                class="ds-btn ds-btn--sm"
+                @click="openDetachWizard(member.userId)"
+              >
+                <UserMinus :size="14" aria-hidden="true" />
+                {{ t('social.detachMemberBtn') }}
+              </button>
+            </div>
           </div>
         </div>
 

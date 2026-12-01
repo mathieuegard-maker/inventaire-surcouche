@@ -50,6 +50,14 @@ export function createSocialRoutes(deps: {
     onBlocked
   });
 
+  // Aperçu public minimal d'une invitation Foyer ou Ami (prénom de l'inviteur + nom du foyer, zéro donnée sensible)
+  router.get('/invite-preview', shareViewLimiter, (c) => {
+    const inviteCode = c.req.query('invite') || undefined;
+    const friendToken = c.req.query('friend') || undefined;
+    const preview = deps.socialService.getInvitePreview({ inviteCode, friendToken });
+    return c.json({ ok: true, preview });
+  });
+
   // Vitrine partagée via jeton secret PUB-... (détection optionnelle de session pour anti-spoiler & réservations)
   router.get('/share/:token', shareViewLimiter, (c) => {
     const token = c.req.param('token');

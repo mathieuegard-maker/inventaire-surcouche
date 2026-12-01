@@ -35,11 +35,17 @@ const mobileTabs = computed(() => [
 function isLinkActive(to: string): boolean {
   return route.path === to || route.path.startsWith(`${to}/`);
 }
+
+function handleNavClick(to: string): void {
+  if (isLinkActive(to) && typeof window !== 'undefined') {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
 </script>
 
 <template>
   <header class="app-header">
-    <router-link to="/dashboard" class="app-header__brand">
+    <router-link to="/dashboard" class="app-header__brand" @click="handleNavClick('/dashboard')">
       <BookOpen :size="20" :stroke-width="2.1" class="app-header__brand-icon" aria-hidden="true" />
       <span>{{ t('app.title') }}</span>
       <span v-if="isDevEnv" class="app-header__env-badge" :title="t('app.devEnvBanner')">
@@ -54,6 +60,7 @@ function isLinkActive(to: string): boolean {
         :to="item.to"
         class="app-header__link"
         :class="{ 'app-header__link--active': isLinkActive(item.to) }"
+        @click="handleNavClick(item.to)"
       >
         <span>{{ item.label }}</span>
         <span v-if="item.badge" class="app-header__badge">{{ item.badge }}</span>
@@ -68,6 +75,7 @@ function isLinkActive(to: string): boolean {
       :to="tab.to"
       class="app-tabbar__item"
       :class="{ 'app-tabbar__item--active': isLinkActive(tab.to) }"
+      @click="handleNavClick(tab.to)"
     >
       <component :is="tab.icon" :size="21" :stroke-width="isLinkActive(tab.to) ? 2.2 : 1.8" aria-hidden="true" />
       <span>{{ tab.label }}</span>

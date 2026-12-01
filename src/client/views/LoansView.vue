@@ -53,11 +53,20 @@ const filteredLentBooks = computed(() => {
 const totalPages = computed(() => Math.max(1, Math.ceil(filteredLentBooks.value.length / state.pageSize)));
 
 watch(
-  [() => state.filters, () => state.mode, () => state.pageSize],
+  [() => state.filters, () => state.mode],
   () => {
     state.page = 1;
   },
   { deep: true }
+);
+
+watch(
+  () => state.pageSize,
+  (nextSize, prevSize) => {
+    if (!prevSize || nextSize === prevSize) return;
+    const firstIndex = Math.max(0, (state.page - 1) * prevSize);
+    state.page = Math.max(1, Math.floor(firstIndex / nextSize) + 1);
+  }
 );
 
 watch(totalPages, (max) => {

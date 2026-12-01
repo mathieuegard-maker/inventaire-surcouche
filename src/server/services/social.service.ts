@@ -530,6 +530,39 @@ export class SocialService {
     }));
   }
 
+  /**
+   * Aperçu minimal et sécurisé d'un lien d'invitation Foyer (`FAM-...`) ou Ami (`PUB-...`)
+   * pour afficher un message d'accueil personnalisé aux nouveaux arrivants (zéro donnée sensible exposée).
+   */
+  getInvitePreview(params: {
+    inviteCode?: string;
+    friendToken?: string;
+  }): { kind: 'family' | 'friend'; inviterName: string; libraryName: string } | null {
+    if (params.inviteCode) {
+      const code = extractTokenCode(params.inviteCode);
+      const lib = this.libraryRepo.findByFamilyInviteCode(code);
+      if (!lib) return null;
+      const ownerName = this.libraryRepo.mapUsernamesByIds([lib.owner_user_id]).get(lib.owner_user_id) ?? '';
+      return {
+        kind: 'family',
+        inviterName: ownerName || lib.name,
+        libraryName: lib.name
+      };
+    }
+    if (params.friendToken) {
+      const token = extractTokenCode(params.friendToken);
+      const lib = this.libraryRepo.findByFriendShareToken(token);
+      if (!lib) return null;
+      const ownerName = this.libraryRepo.mapUsernamesByIds([lib.owner_user_id]).get(lib.owner_user_id) ?? '';
+      return {
+        kind: 'friend',
+        inviterName: ownerName || lib.name,
+        libraryName: lib.name
+      };
+    }
+    return null;
+  }
+
   addFriend(userId: string, myLibraryId: string, rawTokenOrUrl: string): { libraryId: string; ownerUsername: string } {
     const token = extractTokenCode(rawTokenOrUrl);
     const targetLib = this.libraryRepo.findByFriendShareToken(token);
@@ -541,7 +574,17 @@ export class SocialService {
     }
 
     const now = new Date().toISOString();
-    this.libraryRepo.addFriendConnection(userId, targetLib.id, now);
+    // Amitié réciproque à l'acceptation : l'invité suit l'inviteur ET l'inviteur (membres de son foyer) suit le foyer de l'invité.
+    // La suppression (`removeFriend`) reste volontairement unidirectionnelle.
+    this.db.transaction(() => {
+      this.libraryRepo.addFriendConnection(userId, targetLib.id, now);
+      const targetMembers = this.libraryRepo.listMembers(targetLib.id);
+      for (const member of targetMembers) {
+        if (member.user_id !== userId) {
+          this.libraryRepo.addFriendConnection(member.user_id, myLibraryId, now);
+        }
+      }
+    });
     const ownerName = this.libraryRepo.mapUsernamesByIds([targetLib.owner_user_id]).get(targetLib.owner_user_id) ?? '';
     return { libraryId: targetLib.id, ownerUsername: ownerName };
   }

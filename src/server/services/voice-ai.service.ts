@@ -1325,6 +1325,13 @@ export class VoiceAiService {
     };
   }
 
+  listVoiceHistory(input: { userId: string; libraryId: string; retentionDays?: number }): BackgroundJobView[] {
+    const retentionDays = Math.min(90, Math.max(1, input.retentionDays ?? 30));
+    const cutoffIso = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+    const rows = this.jobRepo.listVoiceHistoryForUser(input.userId, input.libraryId, cutoffIso, 100);
+    return rows.map(mapJobRowToView);
+  }
+
   archiveVoiceJob(input: { libraryId: string; jobId: string }): BackgroundJobView {
     const row = this.assertOwnedJob(input.jobId, input.libraryId);
     const updated = this.jobRepo.archiveJob(row.id, new Date().toISOString()) ?? row;

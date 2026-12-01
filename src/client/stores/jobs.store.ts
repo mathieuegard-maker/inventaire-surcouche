@@ -12,6 +12,7 @@ export const useJobsStore = defineStore('jobs', () => {
   const jobs = ref<BackgroundJobView[]>([]);
   const photoHistory = ref<BackgroundJobView[]>([]);
   const photoHistoryRetentionDays = ref<number>(30);
+  const voiceHistory = ref<BackgroundJobView[]>([]);
   const isStreamConnected = ref(false);
 
   let eventSource: EventSource | null = null;
@@ -102,6 +103,15 @@ export const useJobsStore = defineStore('jobs', () => {
       }
     }
 
+    if (incoming.type === 'voice_ai') {
+      const vIdx = voiceHistory.value.findIndex((j) => j.id === incoming.id);
+      if (vIdx >= 0) {
+        voiceHistory.value[vIdx] = incoming;
+      } else {
+        voiceHistory.value.unshift(incoming);
+      }
+    }
+
     if (
       (incoming.type === 'photo_commit' ||
         incoming.type === 'voice_commit' ||
@@ -152,6 +162,15 @@ export const useJobsStore = defineStore('jobs', () => {
       const res = await apiRequest<{ ok: true; retentionDays: number; jobs: BackgroundJobView[] }>('/api/jobs/photo/history');
       photoHistory.value = res.jobs;
       photoHistoryRetentionDays.value = res.retentionDays ?? 30;
+    } catch {
+      // ignore si offline
+    }
+  }
+
+  async function refreshVoiceHistory(): Promise<void> {
+    try {
+      const res = await apiRequest<{ ok: true; retentionDays: number; jobs: BackgroundJobView[] }>('/api/jobs/voice/history');
+      voiceHistory.value = res.jobs;
     } catch {
       // ignore si offline
     }
@@ -239,6 +258,7 @@ export const useJobsStore = defineStore('jobs', () => {
     jobs,
     photoHistory,
     photoHistoryRetentionDays,
+    voiceHistory,
     activeJobs,
     activePhotoJobs,
     hasRunningJobs,
@@ -256,6 +276,7 @@ export const useJobsStore = defineStore('jobs', () => {
     cancelJob,
     refreshJobs,
     refreshPhotoHistory,
+    refreshVoiceHistory,
     connectStream,
     disconnectStream
   };

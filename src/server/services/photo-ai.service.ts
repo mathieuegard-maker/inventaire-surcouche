@@ -11,7 +11,13 @@ import {
   normalizeTextKey,
   tokenOverlapRatio
 } from '../../shared/bibliographic/text-normalize.util';
-import type { BackgroundJobView, JobCancelMode, OwnershipStatus } from '../../shared/types/domain.types';
+import type {
+  BackgroundJobView,
+  BookMainCategory,
+  JobCancelMode,
+  LibraryBookOverrides,
+  OwnershipStatus
+} from '../../shared/types/domain.types';
 import type { ServerConfig } from '../config';
 import type { DatabaseAdapter } from '../db/database.adapter';
 import type { BibliographicConnectors } from '../connectors/types';
@@ -37,6 +43,15 @@ import { AppError } from '../middleware/error.middleware';
 export type PhotoCoverOption = ResolvedBookCoverOption;
 export type PhotoCandidateOption = ResolvedBookCandidate;
 
+export interface PhotoItemEditedFields {
+  title?: string | null;
+  seriesName?: string | null;
+  volumeNumber?: number | null;
+  authors?: string[];
+  publisher?: string | null;
+  mainCategory?: BookMainCategory;
+}
+
 export interface PhotoJobItem {
   id: string;
   /** Position visuelle sur l'étagère (1 = le plus à gauche) et nombre total détecté. */
@@ -51,6 +66,8 @@ export interface PhotoJobItem {
   /** Couverture choisie explicitement par l'utilisateur (appliquée en Couche 3 Foyer au commit). */
   selectedCoverKey?: string | null;
   selectedCoverUrl?: string | null;
+  /** Retouches rapides de fiche saisies dans Photo IA avant validation (appliquées en Couche 3 Foyer au commit). */
+  editedFields?: PhotoItemEditedFields | null;
   selected: boolean;
   ignored: boolean;
   alreadyStatus: OwnershipStatus;
@@ -889,6 +906,7 @@ export class PhotoAiService {
         volumeNumber?: number | null;
         authors?: string[];
       };
+      editedFields?: PhotoItemEditedFields | null;
     };
   }): Promise<BackgroundJobView> {
     const row = this.assertOwnedJob(input.jobId, input.userId, input.libraryId);
@@ -1111,6 +1129,33 @@ export class PhotoAiService {
     }
     if (input.patch.includedVolumes !== undefined) {
       item.includedVolumes = parseIncludedVolumeNumbers(input.patch.includedVolumes);
+    }
+    if (input.patch.editedFields !== undefined) {
+      if (input.patch.editedFields === null) {
+        item.editedFields = null;
+      } else {
+        const cleaned: PhotoItemEditedFields = {};
+        if (input.patch.editedFields.title !== undefined && input.patch.editedFields.title !== null && input.patch.editedFields.title.trim()) {
+          cleaned.title = input.patch.editedFields.title.trim();
+        }
+        if (input.patch.editedFields.seriesName !== undefined) {
+          cleaned.seriesName = input.patch.editedFields.seriesName?.trim() || null;
+        }
+        if (input.patch.editedFields.volumeNumber !== undefined) {
+          cleaned.volumeNumber = input.patch.editedFields.volumeNumber;
+        }
+        if (input.patch.editedFields.authors !== undefined) {
+          const cleanAuthors = input.patch.editedFields.authors.map((a) => a.trim()).filter(Boolean);
+          if (cleanAuthors.length > 0) cleaned.authors = cleanAuthors;
+        }
+        if (input.patch.editedFields.publisher !== undefined) {
+          cleaned.publisher = input.patch.editedFields.publisher?.trim() || null;
+        }
+        if (input.patch.editedFields.mainCategory !== undefined) {
+          cleaned.mainCategory = input.patch.editedFields.mainCategory;
+        }
+        item.editedFields = Object.keys(cleaned).length > 0 ? cleaned : null;
+      }
     }
 
     const now = new Date().toISOString();
@@ -1408,11 +1453,7 @@ export class PhotoAiService {
           kind: 'book';
           item: PhotoJobItem;
           bookId: string;
-          overridePatch: {
-            isIntegral?: boolean;
-            includedVolumes?: string[];
-            coverKey?: string;
-          };
+          overridePatch: LibraryBookOverrides;
         };
 
     const staged: StagedPhotoEntry[] = [];
@@ -1436,8 +1477,7 @@ export class PhotoAiService {
             const shouldCreateSeparateIntegral =
               item.isIntegral &&
               item.includedVolumes.length > 0 &&
-              item.integralMode !== 'convert_self' &&
-              !chosenOption?.isIntegral &&
+              (item.integralMode === 'create_separate' || (!item.integralMode && !chosenOption?.isIntegral)) &&
               Boolean(this.onCreateSeparateIntegral);
 
             const resolved = await this.ingestionService.resolveIsbns({
@@ -1521,11 +1561,7 @@ export class PhotoAiService {
 
             const userPickedAlternateEdition =
               Boolean(item.options[0]?.isbn13) && item.selectedOptionIsbn13 !== item.options[0].isbn13;
-            const overridePatch: {
-              isIntegral?: boolean;
-              includedVolumes?: string[];
-              coverKey?: string;
-            } = {};
+            const overridePatch: LibraryBookOverrides = {};
             if (item.isIntegral) {
               overridePatch.isIntegral = true;
               overridePatch.includedVolumes = item.includedVolumes;
@@ -1535,6 +1571,21 @@ export class PhotoAiService {
               (explicitCoverChoice || (chosenCoverKey !== book.coverKey && (userPickedAlternateEdition || !book.coverKey)))
             ) {
               overridePatch.coverKey = chosenCoverKey;
+            }
+            if (item.editedFields) {
+              if (item.editedFields.title) overridePatch.title = item.editedFields.title;
+              if (item.editedFields.seriesName !== undefined) overridePatch.seriesName = item.editedFields.seriesName;
+              if (item.editedFields.volumeNumber !== undefined) {
+                overridePatch.volumeNumber = item.editedFields.volumeNumber;
+                overridePatch.volumeLabel =
+                  item.editedFields.volumeNumber !== null ? String(item.editedFields.volumeNumber) : null;
+                overridePatch.sortOrder = item.editedFields.volumeNumber;
+              }
+              if (item.editedFields.authors && item.editedFields.authors.length > 0) {
+                overridePatch.authors = item.editedFields.authors;
+              }
+              if (item.editedFields.publisher !== undefined) overridePatch.publisher = item.editedFields.publisher;
+              if (item.editedFields.mainCategory) overridePatch.mainCategory = item.editedFields.mainCategory;
             }
 
             staged.push({
@@ -1582,10 +1633,18 @@ export class PhotoAiService {
         includedVolumes: entry.includedVolumes,
         ownershipStatus: params.targetStatus
       });
-      if (entry.selectedCoverKey) {
-        this.libraryService.updateBookOverrides(params.libraryId, params.userId, separate.book.id, {
-          coverKey: entry.selectedCoverKey
-        });
+      const sepOverrides: LibraryBookOverrides = {};
+      if (entry.selectedCoverKey) sepOverrides.coverKey = entry.selectedCoverKey;
+      const ef = entry.item.editedFields;
+      if (ef) {
+        if (ef.title) sepOverrides.title = ef.title;
+        if (ef.seriesName !== undefined) sepOverrides.seriesName = ef.seriesName;
+        if (ef.authors && ef.authors.length > 0) sepOverrides.authors = ef.authors;
+        if (ef.publisher !== undefined) sepOverrides.publisher = ef.publisher;
+        if (ef.mainCategory) sepOverrides.mainCategory = ef.mainCategory;
+      }
+      if (Object.keys(sepOverrides).length > 0) {
+        this.libraryService.updateBookOverrides(params.libraryId, params.userId, separate.book.id, sepOverrides);
       }
       entry.item.committedBookId = separate.book.id;
       entry.item.committedAction = params.targetStatus;

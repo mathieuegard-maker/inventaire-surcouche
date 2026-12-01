@@ -125,9 +125,15 @@ const filteredAlerts = computed(() => {
 
 const totalPages = computed(() => Math.max(1, Math.ceil(filteredAlerts.value.length / pageSize.value)));
 
-watch([filters, sortBy, pageSize], () => {
+watch([filters, sortBy], () => {
   page.value = 1;
 }, { deep: true });
+
+watch(pageSize, (nextSize, prevSize) => {
+  if (!prevSize || nextSize === prevSize) return;
+  const firstIndex = Math.max(0, (page.value - 1) * prevSize);
+  page.value = Math.max(1, Math.floor(firstIndex / nextSize) + 1);
+});
 
 const paginatedAlerts = computed(() => {
   const start = (page.value - 1) * pageSize.value;

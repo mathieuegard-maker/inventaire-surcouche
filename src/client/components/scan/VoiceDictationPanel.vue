@@ -4,13 +4,13 @@
      2. Transcription streaming mot à mot modifiable au clavier (+ suite vocale sur le même crédit IA)
      3. Analyse serveur (`voice_ai`) + arbitrage visuel (pastilles de tomes avec manquants simplement décochés) + validation (`voice_commit`). -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   AlertTriangle,
-  BookOpen,
   Check,
   CheckCircle2,
   ChevronDown,
+  Clock,
   Info,
   Mic,
   Pause,
@@ -23,6 +23,7 @@ import {
 } from '@lucide/vue';
 import HelpTooltip from '../base/HelpTooltip.vue';
 import SeriesVolumePicker, { type SeriesPickerBadge } from '../acquisition/SeriesVolumePicker.vue';
+import LibraryCommitProgressCard from '../acquisition/LibraryCommitProgressCard.vue';
 import { apiRequest, ApiClientError } from '../../api/client';
 import { useAuthStore } from '../../stores/auth.store';
 import { useJobsStore } from '../../stores/jobs.store';
@@ -85,9 +86,24 @@ const supportsAudioRecording = computed(() => {
 
 const latestVoiceJob = computed<BackgroundJobView | null>(() => jobsStore.latestVoiceJob);
 const activeCommitJob = computed<BackgroundJobView | null>(() => jobsStore.activeVoiceCommitJob);
+const viewingHistoryVoiceJobId = ref<string | null>(null);
 
-const voiceResult = computed<VoiceJobResultPayload | null>(() => {
-  const raw = latestVoiceJob.value?.result;
+const displayedVoiceJob = computed<BackgroundJobView | null>(() => {
+  if (viewingHistoryVoiceJobId.value) {
+    return (
+      jobsStore.voiceHistory.find((j) => j.id === viewingHistoryVoiceJobId.value) ??
+      jobsStore.jobs.find((j) => j.id === viewingHistoryVoiceJobId.value) ??
+      null
+    );
+  }
+  return latestVoiceJob.value;
+});
+
+const isViewingHistory = computed(() => Boolean(viewingHistoryVoiceJobId.value && displayedVoiceJob.value));
+const isCommitRunning = computed(() => Boolean(activeCommitJob.value) || committing.value);
+
+function parseVoiceResult(job: BackgroundJobView | null): VoiceJobResultPayload | null {
+  const raw = job?.result;
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Partial<VoiceJobResultPayload>;
   return {
@@ -97,6 +113,45 @@ const voiceResult = computed<VoiceJobResultPayload | null>(() => {
     committedCount: typeof obj.committedCount === 'number' ? obj.committedCount : undefined,
     unresolvedLabels: Array.isArray(obj.unresolvedLabels) ? obj.unresolvedLabels : undefined
   };
+}
+
+const voiceResult = computed<VoiceJobResultPayload | null>(() => parseVoiceResult(displayedVoiceJob.value));
+
+function formatVoiceDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString('fr-FR', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function summarizeVoiceHistoryJob(job: BackgroundJobView): { committed: number; total: number; excerpt: string } {
+  const parsed = parseVoiceResult(job);
+  const items = parsed?.items ?? [];
+  const committed = parsed?.committedCount ?? 0;
+  const rawTranscript = (parsed?.transcript ?? '').replace(/\s+/g, ' ').trim();
+  const excerpt = rawTranscript.length > 84 ? `${rawTranscript.slice(0, 81)}…` : rawTranscript;
+  return { committed, total: items.length, excerpt };
+}
+
+function openHistoryVoiceJob(jobId: string): void {
+  viewingHistoryVoiceJobId.value = jobId;
+  if (typeof window !== 'undefined') {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
+function closeHistoryVoiceJob(): void {
+  viewingHistoryVoiceJobId.value = null;
+}
+
+onMounted(() => {
+  void jobsStore.refreshVoiceHistory();
 });
 
 const seriesItems = computed<VoiceResolvedSeriesItem[]>(() =>
@@ -611,7 +666,7 @@ async function patchVoiceItem(
     ignored?: boolean;
   }
 ): Promise<void> {
-  const job = latestVoiceJob.value;
+  const job = displayedVoiceJob.value;
   if (!job) return;
   try {
     const res = await apiRequest<{ ok: true; job: BackgroundJobView }>(
@@ -635,8 +690,16 @@ function changeBookCandidate(item: VoiceResolvedBookItem, ev: Event): void {
   void patchVoiceItem(item.id, { selectedOptionIsbn13: target.value, selected: true });
 }
 
+function resetVoiceHomeState(): void {
+  viewingHistoryVoiceJobId.value = null;
+  transcriptText.value = '';
+  sessionToken.value = null;
+  textInputOpen.value = false;
+  recorderError.value = '';
+}
+
 async function commitVoiceSelection(targetStatus: 'owned' | 'wish'): Promise<void> {
-  const job = latestVoiceJob.value;
+  const job = displayedVoiceJob.value;
   if (!job || totalSelectedToCommit.value === 0) return;
   committing.value = true;
   try {
@@ -648,10 +711,13 @@ async function commitVoiceSelection(targetStatus: 'owned' | 'wish'): Promise<voi
       job: BackgroundJobView;
     }>(`/api/jobs/voice/${encodeURIComponent(job.id)}/commit`, {
       method: 'POST',
-      body: { targetStatus, archiveAfterCommit: false }
+      body: { targetStatus, archiveAfterCommit: true }
     });
     if (res.commitJob) {
       jobsStore.upsertJob(res.commitJob);
+    } else {
+      resetVoiceHomeState();
+      void jobsStore.refreshVoiceHistory();
     }
     jobsStore.upsertJob(res.job);
   } catch (err) {
@@ -663,6 +729,10 @@ async function commitVoiceSelection(targetStatus: 'owned' | 'wish'): Promise<voi
 }
 
 async function startFreshDictation(): Promise<void> {
+  if (isViewingHistory.value) {
+    closeHistoryVoiceJob();
+    return;
+  }
   const job = latestVoiceJob.value;
   if (job) {
     try {
@@ -671,23 +741,26 @@ async function startFreshDictation(): Promise<void> {
         { method: 'POST' }
       );
       jobsStore.upsertJob(res.job);
+      void jobsStore.refreshVoiceHistory();
     } catch {
       // ignore
     }
   }
-  transcriptText.value = '';
-  sessionToken.value = null;
-  textInputOpen.value = false;
-  recorderError.value = '';
+  resetVoiceHomeState();
 }
 
-// Notifie l'utilisateur dès que `voice_commit` se termine
+// Notifie l'utilisateur et revient sur l'écran propre de Dictée IA dès que `voice_commit` se termine
 watch(
-  () => voiceResult.value?.committedAt,
-  (newVal, oldVal) => {
-    if (newVal && newVal !== oldVal) {
-      const count = voiceResult.value?.committedCount ?? 0;
-      uiStore.pushToast(t('scan.voice.commitDoneToast', { count }), 'success');
+  activeCommitJob,
+  (nextJob, prevJob) => {
+    if (prevJob && !nextJob) {
+      const finished = jobsStore.jobs.find((j) => j.id === prevJob.id);
+      if (finished?.status === 'done') {
+        const resObj = (finished.result ?? {}) as { committedCount?: number };
+        uiStore.pushToast(t('scan.voice.commitDoneToast', { count: resObj.committedCount ?? 0 }), 'success');
+      }
+      resetVoiceHomeState();
+      void jobsStore.refreshVoiceHistory();
     }
   }
 );
@@ -700,8 +773,18 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="ds-stack">
+    <!-- ==================== JOB VALIDATION / COMMIT EN COURS (SSE) ==================== -->
+    <LibraryCommitProgressCard
+      v-if="isCommitRunning"
+      :done="activeCommitJob?.progressDone"
+      :total="activeCommitJob?.progressTotal"
+    />
+
     <!-- ==================== ÉTAPE 1 & 2 : CAPTURE VOCALE + RELECTURE TEXTE ==================== -->
-    <div v-if="!latestVoiceJob || latestVoiceJob.status === 'error'" class="ds-card ds-stack">
+    <div
+      v-if="!isCommitRunning && !isViewingHistory && (!latestVoiceJob || latestVoiceJob.status === 'error')"
+      class="ds-card ds-stack"
+    >
       <!-- Barre haute sobre : quota à gauche, onglet « Explications » dépliable à droite -->
       <div class="ds-row ds-row--between voice-quota-row">
         <div class="ds-row voice-quota-left">
@@ -805,14 +888,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <!-- État streaming transcription -->
-      <div v-else-if="phase === 'transcribing'" class="voice-transcribing-box">
+      <!-- État chargement transcription (épuré, sans zone de texte vide dessous) -->
+      <div v-else-if="phase === 'transcribing'" class="voice-transcribing-box" role="status" aria-live="polite">
         <div class="ds-row">
           <Sparkles :size="18" aria-hidden="true" />
           <strong>{{ t('scan.voice.transcribingTitle') }}</strong>
         </div>
         <progress class="voice-progress" :aria-label="t('scan.voice.transcribingTitle')"></progress>
-        <p class="ds-text-muted">{{ t('scan.voice.transcribingHint') }}</p>
       </div>
 
       <!-- Bouton principal de lancement micro (sobre et épuré) -->
@@ -847,8 +929,8 @@ onBeforeUnmount(() => {
         {{ recorderError }}
       </p>
 
-      <!-- Étape 2 : Zone de texte éditable (alimentée en streaming + retouche clavier) -->
-      <div v-if="textInputOpen || transcriptText.trim() || phase === 'transcribing'" class="voice-transcript-block">
+      <!-- Étape 2 : Zone de texte éditable (masquée pendant la transcription) -->
+      <div v-if="phase !== 'transcribing' && (textInputOpen || transcriptText.trim())" class="voice-transcript-block">
         <label for="voice-transcript-input" class="voice-transcript-label">
           {{ t('scan.voice.transcriptLabel') }}
         </label>
@@ -891,9 +973,19 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <!-- Bandeau de retour si on consulte une dictée historique -->
+    <div v-if="!isCommitRunning && isViewingHistory && displayedVoiceJob" class="ds-banner ds-banner--info ds-row ds-row--between">
+      <span>
+        {{ t('scan.voice.historyViewingBanner', { date: formatVoiceDate(displayedVoiceJob.createdAt) }) }}
+      </span>
+      <button type="button" class="ds-btn ds-btn--sm" @click="closeHistoryVoiceJob">
+        {{ t('scan.voice.historyBackBtn') }}
+      </button>
+    </div>
+
     <!-- ==================== JOB ANALYSE EN COURS (SSE) ==================== -->
     <div
-      v-if="latestVoiceJob && (latestVoiceJob.status === 'pending' || latestVoiceJob.status === 'running')"
+      v-if="!isCommitRunning && displayedVoiceJob && (displayedVoiceJob.status === 'pending' || displayedVoiceJob.status === 'running')"
       class="ds-card ds-stack"
     >
       <div class="ds-row">
@@ -901,42 +993,22 @@ onBeforeUnmount(() => {
         <strong>
           {{
             t('scan.voice.jobRunningTitle', {
-              done: latestVoiceJob.progressDone,
-              total: Math.max(1, latestVoiceJob.progressTotal)
+              done: displayedVoiceJob.progressDone,
+              total: Math.max(1, displayedVoiceJob.progressTotal)
             })
           }}
         </strong>
       </div>
       <progress
         class="voice-progress"
-        :value="latestVoiceJob.progressDone"
-        :max="Math.max(1, latestVoiceJob.progressTotal)"
+        :value="displayedVoiceJob.progressDone"
+        :max="Math.max(1, displayedVoiceJob.progressTotal)"
       ></progress>
       <p class="ds-text-muted">{{ t('scan.voice.jobRunningHint') }}</p>
     </div>
 
-    <!-- ==================== JOB VALIDATION / COMMIT EN COURS (SSE) ==================== -->
-    <div v-if="activeCommitJob" class="ds-card ds-stack">
-      <div class="ds-row">
-        <BookOpen :size="18" aria-hidden="true" />
-        <strong>
-          {{
-            t('scan.voice.commitRunningTitle', {
-              done: activeCommitJob.progressDone,
-              total: Math.max(1, activeCommitJob.progressTotal)
-            })
-          }}
-        </strong>
-      </div>
-      <progress
-        class="voice-progress"
-        :value="activeCommitJob.progressDone"
-        :max="Math.max(1, activeCommitJob.progressTotal)"
-      ></progress>
-    </div>
-
     <!-- ==================== ÉTAPE 3 : ARBITRAGE VISUEL AVANT AJOUT ==================== -->
-    <div v-if="latestVoiceJob?.status === 'done' && voiceResult" class="ds-stack">
+    <div v-if="!isCommitRunning && displayedVoiceJob?.status === 'done' && voiceResult" class="ds-stack">
       <div class="ds-card ds-stack">
         <div class="ds-row ds-row--between">
           <div>
@@ -1115,6 +1187,55 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <!-- ==================== HISTORIQUE DES DICTÉES (1 MOIS) ==================== -->
+    <details v-if="!isViewingHistory && !isCommitRunning" class="ds-card ds-accordion voice-history-accordion">
+      <summary class="voice-history-accordion__summary">
+        <span class="ds-row">
+          <Clock :size="17" aria-hidden="true" />
+          <strong>{{ t('scan.voice.historyTitle') }} ({{ jobsStore.voiceHistory.length }})</strong>
+        </span>
+        <span class="ds-text-muted voice-history-retention">
+          {{ t('scan.voice.historyRetentionHint') }}
+        </span>
+      </summary>
+
+      <div class="voice-history-accordion__body">
+        <p v-if="jobsStore.voiceHistory.length === 0" class="ds-text-muted">
+          {{ t('scan.voice.historyEmpty') }}
+        </p>
+
+        <div v-else class="voice-history-list">
+          <button
+            v-for="job in jobsStore.voiceHistory"
+            :key="job.id"
+            type="button"
+            class="ds-panel voice-history-card"
+            @click="openHistoryVoiceJob(job.id)"
+          >
+            <span class="voice-history-card__icon" aria-hidden="true">
+              <Mic :size="18" />
+            </span>
+            <span class="voice-history-card__info">
+              <span class="ds-row ds-row--between">
+                <strong>{{ formatVoiceDate(job.createdAt) }}</strong>
+                <span class="ds-text-muted voice-history-card__summary">
+                  {{
+                    t('scan.voice.historySummary', {
+                      committed: summarizeVoiceHistoryJob(job).committed,
+                      total: summarizeVoiceHistoryJob(job).total
+                    })
+                  }}
+                </span>
+              </span>
+              <span v-if="summarizeVoiceHistoryJob(job).excerpt" class="ds-text-muted voice-history-card__excerpt">
+                {{ summarizeVoiceHistoryJob(job).excerpt }}
+              </span>
+            </span>
+          </button>
+        </div>
+      </div>
+    </details>
   </div>
 </template>
 
@@ -1487,5 +1608,68 @@ onBeforeUnmount(() => {
 .voice-commit-actions {
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+.voice-history-accordion__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.voice-history-retention {
+  font-size: 0.8rem;
+}
+
+.voice-history-accordion__body {
+  padding-top: var(--space-3);
+}
+
+.voice-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.voice-history-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+
+.voice-history-card__icon {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.voice-history-card__info {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.voice-history-card__summary,
+.voice-history-card__excerpt {
+  font-size: 0.82rem;
+}
+
+.voice-history-card__excerpt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

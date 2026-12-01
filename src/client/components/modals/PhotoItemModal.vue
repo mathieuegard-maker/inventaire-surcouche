@@ -1,7 +1,7 @@
 <!-- src/client/components/modals/PhotoItemModal.vue -->
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Ban, Expand, Search } from '@lucide/vue';
+import { Ban, Expand, Pencil, Search } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
 import PhotoLightboxModal from '../base/PhotoLightboxModal.vue';
 import BookLookupModal, { type BookLookupHints } from './BookLookupModal.vue';
@@ -12,12 +12,26 @@ import {
   useScanStore,
   type PhotoCandidateOption,
   type PhotoCoverOption,
+  type PhotoItemEditedFields,
   type PhotoJobItem
 } from '../../stores/scan.store';
 import { useUiStore } from '../../stores/ui.store';
 import { ApiClientError } from '../../api/client';
-import type { BookView } from '../../../shared/types/domain.types';
+import type { BookMainCategory, BookView } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
+
+const CATEGORIES: BookMainCategory[] = [
+  'BD',
+  'Manga',
+  'Comics',
+  'Roman',
+  'Jeunesse',
+  'Essai',
+  'Poésie / Théâtre',
+  'Pratique',
+  'Art / Beau livre',
+  'Autre'
+];
 
 const props = defineProps<{
   open: boolean;
@@ -42,6 +56,52 @@ const manualModalOpen = ref(false);
 const pickingOption = ref(false);
 const createModalOpen = ref(false);
 const createModalInitial = ref<BookCreateFormInitial | undefined>(undefined);
+
+// Sous-modale « Modifier la fiche » (ajustement rapide avant ajout en Couche 3 Foyer)
+const editModalOpen = ref(false);
+const editTitle = ref('');
+const editSeries = ref('');
+const editVolume = ref('');
+const editAuthors = ref('');
+const editPublisher = ref('');
+const editCategory = ref<BookMainCategory | ''>('');
+
+function openEditModal(): void {
+  if (!props.item) return;
+  const opt = activeOption.value;
+  const ef = props.item.editedFields;
+  editTitle.value = ef?.title ?? opt?.title ?? props.item.hint.title ?? '';
+  editSeries.value = ef?.seriesName !== undefined ? (ef.seriesName ?? '') : (opt?.seriesName ?? props.item.hint.series ?? '');
+  const rawVol =
+    ef?.volumeNumber !== undefined
+      ? (ef.volumeNumber !== null ? String(ef.volumeNumber) : '')
+      : (opt?.volumeNumber ?? props.item.hint.volumeNumber ?? '');
+  editVolume.value = rawVol;
+  editAuthors.value = (ef?.authors ?? opt?.authors ?? (props.item.hint.author ? [props.item.hint.author] : [])).join(', ');
+  editPublisher.value = ef?.publisher !== undefined ? (ef.publisher ?? '') : (opt?.publisher ?? props.item.hint.publisher ?? '');
+  editCategory.value = ef?.mainCategory ?? '';
+  editModalOpen.value = true;
+}
+
+async function saveEditedFields(): Promise<void> {
+  if (!props.item) return;
+  const parsedVol = editVolume.value.trim() ? parseInt(editVolume.value.trim(), 10) : null;
+  const authorsArr = editAuthors.value
+    .split(/[,;&]/)
+    .map((a) => a.trim())
+    .filter(Boolean);
+  const editedFields: PhotoItemEditedFields = {
+    title: editTitle.value.trim() || null,
+    seriesName: editSeries.value.trim() || null,
+    volumeNumber: parsedVol !== null && Number.isFinite(parsedVol) && parsedVol >= 0 ? parsedVol : null,
+    authors: authorsArr.length > 0 ? authorsArr : undefined,
+    publisher: editPublisher.value.trim() || null,
+    ...(editCategory.value ? { mainCategory: editCategory.value } : {})
+  };
+  await patchItem({ editedFields });
+  editModalOpen.value = false;
+  uiStore.pushToast(t('scan.photoEditItemSavedToast'), 'success');
+}
 
 const aiPrefillHints = computed<BookLookupHints | undefined>(() => {
   const h = props.item?.hint;
@@ -178,6 +238,7 @@ async function patchItem(
     isIntegral?: boolean;
     integralMode?: 'create_separate' | 'convert_self';
     includedVolumes?: string[];
+    editedFields?: PhotoItemEditedFields | null;
   }
 ): Promise<void> {
   if (!props.item) return;
@@ -451,7 +512,7 @@ async function handleManualBookCreated(book: BookView): Promise<void> {
         </div>
       </div>
 
-      <!-- Format de l'ouvrage (Tome / Intégrale + mode non destructif par défaut) -->
+      <!-- Format de l'ouvrage (Tome / Intégrale + boîte radio systématique dès qu'Intégrale est sélectionné) -->
       <div v-if="!item.ignored" class="ds-stack--sm">
         <IntegralFields
           :is-integral="item.isIntegral"
@@ -460,15 +521,13 @@ async function handleManualBookCreated(book: BookView): Promise<void> {
             (val) =>
               patchItem({
                 isIntegral: val,
-                ...(val && !activeOption?.isIntegral
-                  ? { integralMode: item.integralMode ?? 'create_separate' }
-                  : {})
+                ...(val ? { integralMode: item.integralMode ?? 'create_separate' } : {})
               })
           "
           @update:included-volumes="(vols) => patchItem({ includedVolumes: vols })"
         />
 
-        <div v-if="item.isIntegral && !activeOption?.isIntegral" class="ds-panel ds-stack--sm">
+        <div v-if="item.isIntegral" class="ds-panel ds-stack--sm">
           <label class="ds-radio-option">
             <input
               type="radio"
@@ -504,11 +563,25 @@ async function handleManualBookCreated(book: BookView): Promise<void> {
         </div>
       </div>
 
-      <!-- Ce n'est pas le bon livre -->
-      <button type="button" class="ds-btn" @click="manualModalOpen = true">
-        <Search :size="16" aria-hidden="true" />
-        <span>{{ t('scan.wrongReferenceBtn') }}</span>
-      </button>
+      <!-- Actions : Modifier la fiche (ajustements rapides) puis Ce n'est pas le bon livre -->
+      <div class="ds-stack--sm">
+        <button
+          v-if="activeOption && !item.ignored"
+          type="button"
+          class="ds-btn"
+          :disabled="saving"
+          @click="openEditModal"
+        >
+          <Pencil :size="16" aria-hidden="true" />
+          <span>{{ t('scan.photoEditItemBtn') }}</span>
+          <span v-if="item.editedFields" class="ds-badge ds-badge--accent">{{ t('scan.photoEditItemBadge') }}</span>
+        </button>
+
+        <button type="button" class="ds-btn" @click="manualModalOpen = true">
+          <Search :size="16" aria-hidden="true" />
+          <span>{{ t('scan.wrongReferenceBtn') }}</span>
+        </button>
+      </div>
     </div>
 
     <template #footer>
@@ -550,6 +623,62 @@ async function handleManualBookCreated(book: BookView): Promise<void> {
     @close="createModalOpen = false"
     @created="handleManualBookCreated"
   />
+
+  <!-- Sous-modale « Modifier la fiche » (retouches titre/série/tome/auteurs avant validation) -->
+  <BaseModal
+    :open="editModalOpen"
+    :title="t('scan.photoEditItemTitle')"
+    max-width="520px"
+    @close="editModalOpen = false"
+  >
+    <form id="photo-edit-item-form" class="ds-stack" @submit.prevent="saveEditedFields">
+      <p class="ds-text-muted photo-integral-hint">{{ t('scan.photoEditItemDesc') }}</p>
+
+      <div class="ds-field">
+        <label class="ds-label" for="pe-title">{{ t('scan.fieldTitle') }}</label>
+        <input id="pe-title" v-model="editTitle" type="text" class="ds-input" required />
+      </div>
+
+      <div class="ds-grid-2">
+        <div class="ds-field">
+          <label class="ds-label" for="pe-series">{{ t('scan.fieldSeries') }}</label>
+          <input id="pe-series" v-model="editSeries" type="text" class="ds-input" />
+        </div>
+        <div class="ds-field">
+          <label class="ds-label" for="pe-vol">{{ t('scan.fieldVolume') }}</label>
+          <input id="pe-vol" v-model="editVolume" type="number" min="0" class="ds-input" />
+        </div>
+      </div>
+
+      <div class="ds-field">
+        <label class="ds-label" for="pe-authors">{{ t('book.authorsLabel') }}</label>
+        <input id="pe-authors" v-model="editAuthors" type="text" class="ds-input" />
+      </div>
+
+      <div class="ds-grid-2">
+        <div class="ds-field">
+          <label class="ds-label" for="pe-pub">{{ t('scan.fieldPublisher') }}</label>
+          <input id="pe-pub" v-model="editPublisher" type="text" class="ds-input" />
+        </div>
+        <div class="ds-field">
+          <label class="ds-label" for="pe-cat">{{ t('book.mainCategoryLabel') }}</label>
+          <select id="pe-cat" v-model="editCategory" class="ds-input">
+            <option value="">—</option>
+            <option v-for="cat in CATEGORIES" :key="cat" :value="cat">{{ cat }}</option>
+          </select>
+        </div>
+      </div>
+    </form>
+
+    <template #footer>
+      <button type="button" class="ds-btn" :disabled="saving" @click="editModalOpen = false">
+        {{ t('app.cancel') }}
+      </button>
+      <button type="submit" form="photo-edit-item-form" class="ds-btn ds-btn--primary" :disabled="saving">
+        {{ saving ? t('app.loading') : t('app.save') }}
+      </button>
+    </template>
+  </BaseModal>
 </template>
 
 <style scoped>

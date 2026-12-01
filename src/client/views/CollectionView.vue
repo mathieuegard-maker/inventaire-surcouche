@@ -117,6 +117,10 @@ const filteredSeries = computed(() => {
   return list;
 });
 
+const filteredSeriesBooksCount = computed(() =>
+  filteredSeries.value.reduce((sum, s) => sum + (booksBySeriesId.value.get(s.id)?.length ?? s.ownedCount), 0)
+);
+
 const totalItems = computed(() =>
   state.tab === 'series' ? filteredSeries.value.length : filteredBooks.value.length
 );
@@ -124,11 +128,20 @@ const totalItems = computed(() =>
 const totalPages = computed(() => Math.max(1, Math.ceil(totalItems.value / state.pageSize)));
 
 watch(
-  [() => state.tab, () => state.filters, () => state.sortBy, () => state.pageSize],
+  [() => state.tab, () => state.filters, () => state.sortBy],
   () => {
     state.page = 1;
   },
   { deep: true }
+);
+
+watch(
+  () => state.pageSize,
+  (nextSize, prevSize) => {
+    if (!prevSize || nextSize === prevSize) return;
+    const firstIndex = Math.max(0, (state.page - 1) * prevSize);
+    state.page = Math.max(1, Math.floor(firstIndex / nextSize) + 1);
+  }
 );
 
 watch(totalPages, (max) => {
@@ -315,7 +328,14 @@ onBeforeUnmount(() => {
     <div class="ds-page-head">
       <h1>{{ t('dashboard.myCollection') }}</h1>
       <span class="ds-badge ds-badge--accent">
-        {{ t('collection.booksCount', { count: totalItems }) }}
+        {{
+          state.tab === 'series'
+            ? t('collection.seriesAndBooksCount', {
+                series: filteredSeries.length,
+                books: filteredSeriesBooksCount
+              })
+            : t('collection.booksCount', { count: totalItems })
+        }}
       </span>
     </div>
 

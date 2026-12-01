@@ -1,9 +1,11 @@
 <!-- src/client/components/modals/CameraBarcodeModal.vue -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { CheckCircle2, AlertTriangle } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
+import { useUiStore } from '../../stores/ui.store';
 import { isbnUtil } from '../../../shared/bibliographic/isbn.util';
 import { t } from '../../../shared/locales';
 
@@ -30,13 +32,67 @@ const emit = defineEmits<{
   (e: 'detected', isbn13: string): void;
 }>();
 
+const router = useRouter();
+const uiStore = useUiStore();
+
 const readerElementId = `barcode-reader-${Math.random().toString(36).slice(2, 9)}`;
 const cameraError = ref('');
+const stabilizing = ref(false);
 const lastDetectedAt = new Map<string, number>();
+
+// Consensus double-passe pour éliminer les faux positifs 1D (ex. EAN lu partiellement ou flou)
+let pendingCandidate: { isbn13: string; count: number; lastAt: number } | null = null;
+let stabilizingTimer: ReturnType<typeof setTimeout> | null = null;
 
 let scanner: Html5Qrcode | null = null;
 let isRunning = false;
 let isStarting = false;
+
+function clearStabilizing(): void {
+  pendingCandidate = null;
+  stabilizing.value = false;
+  if (stabilizingTimer) {
+    clearTimeout(stabilizingTimer);
+    stabilizingTimer = null;
+  }
+}
+
+function extractInviteFromQr(rawText: string): { kind: 'friend' | 'family'; code: string } | null {
+  const clean = rawText.trim();
+  if (!clean) return null;
+
+  const sharedPath = clean.match(/\/shared\/(PUB-[A-Za-z0-9_-]+)/i);
+  if (sharedPath?.[1]) return { kind: 'friend', code: sharedPath[1] };
+
+  const friendQuery = clean.match(/[?&]friend=(PUB-[A-Za-z0-9_-]+)/i);
+  if (friendQuery?.[1]) return { kind: 'friend', code: friendQuery[1] };
+
+  const rawFriend = clean.match(/^(PUB-[A-Za-z0-9_-]+)$/i);
+  if (rawFriend?.[1]) return { kind: 'friend', code: rawFriend[1] };
+
+  const familyQuery = clean.match(/[?&]invite=(FAM-[A-Za-z0-9_-]+)/i);
+  if (familyQuery?.[1]) return { kind: 'family', code: familyQuery[1] };
+
+  const rawFamily = clean.match(/^(FAM-[A-Za-z0-9_-]+)$/i);
+  if (rawFamily?.[1]) return { kind: 'family', code: rawFamily[1] };
+
+  return null;
+}
+
+function extractBookIsbn13(rawText: string): string | null {
+  const direct = isbnUtil.normalizeToIsbn13(rawText);
+  if (direct && (direct.startsWith('978') || direct.startsWith('979'))) {
+    return direct;
+  }
+  const embedded = rawText.match(/(97[89][\d -]{10,16})/);
+  if (embedded?.[1]) {
+    const norm = isbnUtil.normalizeToIsbn13(embedded[1]);
+    if (norm && (norm.startsWith('978') || norm.startsWith('979'))) {
+      return norm;
+    }
+  }
+  return null;
+}
 
 function triggerHaptic(pattern: number | number[]): void {
   try {
@@ -67,6 +123,7 @@ const modalTitle = computed(() => {
 
 async function stopScanner(): Promise<void> {
   isStarting = false;
+  clearStabilizing();
   if (!scanner) return;
   const instance = scanner;
   scanner = null;
@@ -102,21 +159,79 @@ async function startScanner(): Promise<void> {
       formatsToSupport: [
         Html5QrcodeSupportedFormats.EAN_13,
         Html5QrcodeSupportedFormats.EAN_8,
-        Html5QrcodeSupportedFormats.UPC_A
+        Html5QrcodeSupportedFormats.UPC_A,
+        Html5QrcodeSupportedFormats.QR_CODE
       ]
     });
     scanner = instance;
 
     await instance.start(
       { facingMode: 'environment' },
-      { fps: 12, qrbox: { width: 260, height: 120 } },
-      (decodedText) => {
-        const isbn13 = isbnUtil.normalizeToIsbn13(decodedText);
+      {
+        fps: 12,
+        qrbox: (viewfinderWidth: number, viewfinderHeight: number) => ({
+          width: Math.min(280, Math.max(180, Math.floor(viewfinderWidth * 0.82))),
+          height: Math.min(220, Math.max(140, Math.floor(viewfinderHeight * 0.65)))
+        })
+      },
+      (decodedText, decodedResult) => {
+        const formatVal = decodedResult?.result?.format?.format;
+        const isQrCode = formatVal === Html5QrcodeSupportedFormats.QR_CODE;
+        const now = Date.now();
+
+        // 1. QR code d'invitation Ami ou Foyer (hors mode picker ISBN dédié)
+        if (isQrCode && props.mode !== 'picker') {
+          const invite = extractInviteFromQr(decodedText);
+          if (invite) {
+            const key = `qr:${invite.kind}:${invite.code}`;
+            const prev = lastDetectedAt.get(key) ?? 0;
+            if (now - prev < 2000) return;
+            lastDetectedAt.set(key, now);
+            clearStabilizing();
+            triggerHaptic([80, 40, 80]);
+            uiStore.pushToast(t('scan.cameraQrInviteDetectedToast'), 'success');
+            void stopScanner();
+            emit('close');
+            if (invite.kind === 'friend') {
+              void router.push(`/shared/${encodeURIComponent(invite.code)}`);
+            } else {
+              void router.push({ path: '/social', query: { join: invite.code } });
+            }
+            return;
+          }
+        }
+
+        // 2. ISBN-13 livre (préfixe 978 / 979 obligatoire pour éviter les EAN non-livres)
+        const isbn13 = extractBookIsbn13(decodedText);
         if (!isbn13) return;
 
-        const now = Date.now();
         const prev = lastDetectedAt.get(isbn13) ?? 0;
         if (now - prev < 1500) return;
+
+        // Pour les codes-barres 1D, exige 2 lectures identiques consécutives (< 900 ms)
+        if (!isQrCode) {
+          if (
+            pendingCandidate &&
+            pendingCandidate.isbn13 === isbn13 &&
+            now - pendingCandidate.lastAt <= 900
+          ) {
+            pendingCandidate.count += 1;
+            pendingCandidate.lastAt = now;
+          } else {
+            pendingCandidate = { isbn13, count: 1, lastAt: now };
+          }
+
+          if (pendingCandidate.count < 2) {
+            stabilizing.value = true;
+            if (stabilizingTimer) clearTimeout(stabilizingTimer);
+            stabilizingTimer = setTimeout(() => {
+              clearStabilizing();
+            }, 950);
+            return;
+          }
+          clearStabilizing();
+        }
+
         lastDetectedAt.set(isbn13, now);
 
         // Retour haptique franc sur Android (100 ms), zéro bip sonore
@@ -192,6 +307,10 @@ onBeforeUnmount(() => {
         <div :id="readerElementId" class="camera-reader" />
       </div>
 
+      <p v-if="stabilizing && flashState === 'none'" class="ds-text-muted camera-stabilizing" role="status" aria-live="polite">
+        {{ t('scan.cameraStabilizingHint') }}
+      </p>
+
       <!-- Feedback de scan intégré DANS la modale -->
       <div
         v-if="mode === 'burst' && (lastScannedLabel || scannedCount > 0)"
@@ -235,6 +354,13 @@ onBeforeUnmount(() => {
 .camera-help {
   margin: 0;
   font-size: 0.85rem;
+}
+
+.camera-stabilizing {
+  margin: 0;
+  font-size: 0.82rem;
+  text-align: center;
+  color: var(--accent);
 }
 
 .camera-viewport {

@@ -3,6 +3,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import SharedLibraryBrowser from '../components/social/SharedLibraryBrowser.vue';
+import InviteWelcomeModal from '../components/modals/InviteWelcomeModal.vue';
 import { useAuthStore } from '../stores/auth.store';
 import { useSocialStore, type SharedBookItem, type SharedLibraryData } from '../stores/social.store';
 import { useUiStore } from '../stores/ui.store';
@@ -20,6 +21,7 @@ const loading = ref(true);
 const errorMsg = ref('');
 const shared = ref<SharedLibraryData | null>(null);
 const addingFriend = ref(false);
+const inviteWelcomeOpen = ref(false);
 
 async function loadShared(): Promise<void> {
   if (!token.value) return;
@@ -27,6 +29,9 @@ async function loadShared(): Promise<void> {
   errorMsg.value = '';
   try {
     shared.value = await socialStore.fetchSharedLibrary(token.value);
+    if (!authStore.isAuthenticated && shared.value) {
+      inviteWelcomeOpen.value = true;
+    }
   } catch (err) {
     shared.value = null;
     errorMsg.value = err instanceof ApiClientError ? err.message : t('social.sharedNotFound');
@@ -66,9 +71,10 @@ async function handleFollowFriend(): Promise<void> {
 }
 
 function goRegisterAndFollow(): void {
+  inviteWelcomeOpen.value = false;
   void router.push({
     path: '/login',
-    query: { friend: token.value, redirect: `/shared/${token.value}` }
+    query: { friend: token.value, redirect: `/shared/${token.value}`, skipWelcome: '1' }
   });
 }
 </script>
@@ -118,6 +124,16 @@ function goRegisterAndFollow(): void {
         :shared="shared"
         :token="token"
         @updated-reservation="handleUpdatedReservation"
+      />
+
+      <InviteWelcomeModal
+        :open="inviteWelcomeOpen && !authStore.isAuthenticated"
+        kind="friend"
+        :inviter-name="shared.ownerUsername || shared.libraryName"
+        :library-name="shared.libraryName"
+        show-browse-action
+        @close="inviteWelcomeOpen = false"
+        @primary="goRegisterAndFollow"
       />
     </template>
   </section>

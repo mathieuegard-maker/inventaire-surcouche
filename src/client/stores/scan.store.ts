@@ -8,6 +8,7 @@ import { isbnUtil } from '../../shared/bibliographic/isbn.util';
 import { normalizeSeriesNumber } from '../../shared/bibliographic/text-normalize.util';
 import type {
   BackgroundJobView,
+  BookMainCategory,
   BookView,
   CatalogSearchSeriesDiscovery,
   JobCancelMode,
@@ -45,6 +46,15 @@ export interface PhotoCandidateOption {
   source: string;
 }
 
+export interface PhotoItemEditedFields {
+  title?: string | null;
+  seriesName?: string | null;
+  volumeNumber?: number | null;
+  authors?: string[];
+  publisher?: string | null;
+  mainCategory?: BookMainCategory;
+}
+
 export interface PhotoJobItem {
   id: string;
   spineIndex?: number;
@@ -70,6 +80,7 @@ export interface PhotoJobItem {
   selectedOptionIsbn13: string | null;
   selectedCoverKey?: string | null;
   selectedCoverUrl?: string | null;
+  editedFields?: PhotoItemEditedFields | null;
   selected: boolean;
   ignored: boolean;
   alreadyStatus: OwnershipStatus;
@@ -97,6 +108,46 @@ export interface BurstScannedItem {
   status: 'resolving' | 'found' | 'not_found';
   book: BookView | null;
   scannedAt: string;
+}
+
+export interface RecentSearchHistoryItem {
+  id: string;
+  source: 'burst' | 'simple' | 'search';
+  action: 'owned' | 'wish';
+  title: string;
+  count: number;
+  bookId?: string | null;
+  coverUrl?: string | null;
+  createdAt: string;
+}
+
+const RECENT_HISTORY_STORAGE_KEY = 'biblio_recent_search_history_v1';
+const RECENT_HISTORY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function loadRecentSearchHistory(): RecentSearchHistoryItem[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(RECENT_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const cutoff = Date.now() - RECENT_HISTORY_TTL_MS;
+    return parsed.filter(
+      (it): it is RecentSearchHistoryItem =>
+        Boolean(it && typeof it.id === 'string' && typeof it.title === 'string' && Date.parse(it.createdAt) >= cutoff)
+    );
+  } catch {
+    return [];
+  }
+}
+
+function persistRecentSearchHistory(items: RecentSearchHistoryItem[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(RECENT_HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, 100)));
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 export interface ExternalSearchHit {
@@ -131,6 +182,26 @@ export const useScanStore = defineStore('scan', () => {
   // Mode Rafale persistant entre navigations (items + sélection cochée !)
   const burstItems = ref<BurstScannedItem[]>([]);
   const burstSelectedBookIds = ref<string[]>([]);
+
+  // Historique commun 1 mois (Scan simple, Rafale, Recherche texte)
+  const recentSearchHistory = ref<RecentSearchHistoryItem[]>(loadRecentSearchHistory());
+
+  function recordRecentSearchHistory(entry: Omit<RecentSearchHistoryItem, 'id' | 'createdAt'>): void {
+    const cutoff = Date.now() - RECENT_HISTORY_TTL_MS;
+    const pruned = recentSearchHistory.value.filter((it) => Date.parse(it.createdAt) >= cutoff);
+    const next: RecentSearchHistoryItem = {
+      ...entry,
+      id: `rsh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: new Date().toISOString()
+    };
+    recentSearchHistory.value = [next, ...pruned].slice(0, 100);
+    persistRecentSearchHistory(recentSearchHistory.value);
+  }
+
+  function clearRecentSearchHistory(): void {
+    recentSearchHistory.value = [];
+    persistRecentSearchHistory([]);
+  }
 
   // Recherche textuelle persistante (7 champs + résultats)
   const searchForm = ref<SearchFormFields>({
@@ -223,6 +294,7 @@ export const useScanStore = defineStore('scan', () => {
         volumeNumber?: number | null;
         authors?: string[];
       };
+      editedFields?: PhotoItemEditedFields | null;
     }
   ): Promise<BackgroundJobView> {
     const res = await apiRequest<{ ok: true; job: BackgroundJobView }>(
@@ -600,6 +672,9 @@ export const useScanStore = defineStore('scan', () => {
     activeTab,
     burstItems,
     burstSelectedBookIds,
+    recentSearchHistory,
+    recordRecentSearchHistory,
+    clearRecentSearchHistory,
     searchForm,
     searchLoading,
     hasSearched,

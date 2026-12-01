@@ -15,11 +15,9 @@ const { offlineReady, needRefresh, updateServiceWorker } = useRegisterSW({
   }
 });
 
-const isOpen = computed(() => needRefresh.value || offlineReady.value);
+const isOpen = computed(() => needRefresh.value);
 
-const modalTitle = computed(() =>
-  needRefresh.value ? t('pwa.updateAvailableTitle') : t('pwa.offlineReadyTitle')
-);
+const modalTitle = computed(() => t('pwa.updateAvailableTitle'));
 
 function checkForUpdate(): void {
   if (swRegistration) {
