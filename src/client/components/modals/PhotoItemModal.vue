@@ -7,7 +7,9 @@ import PhotoLightboxModal from '../base/PhotoLightboxModal.vue';
 import BookLookupModal, { type BookLookupHints } from './BookLookupModal.vue';
 import BookCreateModal from './BookCreateModal.vue';
 import type { BookCreateFormInitial } from '../books/BookCreateForm.vue';
-import CreatorsFields, { mergeCreatorFields } from '../books/CreatorsFields.vue';
+import BookCoreFields from '../books/BookCoreFields.vue';
+import { mergeCreatorFields } from '../books/CreatorsFields.vue';
+import GenresPicker from '../books/GenresPicker.vue';
 import IntegralFields from '../books/IntegralFields.vue';
 import {
   useScanStore,
@@ -16,23 +18,11 @@ import {
   type PhotoItemEditedFields,
   type PhotoJobItem
 } from '../../stores/scan.store';
+import { useAuthStore } from '../../stores/auth.store';
 import { useUiStore } from '../../stores/ui.store';
 import { ApiClientError } from '../../api/client';
 import type { BookMainCategory, BookView } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
-
-const CATEGORIES: BookMainCategory[] = [
-  'BD',
-  'Manga',
-  'Comics',
-  'Roman',
-  'Jeunesse',
-  'Essai',
-  'Poésie / Théâtre',
-  'Pratique',
-  'Art / Beau livre',
-  'Autre'
-];
 
 const props = defineProps<{
   open: boolean;
@@ -46,6 +36,7 @@ const emit = defineEmits<{
 }>();
 
 const scanStore = useScanStore();
+const authStore = useAuthStore();
 const uiStore = useUiStore();
 
 const lightboxOpen = ref(false);
@@ -58,17 +49,21 @@ const pickingOption = ref(false);
 const createModalOpen = ref(false);
 const createModalInitial = ref<BookCreateFormInitial | undefined>(undefined);
 
-// Sous-modale « Modifier la fiche » (ajustement rapide avant ajout en Couche 3 Foyer)
+// Sous-modale « Modifier la fiche » (ajustement complet avant ajout en Couche 3 Foyer)
 const editModalOpen = ref(false);
 const editTitle = ref('');
 const editSeries = ref('');
 const editVolume = ref('');
+const editOneShot = ref(false);
 const editAuthors = ref('');
 const editScriptwriters = ref('');
 const editIllustrators = ref('');
 const editColorists = ref('');
 const editPublisher = ref('');
+const editPublishYear = ref('');
+const editPageCount = ref('');
 const editCategory = ref<BookMainCategory | ''>('');
+const editGenres = ref<string[]>([]);
 
 function openEditModal(): void {
   if (!props.item) return;
@@ -81,18 +76,23 @@ function openEditModal(): void {
       ? (ef.volumeNumber !== null ? String(ef.volumeNumber) : '')
       : (opt?.volumeNumber ?? props.item.hint.volumeNumber ?? '');
   editVolume.value = rawVol;
+  editOneShot.value = Boolean(ef?.oneShot);
   editAuthors.value = (ef?.authors ?? opt?.authors ?? (props.item.hint.author ? [props.item.hint.author] : [])).join(', ');
   editScriptwriters.value = (ef?.scriptwriters ?? []).join(', ');
   editIllustrators.value = (ef?.illustrators ?? []).join(', ');
   editColorists.value = (ef?.colorists ?? []).join(', ');
   editPublisher.value = ef?.publisher !== undefined ? (ef.publisher ?? '') : (opt?.publisher ?? props.item.hint.publisher ?? '');
+  editPublishYear.value = ef?.publishYear !== undefined ? (ef.publishYear ?? '') : (opt?.publishYear ?? '');
+  editPageCount.value = ef?.pageCount !== undefined && ef.pageCount !== null ? String(ef.pageCount) : '';
   editCategory.value = ef?.mainCategory ?? '';
+  editGenres.value = [...(ef?.genres ?? [])];
   editModalOpen.value = true;
 }
 
 async function saveEditedFields(): Promise<void> {
   if (!props.item) return;
-  const parsedVol = editVolume.value.trim() ? parseInt(editVolume.value.trim(), 10) : null;
+  const parsedVol = /^\d+$/.test(editVolume.value.trim()) ? parseInt(editVolume.value.trim(), 10) : null;
+  const parsedPages = /^\d+$/.test(editPageCount.value.trim()) ? parseInt(editPageCount.value.trim(), 10) : null;
   const mergedCreators = mergeCreatorFields({
     authorsText: editAuthors.value,
     scriptwritersText: editScriptwriters.value,
@@ -101,14 +101,18 @@ async function saveEditedFields(): Promise<void> {
   });
   const editedFields: PhotoItemEditedFields = {
     title: editTitle.value.trim() || null,
-    seriesName: editSeries.value.trim() || null,
-    volumeNumber: parsedVol !== null && Number.isFinite(parsedVol) && parsedVol >= 0 ? parsedVol : null,
+    seriesName: editOneShot.value ? null : editSeries.value.trim() || null,
+    volumeNumber: editOneShot.value ? null : parsedVol,
+    ...(editOneShot.value ? { oneShot: true } : {}),
     authors: mergedCreators.authors.length > 0 ? mergedCreators.authors : undefined,
     ...(mergedCreators.scriptwriters.length > 0 ? { scriptwriters: mergedCreators.scriptwriters } : {}),
     ...(mergedCreators.illustrators.length > 0 ? { illustrators: mergedCreators.illustrators } : {}),
     ...(mergedCreators.colorists.length > 0 ? { colorists: mergedCreators.colorists } : {}),
     publisher: editPublisher.value.trim() || null,
-    ...(editCategory.value ? { mainCategory: editCategory.value } : {})
+    ...(editPublishYear.value.trim() ? { publishYear: editPublishYear.value.trim() } : {}),
+    ...(parsedPages !== null && parsedPages > 0 ? { pageCount: parsedPages } : {}),
+    ...(editCategory.value ? { mainCategory: editCategory.value } : {}),
+    ...(editGenres.value.length > 0 ? { genres: editGenres.value } : {})
   };
   await patchItem({ editedFields });
   editModalOpen.value = false;
@@ -636,53 +640,39 @@ async function handleManualBookCreated(book: BookView): Promise<void> {
     @created="handleManualBookCreated"
   />
 
-  <!-- Sous-modale « Modifier la fiche » (retouches titre/série/tome/auteurs avant validation) -->
+  <!-- Sous-modale « Modifier la fiche » (mêmes champs DRY que création/édition avant validation) -->
   <BaseModal
     :open="editModalOpen"
     :title="t('scan.photoEditItemTitle')"
-    max-width="520px"
+    max-width="600px"
     @close="editModalOpen = false"
   >
     <form id="photo-edit-item-form" class="ds-stack" @submit.prevent="saveEditedFields">
       <p class="ds-text-muted photo-integral-hint">{{ t('scan.photoEditItemDesc') }}</p>
 
-      <div class="ds-field">
-        <label class="ds-label" for="pe-title">{{ t('scan.fieldTitle') }}</label>
-        <input id="pe-title" v-model="editTitle" type="text" class="ds-input" required />
-      </div>
-
-      <div class="ds-grid-2">
-        <div class="ds-field">
-          <label class="ds-label" for="pe-series">{{ t('scan.fieldSeries') }}</label>
-          <input id="pe-series" v-model="editSeries" type="text" class="ds-input" />
-        </div>
-        <div class="ds-field">
-          <label class="ds-label" for="pe-vol">{{ t('scan.fieldVolume') }}</label>
-          <input id="pe-vol" v-model="editVolume" type="number" min="0" class="ds-input" />
-        </div>
-      </div>
-
-      <CreatorsFields
+      <BookCoreFields
+        v-model:title="editTitle"
         v-model:authors-text="editAuthors"
         v-model:scriptwriters-text="editScriptwriters"
         v-model:illustrators-text="editIllustrators"
         v-model:colorists-text="editColorists"
+        v-model:series-name="editSeries"
+        v-model:volume-number="editVolume"
+        v-model:one-shot="editOneShot"
+        v-model:publisher="editPublisher"
+        v-model:publish-year="editPublishYear"
+        v-model:page-count="editPageCount"
+        v-model:main-category="editCategory"
+        allow-empty-category
         id-prefix="pe"
       />
 
-      <div class="ds-grid-2">
-        <div class="ds-field">
-          <label class="ds-label" for="pe-pub">{{ t('scan.fieldPublisher') }}</label>
-          <input id="pe-pub" v-model="editPublisher" type="text" class="ds-input" />
-        </div>
-        <div class="ds-field">
-          <label class="ds-label" for="pe-cat">{{ t('book.categoryLabel') }}</label>
-          <select id="pe-cat" v-model="editCategory" class="ds-input">
-            <option value="">—</option>
-            <option v-for="cat in CATEGORIES" :key="cat" :value="cat">{{ cat }}</option>
-          </select>
-        </div>
-      </div>
+      <GenresPicker
+        v-model="editGenres"
+        :available-genres="authStore.profile?.defaultGenres ?? []"
+        allow-add-to-defaults
+        @add-default-genre="(g) => authStore.updateDefaultGenres('add', g)"
+      />
     </form>
 
     <template #footer>

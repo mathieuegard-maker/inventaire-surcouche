@@ -22,13 +22,15 @@ import BaseModal from '../components/base/BaseModal.vue';
 import HelpTooltip from '../components/base/HelpTooltip.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
+import CreatorsFields, { mergeCreatorFields } from '../components/books/CreatorsFields.vue';
+import GenresPicker from '../components/books/GenresPicker.vue';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useAuthStore } from '../stores/auth.store';
 import { useLibraryStore } from '../stores/library.store';
 import { useUiStore } from '../stores/ui.store';
 import { t } from '../../shared/locales';
 import { APP_VERSION, APP_VERSION_LABEL } from '../../shared/version';
-import type { BookMainCategory } from '../../shared/types/domain.types';
+import { BOOK_MAIN_CATEGORIES, type BookMainCategory } from '../../shared/types/domain.types';
 
 type AdminTab = 'stats' | 'catalog' | 'users' | 'logs';
 
@@ -58,6 +60,9 @@ interface AdminCatalogItem {
   seriesName: string | null;
   volumeNumber: number | null;
   authors: string[];
+  scriptwriters: string[];
+  illustrators: string[];
+  colorists: string[];
   publisher: string | null;
   publishYear: string | null;
   mainCategory: BookMainCategory;
@@ -94,19 +99,6 @@ interface AdminLogItem {
   payload_json: string | null;
   created_at: string;
 }
-
-const MAIN_CATEGORIES: BookMainCategory[] = [
-  'BD',
-  'Manga',
-  'Comics',
-  'Roman',
-  'Jeunesse',
-  'Essai',
-  'Poésie / Théâtre',
-  'Pratique',
-  'Art / Beau livre',
-  'Autre'
-];
 
 const authStore = useAuthStore();
 const libraryStore = useLibraryStore();
@@ -367,13 +359,15 @@ async function handleResetGlobalGenres(): Promise<void> {
 const bulkModalOpen = ref(false);
 const bulkSaving = ref(false);
 const bulkTargetIds = ref<string[]>([]);
-const customBulkGenreInput = ref('');
 
 const bulkForm = reactive({
   enableTitle: false,
   title: '',
   enableAuthors: false,
   authors: '',
+  scriptwriters: '',
+  illustrators: '',
+  colorists: '',
   enableSeriesName: false,
   seriesName: '',
   enableVolumeNumber: false,
@@ -388,45 +382,15 @@ const bulkForm = reactive({
   subgenres: [] as string[]
 });
 
-const allBulkGenreChoices = computed(() => {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const g of [...globalDefaultGenres.value, ...bulkForm.subgenres]) {
-    const clean = g.trim();
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(clean);
-    }
-  }
-  return out;
-});
-
-function toggleBulkSubgenre(genre: string): void {
-  const exists = bulkForm.subgenres.some((g) => g.toLowerCase() === genre.toLowerCase());
-  if (exists) {
-    bulkForm.subgenres = bulkForm.subgenres.filter((g) => g.toLowerCase() !== genre.toLowerCase());
-  } else {
-    bulkForm.subgenres = [...bulkForm.subgenres, genre];
-  }
-}
-
-function addCustomBulkSubgenre(): void {
-  const clean = customBulkGenreInput.value.trim();
-  if (!clean) return;
-  if (!bulkForm.subgenres.some((g) => g.toLowerCase() === clean.toLowerCase())) {
-    bulkForm.subgenres = [...bulkForm.subgenres, clean];
-  }
-  customBulkGenreInput.value = '';
-}
-
 function openBulkModal(ids: string[], prefill?: AdminCatalogItem): void {
   bulkTargetIds.value = [...ids];
   bulkForm.enableTitle = Boolean(prefill);
   bulkForm.title = prefill?.title ?? '';
   bulkForm.enableAuthors = false;
   bulkForm.authors = prefill ? prefill.authors.join(', ') : '';
+  bulkForm.scriptwriters = prefill ? (prefill.scriptwriters ?? []).join(', ') : '';
+  bulkForm.illustrators = prefill ? (prefill.illustrators ?? []).join(', ') : '';
+  bulkForm.colorists = prefill ? (prefill.colorists ?? []).join(', ') : '';
   bulkForm.enableSeriesName = false;
   bulkForm.seriesName = prefill?.seriesName ?? '';
   bulkForm.enableVolumeNumber = false;
@@ -440,7 +404,6 @@ function openBulkModal(ids: string[], prefill?: AdminCatalogItem): void {
   bulkForm.mainCategory = prefill?.mainCategory ?? 'BD';
   bulkForm.enableSubgenres = false;
   bulkForm.subgenres = prefill ? [...prefill.subgenres] : [];
-  customBulkGenreInput.value = '';
   if (globalDefaultGenres.value.length === 0) {
     void loadGlobalDefaultGenres();
   }
@@ -452,10 +415,16 @@ async function submitBulkEdit(): Promise<void> {
   const patch: Record<string, unknown> = {};
   if (bulkForm.enableTitle && bulkForm.title.trim()) patch.title = bulkForm.title.trim();
   if (bulkForm.enableAuthors) {
-    patch.authors = bulkForm.authors
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const mergedCreators = mergeCreatorFields({
+      authorsText: bulkForm.authors,
+      scriptwritersText: bulkForm.scriptwriters,
+      illustratorsText: bulkForm.illustrators,
+      coloristsText: bulkForm.colorists
+    });
+    patch.authors = mergedCreators.authors;
+    patch.scriptwriters = mergedCreators.scriptwriters;
+    patch.illustrators = mergedCreators.illustrators;
+    patch.colorists = mergedCreators.colorists;
   }
   if (bulkForm.enableSeriesName) patch.seriesName = bulkForm.seriesName.trim() || null;
   if (bulkForm.enableVolumeNumber) {
@@ -897,7 +866,7 @@ onMounted(() => {
         </select>
         <select v-model="catalogCategory" class="ds-input admin-select" @change="catalogPage = 1; loadCatalog()">
           <option value="">{{ t('social.allCategories') }}</option>
-          <option v-for="cat in MAIN_CATEGORIES" :key="cat" :value="cat">{{ cat }}</option>
+          <option v-for="cat in BOOK_MAIN_CATEGORIES" :key="cat" :value="cat">{{ cat }}</option>
         </select>
         <button type="submit" class="ds-btn ds-btn--primary">
           <Search :size="15" aria-hidden="true" />
@@ -1184,7 +1153,15 @@ onMounted(() => {
             <input v-model="bulkForm.enableAuthors" type="checkbox" />
             <span>{{ t('book.authorsLabel') }}</span>
           </label>
-          <input v-if="bulkForm.enableAuthors" v-model="bulkForm.authors" type="text" class="ds-input" />
+          <CreatorsFields
+            v-if="bulkForm.enableAuthors"
+            v-model:authors-text="bulkForm.authors"
+            v-model:scriptwriters-text="bulkForm.scriptwriters"
+            v-model:illustrators-text="bulkForm.illustrators"
+            v-model:colorists-text="bulkForm.colorists"
+            hide-authors-label
+            id-prefix="admin-bulk"
+          />
         </div>
 
         <div class="ds-field">
@@ -1225,51 +1202,24 @@ onMounted(() => {
             <span>{{ t('book.categoryLabel') }}</span>
           </label>
           <select v-if="bulkForm.enableMainCategory" v-model="bulkForm.mainCategory" class="ds-input">
-            <option v-for="cat in MAIN_CATEGORIES" :key="cat" :value="cat">{{ cat }}</option>
+            <option v-for="cat in BOOK_MAIN_CATEGORIES" :key="cat" :value="cat">{{ cat }}</option>
           </select>
         </div>
 
-        <!-- Volet A : Édition Couche 2 des sous-genres (chips cliquables + ajout libre) -->
+        <!-- Volet A : Édition Couche 2 des sous-genres (brique DRY GenresPicker) -->
         <div class="ds-field">
           <label class="ds-row">
             <input v-model="bulkForm.enableSubgenres" type="checkbox" />
             <span>{{ t('admin.bulkSubgenresLabel') }}</span>
           </label>
-          <div v-if="bulkForm.enableSubgenres" class="ds-stack--sm admin-bulk-genres-box">
-            <div class="ds-chips">
-              <button
-                v-for="genre in allBulkGenreChoices"
-                :key="genre"
-                type="button"
-                class="ds-chip admin-bulk-genre-chip"
-                :class="{
-                  'admin-bulk-genre-chip--selected': bulkForm.subgenres.some(
-                    (g) => g.toLowerCase() === genre.toLowerCase()
-                  )
-                }"
-                @click="toggleBulkSubgenre(genre)"
-              >
-                {{ genre }}
-              </button>
-            </div>
-            <div class="ds-row">
-              <input
-                v-model="customBulkGenreInput"
-                type="text"
-                class="ds-input admin-search-input"
-                :placeholder="t('admin.bulkSubgenresCustomPlaceholder')"
-                @keydown.enter.prevent="addCustomBulkSubgenre"
-              />
-              <button
-                type="button"
-                class="ds-btn ds-btn--sm"
-                :disabled="!customBulkGenreInput.trim()"
-                @click="addCustomBulkSubgenre"
-              >
-                <Plus :size="14" aria-hidden="true" />
-                {{ t('profile.genresAddBtn') }}
-              </button>
-            </div>
+          <div v-if="bulkForm.enableSubgenres" class="admin-bulk-genres-box">
+            <GenresPicker
+              v-model="bulkForm.subgenres"
+              :available-genres="globalDefaultGenres"
+              hide-label
+              embedded
+              :placeholder="t('admin.bulkSubgenresCustomPlaceholder')"
+            />
           </div>
         </div>
       </div>
@@ -1539,15 +1489,5 @@ onMounted(() => {
 
 .admin-bulk-genres-box {
   margin-top: var(--space-2);
-}
-
-.admin-bulk-genre-chip {
-  cursor: pointer;
-}
-
-.admin-bulk-genre-chip--selected {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-contrast);
 }
 </style>

@@ -28,6 +28,7 @@ const props = withDefaults(
     prefillHints?: BookLookupHints;
     prefillLabel?: string;
     allowManualCreate?: boolean;
+    allowDirectManualCreate?: boolean;
     selectLabel?: string;
     formId?: string;
     idPrefix?: string;
@@ -41,6 +42,7 @@ const props = withDefaults(
     prefillHints: undefined,
     prefillLabel: undefined,
     allowManualCreate: false,
+    allowDirectManualCreate: false,
     selectLabel: undefined,
     formId: 'book-lookup-panel-form',
     idPrefix: 'lookup',
@@ -321,6 +323,15 @@ defineExpose({ reset });
         >
           {{ t('app.cancel') }}
         </button>
+        <button
+          v-if="allowDirectManualCreate"
+          type="button"
+          class="ds-btn ds-btn--soft"
+          :disabled="searching || busy"
+          @click="emit('create-manual', buildHints())"
+        >
+          {{ t('book.createSkipSearchBtn') }}
+        </button>
         <button type="submit" class="ds-btn ds-btn--primary" :disabled="searching || busy">
           {{ searching || busy ? t('app.loading') : t('scan.launchBnfSearch') }}
         </button>
@@ -411,6 +422,7 @@ defineExpose({ reset });
 
 .lookup-inline-actions {
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: var(--space-2);
 }
 

@@ -6,7 +6,9 @@ import { Image, RotateCcw, Search } from '@lucide/vue';
 import BaseModal from '../components/base/BaseModal.vue';
 import BookLookupModal from '../components/modals/BookLookupModal.vue';
 import CoverChangeModal from '../components/modals/CoverChangeModal.vue';
-import CreatorsFields, { mergeCreatorFields } from '../components/books/CreatorsFields.vue';
+import BookCoreFields from '../components/books/BookCoreFields.vue';
+import { mergeCreatorFields } from '../components/books/CreatorsFields.vue';
+import GenresPicker from '../components/books/GenresPicker.vue';
 import IntegralFields from '../components/books/IntegralFields.vue';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
@@ -15,19 +17,6 @@ import { apiRequest, ApiClientError } from '../api/client';
 import type { PhotoCandidateOption } from '../stores/scan.store';
 import type { BookMainCategory, BookView } from '../../shared/types/domain.types';
 import { t } from '../../shared/locales';
-
-const CATEGORIES: BookMainCategory[] = [
-  'BD',
-  'Manga',
-  'Comics',
-  'Roman',
-  'Jeunesse',
-  'Essai',
-  'Poésie / Théâtre',
-  'Pratique',
-  'Art / Beau livre',
-  'Autre'
-];
 
 const route = useRoute();
 const router = useRouter();
@@ -58,7 +47,6 @@ const publishYear = ref('');
 const pageCount = ref<string>('');
 const mainCategory = ref<BookMainCategory>('BD');
 const genres = ref<string[]>([]);
-const customGenreInput = ref('');
 const propagateGenresToSeries = ref(false);
 
 function hydrateForm(b: BookView): void {
@@ -90,22 +78,6 @@ async function load(): Promise<void> {
   } finally {
     loading.value = false;
   }
-}
-
-function toggleGenre(label: string): void {
-  const idx = genres.value.indexOf(label);
-  if (idx >= 0) genres.value.splice(idx, 1);
-  else genres.value.push(label);
-}
-
-function addCustomGenre(alsoToDefaults: boolean): void {
-  const clean = customGenreInput.value.trim();
-  if (!clean) return;
-  if (!genres.value.includes(clean)) genres.value.push(clean);
-  if (alsoToDefaults) {
-    void authStore.updateDefaultGenres('add', clean);
-  }
-  customGenreInput.value = '';
 }
 
 async function returnToBookCleanly(bookId: string): Promise<void> {
@@ -238,95 +210,40 @@ onMounted(() => {
         </button>
       </div>
 
-      <div class="ds-field">
-        <label class="ds-label" for="edit-title">{{ t('scan.fieldTitle') }}</label>
-        <input id="edit-title" v-model="title" type="text" class="ds-input" required />
-      </div>
-
-      <CreatorsFields
+      <BookCoreFields
+        v-model:title="title"
         v-model:authors-text="authorsText"
         v-model:scriptwriters-text="scriptwritersText"
         v-model:illustrators-text="illustratorsText"
         v-model:colorists-text="coloristsText"
+        v-model:series-name="seriesName"
+        v-model:volume-number="volumeNumber"
+        v-model:one-shot="oneShotForced"
+        v-model:publisher="publisher"
+        v-model:publish-year="publishYear"
+        v-model:page-count="pageCount"
+        :main-category="mainCategory"
         id-prefix="edit"
-      />
+        @update:main-category="(v) => { if (v) mainCategory = v; }"
+      >
+        <template #after-oneshot>
+          <IntegralFields v-model:is-integral="isIntegral" v-model:included-volumes="includedVolumes" />
+        </template>
+      </BookCoreFields>
 
-      <div class="ds-grid-2">
-        <div class="ds-field">
-          <label class="ds-label" for="edit-series">{{ t('scan.fieldSeries') }}</label>
-          <input id="edit-series" v-model="seriesName" type="text" class="ds-input" :disabled="oneShotForced" />
-        </div>
-        <div class="ds-field">
-          <label class="ds-label" for="edit-volume">{{ t('scan.fieldVolume') }}</label>
-          <input id="edit-volume" v-model="volumeNumber" type="text" class="ds-input" :disabled="oneShotForced" />
-        </div>
-      </div>
-
-      <label class="ds-checkbox">
-        <input v-model="oneShotForced" type="checkbox" />
-        <span>{{ t('book.noSeriesCheckbox') }}</span>
-      </label>
-
-      <IntegralFields v-model:is-integral="isIntegral" v-model:included-volumes="includedVolumes" />
-
-      <div class="ds-grid-3">
-        <div class="ds-field">
-          <label class="ds-label" for="edit-publisher">{{ t('book.publisherLabel') }}</label>
-          <input id="edit-publisher" v-model="publisher" type="text" class="ds-input" />
-        </div>
-        <div class="ds-field">
-          <label class="ds-label" for="edit-year">{{ t('book.publishYearLabel') }}</label>
-          <input id="edit-year" v-model="publishYear" type="text" class="ds-input" />
-        </div>
-        <div class="ds-field">
-          <label class="ds-label" for="edit-pages">{{ t('book.pageCountLabel') }}</label>
-          <input id="edit-pages" v-model="pageCount" type="number" min="1" class="ds-input" />
-        </div>
-      </div>
-
-      <div class="ds-field">
-        <label class="ds-label" for="edit-category">{{ t('book.categoryLabel') }}</label>
-        <select id="edit-category" v-model="mainCategory" class="ds-input">
-          <option v-for="cat in CATEGORIES" :key="cat" :value="cat">{{ cat }}</option>
-        </select>
-      </div>
-
-      <div class="ds-panel ds-stack">
-        <span class="ds-label">{{ t('book.genresLabel') }}</span>
-        <div class="ds-chips">
-          <button
-            v-for="g in authStore.profile?.defaultGenres ?? []"
-            :key="g"
-            type="button"
-            class="ds-chip edit-genre-chip"
-            :class="{ 'edit-genre-chip--active': genres.includes(g) }"
-            @click="toggleGenre(g)"
-          >
-            {{ g }}
-          </button>
-        </div>
-
-        <div class="ds-row">
-          <input
-            v-model="customGenreInput"
-            type="text"
-            class="ds-input edit-genre-input"
-            :placeholder="t('batch.genresCustomPlaceholder')"
-            @keydown.enter.prevent="addCustomGenre(false)"
-          />
-          <button type="button" class="ds-btn ds-btn--sm" :disabled="!customGenreInput.trim()" @click="addCustomGenre(false)">
-            {{ t('book.addGenreToBook') }}
-          </button>
-          <button type="button" class="ds-btn ds-btn--sm" :disabled="!customGenreInput.trim()" @click="addCustomGenre(true)">
-            {{ t('book.addGenreToDefaults') }}
-          </button>
-        </div>
-
-        <label v-if="!oneShotForced && (book.seriesId || seriesName)" class="ds-checkbox">
-          <input v-model="propagateGenresToSeries" type="checkbox" />
-          <span>{{ t('book.propagateGenresCheckbox') }}</span>
-        </label>
-      </div>
+      <GenresPicker
+        v-model="genres"
+        :available-genres="authStore.profile?.defaultGenres ?? []"
+        allow-add-to-defaults
+        @add-default-genre="(g) => authStore.updateDefaultGenres('add', g)"
+      >
+        <template #footer>
+          <label v-if="!oneShotForced && (book.seriesId || seriesName)" class="ds-checkbox">
+            <input v-model="propagateGenresToSeries" type="checkbox" />
+            <span>{{ t('book.propagateGenresCheckbox') }}</span>
+          </label>
+        </template>
+      </GenresPicker>
 
       <div class="ds-row edit-actions-end">
         <button type="button" class="ds-btn" @click="book && returnToBookCleanly(book.id)">
@@ -395,27 +312,6 @@ onMounted(() => {
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-
-.edit-creators-hint {
-  font-size: 0.82rem;
-  margin: 0;
-}
-
-.edit-genre-chip {
-  cursor: pointer;
-}
-
-.edit-genre-chip--active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.edit-genre-input {
-  flex: 1;
-  min-width: 160px;
 }
 
 .edit-actions-end {

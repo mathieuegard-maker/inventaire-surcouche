@@ -54,9 +54,11 @@ const props = withDefaults(
     illustratorsText: string;
     coloristsText: string;
     idPrefix?: string;
+    hideAuthorsLabel?: boolean;
   }>(),
   {
-    idPrefix: 'creators'
+    idPrefix: 'creators',
+    hideAuthorsLabel: false
   }
 );
 
@@ -81,12 +83,13 @@ const filledRolesCount = computed(() => {
 <template>
   <div class="ds-stack--sm creators-fields">
     <div class="ds-field">
-      <label class="ds-label" :for="`${idPrefix}-authors`">{{ t('book.authorsLabel') }}</label>
+      <label v-if="!hideAuthorsLabel" class="ds-label" :for="`${idPrefix}-authors`">{{ t('book.authorsLabel') }}</label>
       <input
         :id="`${idPrefix}-authors`"
         :value="authorsText"
         type="text"
         class="ds-input"
+        :aria-label="hideAuthorsLabel ? t('book.authorsLabel') : undefined"
         @input="emit('update:authorsText', ($event.target as HTMLInputElement).value)"
       />
     </div>

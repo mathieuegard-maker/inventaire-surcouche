@@ -412,6 +412,7 @@ export const fr = {
     ratingClear: 'Aucune note',
     overridesActiveBadge: 'Personnalisé (Foyer)',
     manualCreateBtn: 'Créer un livre',
+    createSkipSearchBtn: 'Créer directement sans rechercher',
     wrongBookBtn: "Ce n'est pas le bon livre",
     replaceModalTitle: 'Rechercher le bon livre',
     replaceModalDesc:
@@ -1147,6 +1148,9 @@ export const fr = {
     importReportReplacedToast: 'Ouvrage remplacé et ligne #{row} validée.',
     importReportAddedToast: 'Ouvrage ajouté à votre bibliothèque et ligne #{row} résolue.',
     importReportManualCreatedToast: 'Fiche créée manuellement et ligne #{row} résolue.',
+    importCreateManualModalTitle: 'Créer la fiche manuellement (ligne #{row})',
+    importCreateManualModalHint:
+      'Complétez librement tous les champs (auteurs, rôles, couverture, genres…) : ce livre sera créé dans votre foyer et résoudra automatiquement cette ligne d’import.',
     importReportEmptyBucket: 'Aucune ligne dans cette catégorie.',
     importReportEmptySearch: 'Aucune ligne ne correspond à votre filtre.',
     importUnmatchedTitle: 'Lignes non importées ({count}) — aucun ISBN trouvé',

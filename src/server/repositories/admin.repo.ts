@@ -26,6 +26,9 @@ export interface AdminCatalogBookRow {
   series_name: string | null;
   volume_number: number | null;
   authors_json: string;
+  scriptwriters_json: string;
+  illustrators_json: string;
+  colorists_json: string;
   publisher: string | null;
   publish_year: string | null;
   main_category: BookMainCategory;
@@ -65,6 +68,9 @@ export interface AdminCatalogBookPatchFields {
   title?: string;
   normalizedTitle?: string;
   authorsJson?: string;
+  scriptwritersJson?: string;
+  illustratorsJson?: string;
+  coloristsJson?: string;
   seriesId?: string | null;
   volumeNumber?: number | null;
   volumeLabel?: string | null;
@@ -197,7 +203,8 @@ export class AdminRepository {
 
     const rows = this.db.all<AdminCatalogBookRow>(
       `SELECT b.id, b.title, b.series_id, s.canonical_name AS series_name, b.volume_number,
-              b.authors_json, b.publisher, b.publish_year, b.main_category, b.subgenres_json,
+              b.authors_json, b.scriptwriters_json, b.illustrators_json, b.colorists_json,
+              b.publisher, b.publish_year, b.main_category, b.subgenres_json,
               b.cover_key, b.locked_fields_json, b.updated_at
        FROM books b
        LEFT JOIN series s ON s.id = b.series_id
@@ -221,6 +228,18 @@ export class AdminRepository {
     if (fields.authorsJson !== undefined) {
       sets.push('authors_json = ?');
       vals.push(fields.authorsJson);
+    }
+    if (fields.scriptwritersJson !== undefined) {
+      sets.push('scriptwriters_json = ?');
+      vals.push(fields.scriptwritersJson);
+    }
+    if (fields.illustratorsJson !== undefined) {
+      sets.push('illustrators_json = ?');
+      vals.push(fields.illustratorsJson);
+    }
+    if (fields.coloristsJson !== undefined) {
+      sets.push('colorists_json = ?');
+      vals.push(fields.coloristsJson);
     }
     if (fields.seriesId !== undefined) {
       sets.push('series_id = ?');

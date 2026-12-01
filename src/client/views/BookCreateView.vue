@@ -120,6 +120,7 @@ async function handleCreated(book: BookView): Promise<void> {
       <BookLookupPanel
         mode="pick"
         allow-manual-create
+        allow-direct-manual-create
         show-inline-actions
         show-cancel-button
         id-prefix="book-create-lookup"

@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import BaseModal from '../base/BaseModal.vue';
+import GenresPicker from '../books/GenresPicker.vue';
 import { t } from '../../../shared/locales';
 
 const props = defineProps<{
@@ -18,44 +19,19 @@ const emit = defineEmits<{
 }>();
 
 const selectedGenres = ref<string[]>([]);
-const customInput = ref('');
 
 watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
       selectedGenres.value = [];
-      customInput.value = '';
     }
   }
 );
 
-function toggleGenre(genre: string): void {
-  const idx = selectedGenres.value.indexOf(genre);
-  if (idx >= 0) {
-    selectedGenres.value.splice(idx, 1);
-  } else {
-    selectedGenres.value.push(genre);
-  }
-}
-
-function addCustomToBatch(): void {
-  const clean = customInput.value.trim();
-  if (!clean) return;
-  if (!selectedGenres.value.includes(clean)) {
-    selectedGenres.value.push(clean);
-  }
-  customInput.value = '';
-}
-
-function addCustomToDefaults(): void {
-  const clean = customInput.value.trim();
-  if (!clean) return;
-  if (!selectedGenres.value.includes(clean)) {
-    selectedGenres.value.push(clean);
-  }
-  emit('add-default-genre', clean);
-  customInput.value = '';
+function removeGenre(genre: string): void {
+  const key = genre.toLowerCase();
+  selectedGenres.value = selectedGenres.value.filter((g) => g.toLowerCase() !== key);
 }
 
 function handleConfirm(): void {
@@ -71,45 +47,26 @@ function handleConfirm(): void {
     max-width="560px"
     @close="emit('close')"
   >
-    <div class="ds-stack">
-      <div class="ds-chips">
-        <button
-          v-for="genre in defaultGenres"
-          :key="genre"
-          type="button"
-          class="ds-chip genre-pick-chip"
-          :class="{ 'genre-pick-chip--active': selectedGenres.includes(genre) }"
-          @click="toggleGenre(genre)"
-        >
-          {{ genre }}
-        </button>
-      </div>
-
-      <div class="ds-row">
-        <input
-          v-model="customInput"
-          type="text"
-          class="ds-input genre-custom-input"
-          :placeholder="t('batch.genresCustomPlaceholder')"
-          @keydown.enter.prevent="addCustomToBatch"
-        />
-        <button type="button" class="ds-btn ds-btn--sm" :disabled="!customInput.trim()" @click="addCustomToBatch">
-          {{ t('batch.genresAddToBatch') }}
-        </button>
-        <button type="button" class="ds-btn ds-btn--sm" :disabled="!customInput.trim()" @click="addCustomToDefaults">
-          {{ t('book.addGenreToDefaults') }}
-        </button>
-      </div>
-
-      <div v-if="selectedGenres.length > 0" class="ds-chips">
-        <span v-for="genre in selectedGenres" :key="genre" class="ds-chip genre-pick-chip--active">
-          <span>{{ genre }}</span>
-          <button type="button" class="ds-chip__remove" :aria-label="t('app.delete')" @click="toggleGenre(genre)">
-            ×
-          </button>
-        </span>
-      </div>
-    </div>
+    <GenresPicker
+      v-model="selectedGenres"
+      :available-genres="defaultGenres"
+      hide-label
+      embedded
+      allow-add-to-defaults
+      :add-label="t('batch.genresAddToBatch')"
+      @add-default-genre="(g) => emit('add-default-genre', g)"
+    >
+      <template #footer>
+        <div v-if="selectedGenres.length > 0" class="ds-chips batch-genre-selected">
+          <span v-for="genre in selectedGenres" :key="genre" class="ds-chip batch-genre-chip--active">
+            <span>{{ genre }}</span>
+            <button type="button" class="ds-chip__remove" :aria-label="t('app.delete')" @click="removeGenre(genre)">
+              ×
+            </button>
+          </span>
+        </div>
+      </template>
+    </GenresPicker>
 
     <template #footer>
       <button type="button" class="ds-btn" :disabled="busy" @click="emit('close')">
@@ -128,19 +85,14 @@ function handleConfirm(): void {
 </template>
 
 <style scoped>
-.genre-pick-chip {
-  cursor: pointer;
+.batch-genre-selected {
+  padding-top: var(--space-1);
 }
 
-.genre-pick-chip--active {
+.batch-genre-chip--active {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
   font-weight: 600;
-}
-
-.genre-custom-input {
-  flex: 1;
-  min-width: 180px;
 }
 </style>

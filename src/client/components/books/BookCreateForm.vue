@@ -4,7 +4,9 @@
      directement intégrée dans la fiche Série (SeriesDetailView.vue). -->
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue';
-import CreatorsFields, { mergeCreatorFields } from './CreatorsFields.vue';
+import BookCoreFields from './BookCoreFields.vue';
+import { mergeCreatorFields } from './CreatorsFields.vue';
+import GenresPicker from './GenresPicker.vue';
 import IntegralFields from './IntegralFields.vue';
 import CoverPicker from './CoverPicker.vue';
 import { useLibraryStore } from '../../stores/library.store';
@@ -31,21 +33,10 @@ export interface BookCreateFormInitial {
   genres?: string[];
   oneShot?: boolean;
   expandSeries?: boolean;
+  isIntegral?: boolean;
+  includedVolumes?: string[];
   ownershipStatus?: OwnershipStatus;
 }
-
-const CATEGORIES: BookMainCategory[] = [
-  'BD',
-  'Manga',
-  'Comics',
-  'Roman',
-  'Jeunesse',
-  'Essai',
-  'Poésie / Théâtre',
-  'Pratique',
-  'Art / Beau livre',
-  'Autre'
-];
 
 const props = withDefaults(
   defineProps<{
@@ -107,8 +98,8 @@ function applyInitial(init?: BookCreateFormInitial): void {
   oneShot.value = init?.oneShot ?? false;
   expandSeries.value = init?.expandSeries ?? !init?.seriesId;
   volumeNumber.value = init?.volumeNumber ?? '';
-  isIntegral.value = false;
-  includedVolumes.value = [];
+  isIntegral.value = Boolean(init?.isIntegral);
+  includedVolumes.value = [...(init?.includedVolumes ?? [])];
   publisher.value = init?.publisher ?? '';
   publishYear.value = init?.publishYear ?? '';
   pageCount.value = '';
@@ -161,12 +152,6 @@ async function handlePrefill(): Promise<void> {
   } finally {
     prefilling.value = false;
   }
-}
-
-function toggleGenre(label: string): void {
-  const idx = genres.value.indexOf(label);
-  if (idx >= 0) genres.value.splice(idx, 1);
-  else genres.value.push(label);
 }
 
 async function handleCreate(): Promise<void> {
@@ -247,90 +232,49 @@ onMounted(() => {
 
     <CoverPicker v-model="coverKey" />
 
-    <div class="ds-field">
-      <label class="ds-label" :for="`${idPrefix}-title`">{{ t('scan.fieldTitle') }}</label>
-      <input :id="`${idPrefix}-title`" v-model="title" type="text" class="ds-input" required />
-    </div>
-
-    <CreatorsFields
+    <BookCoreFields
+      v-model:title="title"
       v-model:authors-text="authorsText"
       v-model:scriptwriters-text="scriptwritersText"
       v-model:illustrators-text="illustratorsText"
       v-model:colorists-text="coloristsText"
+      v-model:series-name="seriesName"
+      v-model:volume-number="volumeNumber"
+      v-model:one-shot="oneShot"
+      v-model:publisher="publisher"
+      v-model:publish-year="publishYear"
+      v-model:page-count="pageCount"
+      :main-category="mainCategory"
       :id-prefix="idPrefix"
+      @update:main-category="(v) => { if (v) mainCategory = v; }"
+    >
+      <template #after-oneshot>
+        <label v-if="!oneShot && seriesName.trim()" class="ds-checkbox">
+          <input v-model="expandSeries" type="checkbox" />
+          <span>{{ t('book.expandSeriesCheckbox') }}</span>
+        </label>
+
+        <IntegralFields v-model:is-integral="isIntegral" v-model:included-volumes="includedVolumes" />
+      </template>
+
+      <template #after-category>
+        <div class="ds-field">
+          <label class="ds-label" :for="`${idPrefix}-target`">{{ t('book.ownershipTargetLabel') }}</label>
+          <select :id="`${idPrefix}-target`" v-model="ownershipStatus" class="ds-input">
+            <option value="owned">{{ t('book.statusOwned') }}</option>
+            <option value="wish">{{ t('book.statusWished') }}</option>
+            <option value="none">{{ t('book.statusUnowned') }}</option>
+          </select>
+        </div>
+      </template>
+    </BookCoreFields>
+
+    <GenresPicker
+      v-model="genres"
+      :available-genres="authStore.profile?.defaultGenres ?? []"
+      allow-add-to-defaults
+      @add-default-genre="(g) => authStore.updateDefaultGenres('add', g)"
     />
-
-    <div class="ds-grid-2">
-      <div class="ds-field">
-        <label class="ds-label" :for="`${idPrefix}-series`">{{ t('scan.fieldSeries') }}</label>
-        <input :id="`${idPrefix}-series`" v-model="seriesName" type="text" class="ds-input" :disabled="oneShot" />
-      </div>
-      <div class="ds-field">
-        <label class="ds-label" :for="`${idPrefix}-volume`">{{ t('scan.fieldVolume') }}</label>
-        <input :id="`${idPrefix}-volume`" v-model="volumeNumber" type="text" class="ds-input" :disabled="oneShot" />
-      </div>
-    </div>
-
-    <label class="ds-checkbox">
-      <input v-model="oneShot" type="checkbox" />
-      <span>{{ t('book.noSeriesCheckbox') }}</span>
-    </label>
-
-    <label v-if="!oneShot && seriesName.trim()" class="ds-checkbox">
-      <input v-model="expandSeries" type="checkbox" />
-      <span>{{ t('book.expandSeriesCheckbox') }}</span>
-    </label>
-
-    <IntegralFields v-model:is-integral="isIntegral" v-model:included-volumes="includedVolumes" />
-
-    <div class="ds-grid-3">
-      <div class="ds-field">
-        <label class="ds-label" :for="`${idPrefix}-publisher`">{{ t('book.publisherLabel') }}</label>
-        <input :id="`${idPrefix}-publisher`" v-model="publisher" type="text" class="ds-input" />
-      </div>
-      <div class="ds-field">
-        <label class="ds-label" :for="`${idPrefix}-year`">{{ t('book.publishYearLabel') }}</label>
-        <input :id="`${idPrefix}-year`" v-model="publishYear" type="text" class="ds-input" />
-      </div>
-      <div class="ds-field">
-        <label class="ds-label" :for="`${idPrefix}-pages`">{{ t('book.pageCountLabel') }}</label>
-        <input :id="`${idPrefix}-pages`" v-model="pageCount" type="number" min="1" class="ds-input" />
-      </div>
-    </div>
-
-    <div class="ds-grid-2">
-      <div class="ds-field">
-        <label class="ds-label" :for="`${idPrefix}-category`">{{ t('book.categoryLabel') }}</label>
-        <select :id="`${idPrefix}-category`" v-model="mainCategory" class="ds-input">
-          <option v-for="cat in CATEGORIES" :key="cat" :value="cat">{{ cat }}</option>
-        </select>
-      </div>
-
-      <div class="ds-field">
-        <label class="ds-label" :for="`${idPrefix}-target`">{{ t('book.ownershipTargetLabel') }}</label>
-        <select :id="`${idPrefix}-target`" v-model="ownershipStatus" class="ds-input">
-          <option value="owned">{{ t('book.statusOwned') }}</option>
-          <option value="wish">{{ t('book.statusWished') }}</option>
-          <option value="none">{{ t('book.statusUnowned') }}</option>
-        </select>
-      </div>
-    </div>
-
-    <div class="ds-panel ds-stack">
-      <span class="ds-label">{{ t('book.genresLabel') }}</span>
-      <div class="ds-chips">
-        <button
-          v-for="g in authStore.profile?.defaultGenres ?? []"
-          :key="g"
-          type="button"
-          class="ds-chip create-genre-chip"
-          :class="{ 'create-genre-chip--active': genres.includes(g) }"
-          @click="toggleGenre(g)"
-        >
-          {{ g }}
-        </button>
-      </div>
-    </div>
 
     <div class="ds-row create-actions-end">
       <button type="button" class="ds-btn" :disabled="submitting" @click="emit('cancel')">
@@ -347,17 +291,6 @@ onMounted(() => {
 .create-isbn-input {
   flex: 1;
   min-width: 180px;
-}
-
-.create-genre-chip {
-  cursor: pointer;
-}
-
-.create-genre-chip--active {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-  color: var(--accent);
-  font-weight: 600;
 }
 
 .create-actions-end {

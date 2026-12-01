@@ -24,6 +24,20 @@ export type BookMainCategory =
   | 'Art / Beau livre'
   | 'Autre';
 
+/** Source de vérité unique des catégories principales (partagée création, édition, Photo IA et Admin). */
+export const BOOK_MAIN_CATEGORIES: readonly BookMainCategory[] = [
+  'BD',
+  'Manga',
+  'Comics',
+  'Roman',
+  'Jeunesse',
+  'Essai',
+  'Poésie / Théâtre',
+  'Pratique',
+  'Art / Beau livre',
+  'Autre'
+] as const;
+
 export type OwnershipStatus = 'none' | 'wish' | 'owned';
 export type ReadingStatus = 'none' | 'to_read' | 'reading' | 'read' | 'abandoned';
 export type LibraryMemberRole = 'owner' | 'member';

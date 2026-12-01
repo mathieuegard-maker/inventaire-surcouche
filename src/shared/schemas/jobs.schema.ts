@@ -44,11 +44,14 @@ export const photoEditedFieldsSchema = z.object({
   title: z.string().trim().max(300).nullable().optional(),
   seriesName: z.string().trim().max(200).nullable().optional(),
   volumeNumber: z.number().int().min(0).max(9999).nullable().optional(),
+  oneShot: z.boolean().optional(),
   authors: z.array(z.string().trim().min(1).max(150)).max(30).optional(),
   scriptwriters: z.array(z.string().trim().min(1).max(150)).max(30).optional(),
   illustrators: z.array(z.string().trim().min(1).max(150)).max(30).optional(),
   colorists: z.array(z.string().trim().min(1).max(150)).max(30).optional(),
   publisher: z.string().trim().max(150).nullable().optional(),
+  publishYear: z.string().trim().max(16).nullable().optional(),
+  pageCount: z.number().int().min(1).max(20000).nullable().optional(),
   mainCategory: z
     .enum([
       'BD',
@@ -62,7 +65,8 @@ export const photoEditedFieldsSchema = z.object({
       'Art / Beau livre',
       'Autre'
     ])
-    .optional()
+    .optional(),
+  genres: z.array(z.string().trim().min(1).max(60)).max(30).optional()
 });
 
 export const updatePhotoJobItemSchema = z.object({

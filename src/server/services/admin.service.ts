@@ -68,6 +68,9 @@ export interface AdminCatalogBookItem {
   seriesName: string | null;
   volumeNumber: number | null;
   authors: string[];
+  scriptwriters: string[];
+  illustrators: string[];
+  colorists: string[];
   publisher: string | null;
   publishYear: string | null;
   mainCategory: BookMainCategory;
@@ -173,6 +176,9 @@ export class AdminService {
         seriesName: r.series_name,
         volumeNumber: r.volume_number,
         authors: parseJsonArray(r.authors_json),
+        scriptwriters: parseJsonArray(r.scriptwriters_json),
+        illustrators: parseJsonArray(r.illustrators_json),
+        colorists: parseJsonArray(r.colorists_json),
         publisher: r.publisher,
         publishYear: r.publish_year,
         mainCategory: r.main_category,
@@ -198,6 +204,9 @@ export class AdminService {
     patch: {
       title?: string;
       authors?: string[];
+      scriptwriters?: string[];
+      illustrators?: string[];
+      colorists?: string[];
       seriesName?: string | null;
       volumeNumber?: number | null;
       publisher?: string | null;
@@ -241,6 +250,9 @@ export class AdminService {
 
     if (patch.title !== undefined) lockedToAdd.push('title');
     if (patch.authors !== undefined) lockedToAdd.push('authors');
+    if (patch.scriptwriters !== undefined) lockedToAdd.push('scriptwriters');
+    if (patch.illustrators !== undefined) lockedToAdd.push('illustrators');
+    if (patch.colorists !== undefined) lockedToAdd.push('colorists');
     if (patch.volumeNumber !== undefined) lockedToAdd.push('volumeNumber', 'volumeLabel', 'sortOrder');
     if (patch.publisher !== undefined) lockedToAdd.push('publisher');
     if (patch.publishYear !== undefined) lockedToAdd.push('publishYear');
@@ -261,6 +273,9 @@ export class AdminService {
           title: patch.title !== undefined ? patch.title.trim() : undefined,
           normalizedTitle: patch.title !== undefined ? normalizeTextKey(patch.title) : undefined,
           authorsJson: patch.authors !== undefined ? JSON.stringify(patch.authors) : undefined,
+          scriptwritersJson: patch.scriptwriters !== undefined ? JSON.stringify(patch.scriptwriters) : undefined,
+          illustratorsJson: patch.illustrators !== undefined ? JSON.stringify(patch.illustrators) : undefined,
+          coloristsJson: patch.colorists !== undefined ? JSON.stringify(patch.colorists) : undefined,
           seriesId: resolvedSeriesId,
           volumeNumber: patch.volumeNumber,
           volumeLabel: patch.volumeNumber !== undefined && patch.volumeNumber !== null ? String(patch.volumeNumber) : null,

@@ -13,7 +13,7 @@ import {
   Split
 } from '@lucide/vue';
 import BookCard from '../components/books/BookCard.vue';
-import BookCreateForm, { type BookCreateFormInitial } from '../components/books/BookCreateForm.vue';
+import type { BookCreateFormInitial } from '../components/books/BookCreateForm.vue';
 import SeriesCard from '../components/books/SeriesCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
 import BaseModal from '../components/base/BaseModal.vue';
@@ -25,6 +25,7 @@ import LendModal from '../components/modals/LendModal.vue';
 import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
 import SeriesAttachModal from '../components/modals/SeriesAttachModal.vue';
 import BookLookupModal, { type BookLookupHints } from '../components/modals/BookLookupModal.vue';
+import BookCreateModal from '../components/modals/BookCreateModal.vue';
 import MergeBooksModal from '../components/modals/MergeBooksModal.vue';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useLibraryStore } from '../stores/library.store';
@@ -294,6 +295,9 @@ const seriesDefaults = computed<BookCreateFormInitial>(() => {
   const catCounts = new Map<BookMainCategory, number>();
   const genreCounts = new Map<string, number>();
   const authorCounts = new Map<string, number>();
+  const scriptwriterCounts = new Map<string, number>();
+  const illustratorCounts = new Map<string, number>();
+  const coloristCounts = new Map<string, number>();
 
   for (const b of books.value) {
     if (b.publisher?.trim()) {
@@ -307,6 +311,15 @@ const seriesDefaults = computed<BookCreateFormInitial>(() => {
     }
     for (const a of b.authors) {
       if (a.trim()) authorCounts.set(a.trim(), (authorCounts.get(a.trim()) ?? 0) + 1);
+    }
+    for (const sc of b.scriptwriters ?? []) {
+      if (sc.trim()) scriptwriterCounts.set(sc.trim(), (scriptwriterCounts.get(sc.trim()) ?? 0) + 1);
+    }
+    for (const il of b.illustrators ?? []) {
+      if (il.trim()) illustratorCounts.set(il.trim(), (illustratorCounts.get(il.trim()) ?? 0) + 1);
+    }
+    for (const co of b.colorists ?? []) {
+      if (co.trim()) coloristCounts.set(co.trim(), (coloristCounts.get(co.trim()) ?? 0) + 1);
     }
   }
 
@@ -322,6 +335,12 @@ const seriesDefaults = computed<BookCreateFormInitial>(() => {
     return best;
   };
 
+  const topList = (map: Map<string, number>, limit = 4): string[] =>
+    Array.from(map.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([name]) => name);
+
   const defaultGenresSet = new Set(authStore.profile?.defaultGenres ?? []);
   const prefillGenres = Array.from(genreCounts.entries())
     .filter(([g]) => defaultGenresSet.size === 0 || defaultGenresSet.has(g))
@@ -329,15 +348,15 @@ const seriesDefaults = computed<BookCreateFormInitial>(() => {
     .slice(0, 3)
     .map(([g]) => g);
 
-  const fallbackAuthors = Array.from(authorCounts.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 4)
-    .map(([a]) => a);
+  const fallbackAuthors = topList(authorCounts);
 
   return {
     seriesId: s.id,
     seriesName: s.canonicalName,
     authors: s.primaryAuthors.length > 0 ? s.primaryAuthors : fallbackAuthors,
+    scriptwriters: topList(scriptwriterCounts, 3),
+    illustrators: topList(illustratorCounts, 3),
+    colorists: topList(coloristCounts, 3),
     publisher: topKey(pubCounts),
     mainCategory: topKey(catCounts) ?? 'BD',
     genres: prefillGenres,
@@ -380,6 +399,9 @@ const addVolumeInitial = computed<BookCreateFormInitial>(() => {
     seriesName: draftSeries,
     volumeNumber: draft.volumeNumber?.trim() ?? '',
     authors: draftAuthors,
+    scriptwriters: sameSeries ? defaults.scriptwriters ?? [] : [],
+    illustrators: sameSeries ? defaults.illustrators ?? [] : [],
+    colorists: sameSeries ? defaults.colorists ?? [] : [],
     publisher: draft.publisher?.trim() || null,
     mainCategory: defaults.mainCategory ?? 'BD',
     genres: defaults.genres ?? [],
@@ -989,21 +1011,14 @@ async function confirmGenres(genres: string[]): Promise<void> {
         @create-manual="handleAddVolumeCreateManual"
       />
 
-      <BaseModal
+      <BookCreateModal
         :open="addVolumeOpen"
         :title="t('series.addVolumeModalTitle', { name: series.canonicalName })"
-        max-width="640px"
+        :initial="addVolumeInitial"
+        id-prefix="series-add-vol"
         @close="addVolumeOpen = false"
-      >
-        <BookCreateForm
-          v-if="addVolumeOpen"
-          :initial="addVolumeInitial"
-          embedded
-          id-prefix="series-add-vol"
-          @created="handleVolumeCreated"
-          @cancel="addVolumeOpen = false"
-        />
-      </BaseModal>
+        @created="handleVolumeCreated"
+      />
 
       <BaseModal
         :open="addIntegralOpen"

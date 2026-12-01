@@ -50,12 +50,16 @@ export interface PhotoItemEditedFields {
   title?: string | null;
   seriesName?: string | null;
   volumeNumber?: number | null;
+  oneShot?: boolean;
   authors?: string[];
   scriptwriters?: string[];
   illustrators?: string[];
   colorists?: string[];
   publisher?: string | null;
+  publishYear?: string | null;
+  pageCount?: number | null;
   mainCategory?: BookMainCategory;
+  genres?: string[];
 }
 
 export interface ScanCommitBanner {
