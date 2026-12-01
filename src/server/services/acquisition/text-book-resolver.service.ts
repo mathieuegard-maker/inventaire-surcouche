@@ -66,6 +66,7 @@ export interface ResolvedBookCandidate {
   isIntegral?: boolean;
   includedVolumes?: string[];
   mainCategory?: BookMainCategory;
+  mainCategoryConfidence?: 'explicit' | 'fallback';
   pageCount?: number | null;
   language?: string | null;
   source: string;
@@ -226,6 +227,7 @@ function toResolvedCandidate(rec: SourceCandidateRecord): ResolvedBookCandidate 
     isIntegral,
     includedVolumes: incVols,
     mainCategory: classified.mainCategory,
+    mainCategoryConfidence: classified.confidence,
     pageCount: rec.pageCount ?? null,
     language: rec.language ?? null,
     source: rec.source
@@ -460,11 +462,14 @@ export class TextBookResolverService {
     if (!existing.publishYear && incoming.publishYear) existing.publishYear = incoming.publishYear;
     if (!existing.language && incoming.language) existing.language = incoming.language;
     if (
-      (!existing.mainCategory || existing.mainCategory === 'Autre') &&
       incoming.mainCategory &&
-      incoming.mainCategory !== 'Autre'
+      incoming.mainCategory !== 'Autre' &&
+      (!existing.mainCategory ||
+        existing.mainCategory === 'Autre' ||
+        (existing.mainCategoryConfidence === 'fallback' && incoming.mainCategoryConfidence === 'explicit'))
     ) {
       existing.mainCategory = incoming.mainCategory;
+      existing.mainCategoryConfidence = incoming.mainCategoryConfidence;
     }
     if (existing.authors.length === 0 && incoming.authors.length > 0) existing.authors = [...incoming.authors];
 
@@ -1452,7 +1457,7 @@ export class TextBookResolverService {
               ...(await this.connectors.bnf.searchByTitleAndAuthor(relaxedKeywords, undefined, 8).catch(() => []))
             );
           }
-          if (hits.length === 0 && allowGoogleBooks && query.mode !== 'fast' && this.connectors.googleBooks.searchByText) {
+          if (hits.length === 0 && allowGoogleBooks && this.connectors.googleBooks.searchByText) {
             hits.push(...(await this.connectors.googleBooks.searchByText(relaxedKeywords, 6).catch(() => [])));
           }
           for (const hit of hits) {

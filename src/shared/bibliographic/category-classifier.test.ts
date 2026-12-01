@@ -139,4 +139,32 @@ describe('Vague 4 — Classification média (Jeunesse, BD/Comics, Roman/ill.) & 
       }).mainCategory
     ).toBe('Art / Beau livre');
   });
+
+  it('v1.2.3-dev.1 — classe les romans graphiques illustrés BnF (Les Indes fourbes, La bibliomule de Cordoue, Les Miroirs du Crime) en BD malgré "histoire" ou "crime"', () => {
+    const indes = classifyBookMetadata({
+      title: 'Les Indes fourbes',
+      subtitle: "ou une seconde partie de l'histoire de la vie de l'aventurier nommé Don Pablos de Ségovie",
+      publisher: 'Delcourt',
+      contentKind: 'illustrated',
+      rawSubjects: []
+    });
+    expect(indes.mainCategory).toBe('BD');
+
+    const bibliomule = classifyBookMetadata({
+      title: 'La bibliomule de Cordoue',
+      publisher: 'Dargaud',
+      contentKind: 'illustrated',
+      rawSubjects: ['Cordoue (Espagne) -- Histoire']
+    });
+    expect(bibliomule.mainCategory).toBe('BD');
+
+    const miroirs = classifyBookMetadata({
+      title: 'Les tueurs de Pigalle',
+      series: 'Les miroirs du crime',
+      publisher: 'Glénat',
+      contentKind: 'illustrated',
+      rawSubjects: []
+    });
+    expect(miroirs.mainCategory).toBe('BD');
+  });
 });

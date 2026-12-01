@@ -251,4 +251,71 @@ describe('candidate-match.util — garde-fous partagés Import & Rattrapage manu
       )
     ).toBe(true);
   });
+
+  it('v1.2.3-dev.1 — accepte Sergent Kirk <-> Sgt Kirk, 0+0=Duco! <-> 0+0 = Duco !, EP Jacobs <-> Edgar P. Jacobs et Juarez fallback Inventaire', () => {
+    // 1. Abréviation courante Sergent <-> Sgt sur titre vide
+    expect(
+      isCandidateMatchAcceptable(
+        { title: null, series: 'Sergent Kirk', volumeNumber: '1', author: 'Hugo Pratt', mainCategory: 'BD' },
+        {
+          isbn13: '9782754802369',
+          title: 'Sgt Kirk',
+          seriesName: 'Sgt Kirk',
+          volumeNumber: 1,
+          authors: ['Hugo Pratt', 'Hector Oesterheld'],
+          mainCategory: 'BD',
+          pageCount: 186
+        }
+      )
+    ).toBe(true);
+
+    // 2. Opérateurs mathématiques collés 0+0=Duco! vs 0+0 = Duco !
+    expect(
+      isCandidateMatchAcceptable(
+        { title: '0+0=Duco!', series: "Elève Ducobu (L')", volumeNumber: '20', author: 'Zidrou, Godi', mainCategory: 'BD' },
+        {
+          isbn13: '9782803634477',
+          title: '0+0 = Duco !',
+          seriesName: "L'élève Ducobu",
+          volumeNumber: 20,
+          authors: ['Bernard Godi', 'Zidrou'],
+          mainCategory: 'BD',
+          pageCount: 45
+        }
+      )
+    ).toBe(true);
+
+    // 3. Initiales doubles EP Jacobs <-> Edgar P. Jacobs
+    expect(
+      isCandidateMatchAcceptable(
+        { title: "Le mystère de la grande pyramide", series: 'Blake et Mortimer', volumeNumber: '4', author: 'EP Jacobs', mainCategory: 'BD' },
+        {
+          isbn13: '9782870970089',
+          title: 'Le Mystère de la Grande Pyramide Tome 1: le Papyrus de Manethon',
+          seriesName: 'Blake et Mortimer',
+          volumeNumber: 4,
+          authors: ['Edgar P. Jacobs'],
+          mainCategory: 'BD',
+          pageCount: 57
+        }
+      )
+    ).toBe(true);
+
+    // 4. One-shot BD sur Inventaire.io en fallback 'Roman' sans pagination (Juarez)
+    expect(
+      isCandidateMatchAcceptable(
+        { title: 'Juarez', series: null, volumeNumber: null, author: 'Sergeef, Rouge', mainCategory: 'BD' },
+        {
+          isbn13: '9782723482134',
+          title: 'Juarez',
+          seriesName: null,
+          volumeNumber: null,
+          authors: ['Corentin Rouge', 'Nathalie Sergeef'],
+          mainCategory: 'Roman',
+          mainCategoryConfidence: 'fallback',
+          pageCount: null
+        }
+      )
+    ).toBe(true);
+  });
 });

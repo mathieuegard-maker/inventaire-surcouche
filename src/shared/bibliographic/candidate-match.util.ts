@@ -36,6 +36,8 @@ export interface CandidateMatchTarget {
   isIntegral?: boolean;
   language?: string | null;
   mainCategory?: BookMainCategory | null;
+  /** 'explicit' si déduit d'un signal bibliographique solide, 'fallback' si défaut générique (ex. fiche Inventaire sans Dewey). */
+  mainCategoryConfidence?: 'explicit' | 'fallback';
   pageCount?: number | null;
 }
 
@@ -460,15 +462,22 @@ export function isCandidateMatchAcceptable(
 
   // 1d. Séparation média Graphique (BD/Manga/Comics) <-> Prose (Roman/Essai/Poésie)
   // Empêche qu'un import BD ne matche un roman poche homonyme (ex. Nestor Burma 224 p. 10/18),
-  // tout en tolérant une BD courte (<= 80 p.) classée Roman par défaut BnF (ex. Les Maîtres cartographes T.5).
+  // tout en tolérant :
+  // - une BD courte (<= 80 p.) classée Roman par défaut BnF (ex. Les Maîtres cartographes T.5),
+  // - un candidat sans signal catégorie explicite ni pagination (ex. one-shot BD Inventaire "Juarez" en fallback 'Roman').
   if (isGraphicCategory(query.mainCategory) && isProseCategory(cand.mainCategory)) {
     const looksLikeShortGraphicFallback =
       !cand.isIntegral && typeof cand.pageCount === 'number' && cand.pageCount > 0 && cand.pageCount <= 80;
-    if (!looksLikeShortGraphicFallback) {
+    const isUnverifiedFallbackProse =
+      cand.mainCategoryConfidence === 'fallback' &&
+      (cand.pageCount === null || cand.pageCount === undefined);
+    if (!looksLikeShortGraphicFallback && !isUnverifiedFallbackProse) {
       return false;
     }
   } else if (isProseCategory(query.mainCategory) && isGraphicCategory(cand.mainCategory)) {
-    return false;
+    if (cand.mainCategoryConfidence !== 'fallback') {
+      return false;
+    }
   }
 
   const reqVol = normalizeSeriesNumber(query.volumeNumber != null ? String(query.volumeNumber) : '');

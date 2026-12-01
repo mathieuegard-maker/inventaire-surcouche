@@ -2,6 +2,7 @@
 // Orchestrateur Pipeline 3 Étages : ISBN -> Tableau Comparatif -> Graphe & Couverture WebP -> Catalogue Central -> Liaison Foyer.
 
 import crypto from 'node:crypto';
+import { extractPartHint } from '../../../shared/bibliographic/candidate-match.util';
 import {
   buildEditionLineage,
   electDominantSeriesLineage,
@@ -356,11 +357,46 @@ export class IngestionService {
         }
 
         // 3. Rattachement éventuel à une œuvre déjà existante :
-        //    Ordre strict : ISBN -> Q-ID Wikidata -> titre distinctif dans la série -> n° de tome (UNIQUEMENT si contenu compatible)
+        //    Ordre strict : ISBN -> Q-ID Wikidata (si même tome/nature) -> titre distinctif dans la série -> n° de tome (UNIQUEMENT si contenu compatible)
         const resolvedSeriesRow = resolvedSeriesId ? this.catalogRepo.findSeriesById(resolvedSeriesId) : null;
+        const seriesLabelForConflict = resolvedSeriesRow?.canonical_name ?? draft.seriesName ?? '';
+        const hasVolumeOrNatureConflict = (candidate: BookRow | null): boolean => {
+          if (!candidate) return false;
+          if (Boolean(candidate.is_integral) !== Boolean(draft.isIntegral)) return true;
+          const candPart = extractPartHint(candidate.title);
+          const draftPart = extractPartHint(draft.title);
+          if (candPart !== null && draftPart !== null && candPart !== draftPart) {
+            return true;
+          }
+          if (
+            candidate.volume_number !== null &&
+            draft.volumeNumber !== null &&
+            candidate.volume_number !== draft.volumeNumber
+          ) {
+            // Tolère uniquement une réédition à numérotation décalée du MÊME album au titre distinctif identique
+            // (ex. Tintin en Amérique #2 Casterman <-> #3 Wikidata), jamais un titre générique (3 Adolf) ni deux parties distinctes (Naheulbeuk).
+            const draftNonGeneric = !isGenericVolumeTitle(draft.title, seriesLabelForConflict);
+            const candNonGeneric = !isGenericVolumeTitle(candidate.title, seriesLabelForConflict);
+            const sameDistinctiveTitle =
+              draftNonGeneric &&
+              candNonGeneric &&
+              ((Boolean(draft.normalizedTitle) && candidate.normalized_title === draft.normalizedTitle) ||
+                (Boolean(extractFranchiseBaseName(draft.title).normalizedKey) &&
+                  extractFranchiseBaseName(candidate.title).normalizedKey ===
+                    extractFranchiseBaseName(draft.title).normalizedKey) ||
+                (tokenOverlapRatio(draft.title, candidate.title) >= 0.8 &&
+                  tokenOverlapRatio(candidate.title, draft.title) >= 0.8));
+            if (!sameDistinctiveTitle) {
+              return true;
+            }
+          }
+          return false;
+        };
+        const wikidataCandidate = draft.wikidataWorkQid
+          ? this.catalogRepo.findBookByWikidataQid(draft.wikidataWorkQid)
+          : null;
         let existingWork: BookRow | null =
-          bookRow ??
-          (draft.wikidataWorkQid ? this.catalogRepo.findBookByWikidataQid(draft.wikidataWorkQid) : null);
+          bookRow ?? (hasVolumeOrNatureConflict(wikidataCandidate) ? null : wikidataCandidate);
 
         if (!existingWork && resolvedSeriesId) {
           const seriesLabel = resolvedSeriesRow?.canonical_name ?? draft.seriesName ?? '';
@@ -368,14 +404,14 @@ export class IngestionService {
 
           if (!isGeneric && draft.normalizedTitle) {
             const byExact = this.catalogRepo.findBookInSeriesByNormalizedTitle(resolvedSeriesId, draft.normalizedTitle);
-            if (byExact && Boolean(byExact.is_integral) === Boolean(draft.isIntegral)) {
+            if (byExact && !hasVolumeOrNatureConflict(byExact)) {
               existingWork = byExact;
             } else {
               const strippedIn = extractFranchiseBaseName(draft.title).normalizedKey;
               const seriesBooks = this.catalogRepo.listBooksBySeriesId(resolvedSeriesId);
               existingWork =
                 seriesBooks.find((b) => {
-                  if (Boolean(b.is_integral) !== Boolean(draft.isIntegral)) return false;
+                  if (hasVolumeOrNatureConflict(b)) return false;
                   if (isGenericVolumeTitle(b.title, seriesLabel)) return false;
                   if (strippedIn && extractFranchiseBaseName(b.title).normalizedKey === strippedIn) return true;
                   return tokenOverlapRatio(draft.title, b.title) >= 0.8 && tokenOverlapRatio(b.title, draft.title) >= 0.8;
@@ -478,13 +514,21 @@ export class IngestionService {
           }
         }
 
+        const baseCanonicalId = draft.wikidataWorkQid
+          ? `wd:${draft.wikidataWorkQid}`
+          : draft.inventaireWorkUri
+            ? `inv:${draft.inventaireWorkUri}`
+            : `isbn:${isbn13}`;
+        const existingByBaseCanonical = !existingWork ? this.catalogRepo.findBookByWorkCanonicalId(baseCanonicalId) : null;
+        const canonicalSharedWithOtherVolume =
+          Boolean(existingByBaseCanonical && hasVolumeOrNatureConflict(existingByBaseCanonical)) ||
+          Boolean(wikidataCandidate && hasVolumeOrNatureConflict(wikidataCandidate));
         const workCanonicalId =
           existingWork?.work_canonical_id ??
-          (draft.wikidataWorkQid
-            ? `wd:${draft.wikidataWorkQid}`
-            : draft.inventaireWorkUri
-              ? `inv:${draft.inventaireWorkUri}`
-              : `isbn:${isbn13}`);
+          (canonicalSharedWithOtherVolume
+            ? `${baseCanonicalId}:vol:${draft.volumeNumber ?? isbn13}`
+            : baseCanonicalId);
+        const effectiveWikidataWorkQid = canonicalSharedWithOtherVolume ? null : draft.wikidataWorkQid;
 
         // Si l'œuvre canonique existe déjà avec un Q-ID Wikidata et un n° de tome établi,
         // une réédition à numérotation décalée (ex. Tintin Casterman vs Wikidata) ne doit pas écraser son n° de tome canonique.
@@ -518,7 +562,7 @@ export class IngestionService {
           mainCategory: draft.mainCategory,
           subgenres: draft.subgenres,
           coverKey,
-          wikidataQid: draft.wikidataWorkQid,
+          wikidataQid: effectiveWikidataWorkQid,
           inventaireUri: draft.inventaireWorkUri,
           sourceOrigin: 'auto',
           now

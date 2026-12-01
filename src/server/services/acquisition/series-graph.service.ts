@@ -1563,8 +1563,9 @@ export class SeriesGraphService {
       // Recherche d'un tome déjà existant dans ce découpage :
       // Invariant universel : deux tomes de numéros connus et différents ne fusionnent JAMAIS,
       // et un titre générique (ex. "Bug", "Tome 1") ne matche JAMAIS uniquement sur son titre.
+      const wdBookCandidate = work.wikidataQid ? this.catalogRepo.findBookByWikidataQid(work.wikidataQid) : null;
       let existingBook: BookRow | null =
-        (work.wikidataQid ? this.catalogRepo.findBookByWikidataQid(work.wikidataQid) : null) ??
+        (wdBookCandidate && !hasConflictingVolume(wdBookCandidate) ? wdBookCandidate : null) ??
         work.isbn13s
           .map((isbn) => this.catalogRepo.findBookByIsbn13(isbn))
           .find(

@@ -352,8 +352,14 @@ describe('Jalon 2 — Pipeline Bibliographique 3 Étages (Anti-fausses séries, 
       }
     });
 
+    const localCoverService = new CoverService({
+      coversDir: tmpCoversDir,
+      catalogRepo,
+      libraryRepo,
+      fetchImpl: async () => new Response('', { status: 404 })
+    });
     const comparisonService = new ComparisonTableService({ connectors });
-    const seriesGraphService = new SeriesGraphService({ catalogRepo, connectors, coverService });
+    const seriesGraphService = new SeriesGraphService({ catalogRepo, connectors, coverService: localCoverService });
     const ingestion = new IngestionService({
       catalogRepo,
       libraryRepo,
@@ -361,7 +367,7 @@ describe('Jalon 2 — Pipeline Bibliographique 3 Étages (Anti-fausses séries, 
       logRepo,
       comparisonService,
       seriesGraphService,
-      coverService
+      coverService: localCoverService
     });
 
     // 1. Astérix : 2 éditions du T21 -> 1 seule série (1 seul découpage) et 1 seule œuvre avec 2 ISBNs
@@ -506,8 +512,14 @@ describe('Jalon 2 — Pipeline Bibliographique 3 Étages (Anti-fausses séries, 
       }
     });
 
+    const localCoverService = new CoverService({
+      coversDir: tmpCoversDir,
+      catalogRepo,
+      libraryRepo,
+      fetchImpl: async () => new Response('', { status: 404 })
+    });
     const comparisonService = new ComparisonTableService({ connectors });
-    const seriesGraphService = new SeriesGraphService({ catalogRepo, connectors, coverService });
+    const seriesGraphService = new SeriesGraphService({ catalogRepo, connectors, coverService: localCoverService });
     const ingestion = new IngestionService({
       catalogRepo,
       libraryRepo,
@@ -515,7 +527,7 @@ describe('Jalon 2 — Pipeline Bibliographique 3 Étages (Anti-fausses séries, 
       logRepo,
       comparisonService,
       seriesGraphService,
-      coverService
+      coverService: localCoverService
     });
 
     // 1. Ingestion initiale (Couche 1 Robot)
@@ -564,5 +576,100 @@ describe('Jalon 2 — Pipeline Bibliographique 3 Étages (Anti-fausses séries, 
     expect(refreshed.results[0].book!.title).toBe('Mon Titre Perso Foyer');
     expect(refreshed.results[0].book!.publisher).toBe('Éditeur Corrigé Admin');
     expect(refreshed.results[0].book!.hasUserOverrides).toBe(true);
+  });
+
+  it('v1.2.3-dev.1 — ne fusionne jamais deux tomes de numéros distincts même si Inventaire/Wikidata partage le même Q-ID ou URI de série (Naheulbeuk T.1/T.2, 3 Adolf)', async () => {
+    const connectors = createMockConnectors({
+      bnfByIsbn: {
+        '9782913714670': {
+          source: 'bnf',
+          isbn13: '9782913714670',
+          title: 'Première saison, partie 1',
+          seriesName: 'Le donjon de Naheulbeuk',
+          seriesLinkKind: 'marc_ensemble_460',
+          volumeNumber: '1',
+          authors: ['John Lang', 'Marion Poinsot'],
+          scriptwriters: ['John Lang'],
+          illustrators: ['Marion Poinsot'],
+          publisher: 'Clair de lune',
+          pageCount: 48,
+          rawSubjects: ['Bandes dessinées']
+        },
+        '9782913714816': {
+          source: 'bnf',
+          isbn13: '9782913714816',
+          title: 'Première saison, partie 2',
+          seriesName: 'Le donjon de Naheulbeuk',
+          seriesLinkKind: 'marc_ensemble_460',
+          volumeNumber: '2',
+          authors: ['John Lang', 'Marion Poinsot'],
+          scriptwriters: ['John Lang'],
+          illustrators: ['Marion Poinsot'],
+          publisher: 'Clair de lune',
+          pageCount: 48,
+          rawSubjects: ['Bandes dessinées']
+        }
+      },
+      inventaireByIsbn: {
+        '9782913714670': {
+          source: 'inventaire',
+          isbn13: '9782913714670',
+          title: 'Le donjon de Naheulbeuk',
+          inventaireWorkUri: 'inv:shared_season1_uri',
+          wikidataWorkQid: 'Q360684',
+          authors: ['John Lang'],
+          scriptwriters: [],
+          illustrators: [],
+          rawSubjects: []
+        },
+        '9782913714816': {
+          source: 'inventaire',
+          isbn13: '9782913714816',
+          title: 'Le donjon de Naheulbeuk',
+          inventaireWorkUri: 'inv:shared_season1_uri',
+          wikidataWorkQid: 'Q360684',
+          authors: ['John Lang'],
+          scriptwriters: [],
+          illustrators: [],
+          rawSubjects: []
+        }
+      }
+    });
+
+    const localCoverService = new CoverService({
+      coversDir: tmpCoversDir,
+      catalogRepo,
+      libraryRepo,
+      fetchImpl: async () => new Response('', { status: 404 })
+    });
+    const comparisonService = new ComparisonTableService({ connectors });
+    const seriesGraphService = new SeriesGraphService({ catalogRepo, connectors, coverService: localCoverService });
+    const ingestion = new IngestionService({
+      catalogRepo,
+      libraryRepo,
+      jobRepo,
+      logRepo,
+      comparisonService,
+      seriesGraphService,
+      coverService: localCoverService
+    });
+
+    const res = await ingestion.resolveIsbns({
+      rawIsbns: ['9782913714670', '9782913714816'],
+      channel: 'import',
+      action: 'preview',
+      userId,
+      libraryId
+    });
+
+    const t1 = res.results[0].book!;
+    const t2 = res.results[1].book!;
+    expect(t1).toBeTruthy();
+    expect(t2).toBeTruthy();
+    expect(t1.id).not.toBe(t2.id);
+    expect(t1.volumeNumber).toBe(1);
+    expect(t2.volumeNumber).toBe(2);
+    expect(t1.title).toBe('Première saison, partie 1');
+    expect(t2.title).toBe('Première saison, partie 2');
   });
 });

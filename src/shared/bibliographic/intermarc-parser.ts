@@ -668,17 +668,29 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
     (isExplicitGraphic || Boolean(ensembleSeriesName)) &&
     !isUnabridgedProse;
 
+  const noteOrDescCompilationHint =
+    COMPILATION_NOTE_RE.test(notesText) || COMPILATION_NOTE_RE.test(description ?? '');
+
+  const isShortSingleGraphicVolume = Boolean(
+    isExplicitGraphic &&
+      pageCount !== undefined &&
+      pageCount <= 80 &&
+      !isMultiVolumeBoxSet &&
+      !noteOrDescCompilationHint &&
+      Boolean(ensembleVolumeNumber && /^\d+$/.test(ensembleVolumeNumber)) &&
+      !/\btomes?\s*\d{1,2}\s*(?:-|–|à)\s*\d{1,2}\b/i.test(fullTitleText)
+  );
+
   const seriesOrColIntegralHint =
+    !isShortSingleGraphicVolume &&
     (isExplicitGraphic || Boolean(ensembleSeriesName)) &&
     INTEGRAL_TITLE_RE.test(`${ensembleSeriesName ?? ''} ${collectionName ?? ''}`);
 
   const editionIntegralHint =
+    !isShortSingleGraphicVolume &&
     isExplicitGraphic &&
     /\b(?:int[ée]grale?|coffret|omnibus|compendium)\b/i.test(editionStmtText) &&
     !/\btexte\s+int[ée]gral\b/i.test(editionStmtText);
-
-  const noteOrDescCompilationHint =
-    COMPILATION_NOTE_RE.test(notesText) || COMPILATION_NOTE_RE.test(description ?? '');
 
   const titleHasIntegralSignal =
     INTEGRAL_TITLE_RE.test(fullTitleText) && !UNABRIDGED_PROSE_MENTION_RE.test(fullTitleText);

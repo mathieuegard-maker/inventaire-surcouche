@@ -204,4 +204,32 @@ describe('parseMarcRecord (InterMarc BnF + UNIMARC SUDOC)', () => {
     const parsed = parseMarcRecord(xml);
     expect(parsed?.isIntegralHint).toBe(true);
   });
+
+  it('v1.2.3-dev.1 — ne classe pas un album BD unitaire de 48 p. (Tounga #17) en intégrale malgré "intégrale" dans l’en-tête de collection', () => {
+    const xml = `
+      <mxc:record>
+        <mxc:datafield tag="020"><mxc:subfield code="a">2-87265-245-0</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="100"><mxc:subfield code="a">Aidans</mxc:subfield><mxc:subfield code="4">0440</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="245">
+          <mxc:subfield code="a">Tounga intégrale</mxc:subfield>
+          <mxc:subfield code="h">17</mxc:subfield>
+          <mxc:subfield code="i">Le dernier rivage</mxc:subfield>
+        </mxc:datafield>
+        <mxc:datafield tag="280">
+          <mxc:subfield code="a">48 p.</mxc:subfield>
+          <mxc:subfield code="c">ill. en coul.</mxc:subfield>
+        </mxc:datafield>
+        <mxc:datafield tag="460">
+          <mxc:subfield code="3">34306141</mxc:subfield>
+          <mxc:subfield code="t">Tounga</mxc:subfield>
+          <mxc:subfield code="v">17</mxc:subfield>
+        </mxc:datafield>
+      </mxc:record>
+    `;
+    const parsed = parseMarcRecord(xml);
+    expect(parsed?.title).toBe('Le dernier rivage');
+    expect(parsed?.ensembleVolumeNumber).toBe('17');
+    expect(parsed?.pageCount).toBe(48);
+    expect(parsed?.isIntegralHint).toBe(false);
+  });
 });

@@ -24,7 +24,7 @@ export function normalizeTextKey(value: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/['’"«»“”.,:;!?()[\]/&\-–—…_™®©]+/g, ' ')
+    .replace(/['’"«»“”.,:;!?()[\]/&+=\\\-–—…_™®©]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -239,6 +239,27 @@ export function isGenericVolumeTitle(title: string, seriesName: string): boolean
   return false;
 }
 
+const SERIES_TITLE_ABBREV_MAP: Record<string, string> = {
+  sgt: 'sergent',
+  lt: 'lieutenant',
+  cap: 'capitaine',
+  capt: 'capitaine',
+  dr: 'docteur',
+  prof: 'professeur',
+  st: 'saint',
+  ste: 'sainte',
+  mr: 'monsieur',
+  mme: 'madame'
+};
+
+function expandCommonTitleAbbreviations(normText: string): string {
+  return normText
+    .split(' ')
+    .filter(Boolean)
+    .map((tok) => SERIES_TITLE_ABBREV_MAP[tok] ?? tok)
+    .join(' ');
+}
+
 /**
  * Vérifie si un nom de série candidat (ex. issu d'une colonne BnF 460) est structurellement compatible
  * avec la série retenue (même clé normalisée, même tronc de franchise ou fort recouvrement bilatéral).
@@ -248,8 +269,8 @@ export function isCompatibleSeriesName(candidateSeries: string | undefined, winn
   if (!candidateSeries || !winningSeries) return false;
   const cleanCand = cleanSeriesName(candidateSeries);
   const cleanWin = cleanSeriesName(winningSeries);
-  const normCand = normalizeTextKey(cleanCand);
-  const normWin = normalizeTextKey(cleanWin);
+  const normCand = expandCommonTitleAbbreviations(normalizeTextKey(cleanCand));
+  const normWin = expandCommonTitleAbbreviations(normalizeTextKey(cleanWin));
   if (!normCand || !normWin) return false;
   if (normCand === normWin) return true;
 
@@ -259,16 +280,37 @@ export function isCompatibleSeriesName(candidateSeries: string | undefined, winn
     return false;
   }
 
-  const candBase = extractFranchiseBaseName(cleanCand).normalizedKey;
-  const winBase = extractFranchiseBaseName(cleanWin).normalizedKey;
+  const candBase = expandCommonTitleAbbreviations(extractFranchiseBaseName(cleanCand).normalizedKey);
+  const winBase = expandCommonTitleAbbreviations(extractFranchiseBaseName(cleanWin).normalizedKey);
   if (candBase && winBase && candBase === winBase) return true;
 
-  return tokenOverlapRatio(cleanCand, cleanWin) >= 0.7 && tokenOverlapRatio(cleanWin, cleanCand) >= 0.7;
+  return tokenOverlapRatio(normCand, normWin) >= 0.7 && tokenOverlapRatio(normWin, normCand) >= 0.7;
+}
+
+function matchesAuthorInitialsAndSurname(fullTokens: string[], shortTokens: string[]): boolean {
+  if (fullTokens.length < 2 || shortTokens.length < 2) return false;
+  const fullSet = new Set(fullTokens.filter((t) => t.length >= 2));
+  // Sépare les jetons qui ressemblent à des initiales (1 à 3 lettres) des noms de famille (>= 3 lettres)
+  const shortSurnames = shortTokens.filter((t) => t.length >= 3 && fullSet.has(t));
+  if (shortSurnames.length === 0) return false;
+  const surnameSet = new Set(shortSurnames);
+  const shortInitialTokens = shortTokens.filter((t) => !surnameSet.has(t));
+  if (shortInitialTokens.length === 0) return false;
+  // Chaque jeton restant doit être court (1–3 lettres, ex. "ep", "jm", "jf", "e", "p")
+  if (!shortInitialTokens.every((t) => /^[a-z]{1,3}$/.test(t))) return false;
+  const remainingFull = fullTokens.filter((t) => !surnameSet.has(t));
+  if (remainingFull.length === 0) return false;
+
+  const expectedInitials = shortInitialTokens.join('');
+  const fullInitials = remainingFull.map((t) => t[0]).join('');
+  // "ep" matche "edgar p" ("ep"), "jm" matche "jean michel" ("jm"), "e" matche "edgar p" ("ep")
+  return fullInitials.startsWith(expectedInitials) || expectedInitials.startsWith(fullInitials);
 }
 
 /**
  * Compare un nom d'auteur candidat à une cible (simple ou duo "Auteur 1 / Auteur 2", "Auteur 1 & Auteur 2")
- * de manière insensible aux accents, tirets, majuscules et ordre "Prénom Nom" vs "Nom, Prénom".
+ * de manière insensible aux accents, tirets, majuscules, initiales doubles ("EP Jacobs" <-> "Edgar P. Jacobs")
+ * et ordre "Prénom Nom" vs "Nom, Prénom".
  */
 export function matchesAuthorName(candidateAuthor: string, targetAuthor: string): boolean {
   const cand = normalizeTextKey(candidateAuthor);
@@ -280,14 +322,22 @@ export function matchesAuthorName(candidateAuthor: string, targetAuthor: string)
     .filter(Boolean);
   if (targetParts.length === 0) return false;
 
-  const candTokens = new Set(cand.split(' ').filter((tok) => tok.length >= 2));
+  const candAllTokens = cand.split(' ').filter(Boolean);
+  const candTokens = new Set(candAllTokens.filter((tok) => tok.length >= 2));
 
   return targetParts.some((target) => {
     if (cand === target) return true;
     if (target.length >= 3 && cand.includes(target)) return true;
     if (cand.length >= 3 && target.includes(cand)) return true;
-    const targetTokens = target.split(' ').filter((tok) => tok.length >= 2);
-    return targetTokens.length > 0 && targetTokens.every((tok) => candTokens.has(tok));
+    const targetAllTokens = target.split(' ').filter(Boolean);
+    const targetTokens = targetAllTokens.filter((tok) => tok.length >= 2);
+    if (targetTokens.length > 0 && targetTokens.every((tok) => candTokens.has(tok))) {
+      return true;
+    }
+    return (
+      matchesAuthorInitialsAndSurname(candAllTokens, targetAllTokens) ||
+      matchesAuthorInitialsAndSurname(targetAllTokens, candAllTokens)
+    );
   });
 }
 

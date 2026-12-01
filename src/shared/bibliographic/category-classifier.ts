@@ -270,6 +270,11 @@ export function classifyBookMetadata(input: {
     mainCategory = 'Essai';
   } else if (/^8\d\d/.test(dewey)) {
     mainCategory = 'Roman';
+  } else if (input.contentKind === 'illustrated' && !hasExplicitNonGraphicDewey) {
+    // Album illustré explicite (dessinateur MARC 0440 / RDA `sti` / `ill. en coul.`) sans Dewey non-BD :
+    // prioritaire sur les mots narratifs ("histoire", "crime", "roman"...) dans le sous-titre ou sujet RAMEAU
+    // (ex. "Les Indes fourbes", "La bibliomule de Cordoue", "Les Miroirs du Crime").
+    mainCategory = 'BD';
   } else if (NOVEL_STRUCTURAL_RE.test(subjectsAndSeriesScope)) {
     mainCategory = 'Roman';
   } else if (ESSAI_STRUCTURAL_RE.test(subjectsAndSeriesScope)) {

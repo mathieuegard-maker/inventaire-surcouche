@@ -501,12 +501,35 @@ export class CatalogRepository {
    * Crée ou enrichit une fiche du Catalogue Central (Couche 1) en respectant STRICTEMENT `locked_fields_json` (Couche 2 Admin).
    */
   upsertBookAutomatic(input: UpsertBookAutomaticInput): BookRow {
+    const isCompatibleBookMatch = (cand: BookRow | null): cand is BookRow => {
+      if (!cand) return false;
+      if (Boolean(cand.is_integral) !== Boolean(input.isIntegral)) return false;
+      if (
+        cand.volume_number !== null &&
+        input.volumeNumber !== null &&
+        cand.volume_number !== input.volumeNumber
+      ) {
+        // Autorise uniquement si les titres normalisés concordent exactement (réédition décalée Tintin #1/#2)
+        if (!input.normalizedTitle || cand.normalized_title !== input.normalizedTitle) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    const byCanonical = this.findBookByWorkCanonicalId(input.workCanonicalId);
+    const byWikidata = input.wikidataQid ? this.findBookByWikidataQid(input.wikidataQid) : null;
     const existing =
       this.findBookById(input.id) ??
-      this.findBookByWorkCanonicalId(input.workCanonicalId) ??
-      (input.wikidataQid ? this.findBookByWikidataQid(input.wikidataQid) : null);
+      (isCompatibleBookMatch(byCanonical) ? byCanonical : null) ??
+      (isCompatibleBookMatch(byWikidata) ? byWikidata : null);
 
     if (!existing) {
+      // Si work_canonical_id appartient déjà à un autre tome incompatible (ex. Q-ID de série partagé),
+      // qualifier l'identifiant canonique pour préserver la contrainte UNIQUE sans jamais écraser l'autre tome.
+      const safeWorkCanonicalId = byCanonical
+        ? `${input.workCanonicalId}:${input.volumeNumber ?? input.id}`
+        : input.workCanonicalId;
       this.db.run(
         `INSERT INTO books (
            id, work_canonical_id, series_id, title, normalized_title,
@@ -518,7 +541,7 @@ export class CatalogRepository {
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?)`,
         [
           input.id,
-          input.workCanonicalId,
+          safeWorkCanonicalId,
           input.seriesId,
           input.title,
           input.normalizedTitle,
