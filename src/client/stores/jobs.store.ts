@@ -92,18 +92,25 @@ export const useJobsStore = defineStore('jobs', () => {
     );
   });
 
-  function upsertJob(incoming: BackgroundJobView): void {
+  function upsertJob(incoming: BackgroundJobView, options?: { allowRetryTransition?: boolean }): void {
     const idx = jobs.value.findIndex((j) => j.id === incoming.id);
     const prevJob = idx >= 0 ? jobs.value[idx] : null;
     const prevStatus = prevJob ? prevJob.status : null;
     const prevDone = prevJob ? prevJob.progressDone : 0;
 
-    // Évite qu'une réponse HTTP 202 légèrement en retard n'écrase un état plus avancé déjà reçu via SSE
+    // Évite qu'une réponse HTTP 202 légèrement en retard n'écrase un état plus avancé déjà reçu via SSE,
+    // tout en autorisant explicitement une vraie relance (`error` -> `pending`/`running`) dont `updatedAt` est plus récent.
     const isTerminal = (s: BackgroundJobView['status']) => s === 'done' || s === 'error' || s === 'cancelled';
+    const isNewerRetryFromError =
+      prevJob?.status === 'error' &&
+      (incoming.status === 'pending' || incoming.status === 'running') &&
+      (Boolean(options?.allowRetryTransition) || incoming.updatedAt > prevJob.updatedAt);
+
     if (
       prevJob &&
+      !isNewerRetryFromError &&
       ((isTerminal(prevJob.status) && !isTerminal(incoming.status)) ||
-        (prevJob.status === 'running' && incoming.status === 'pending'))
+        (prevJob.status === 'running' && incoming.status === 'pending' && incoming.updatedAt <= prevJob.updatedAt))
     ) {
       return;
     }

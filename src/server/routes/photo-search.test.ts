@@ -723,6 +723,128 @@ describe('Jalon 5 — Photo IA 100 % Serveur & Recherche Catalogue Exhaustive', 
     }
   });
 
+  it('v1.3.1 : rend POST /api/jobs/photo/:jobId/retry-ocr idempotent sur un job déjà pending ou running (double-clic sans 409 ni QUOTA_BYPASS_ATTEMPT)', async () => {
+    const dbLocal = new SqliteDatabaseAdapter(':memory:');
+    applySqlMigrations(dbLocal, path.resolve(process.cwd(), 'migrations'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-j5-retry-idem-'));
+    try {
+      let geminiCalls = 0;
+      const flakyGemini: GeminiConnector = {
+        isConfigured: () => true,
+        async extractBooksFromImage() {
+          geminiCalls++;
+          if (geminiCalls === 1) {
+            throw new Error('Le service d’analyse photo (IA Gemini) est momentanément surchargé.');
+          }
+          return [{ title: 'La Marque du diable', series: 'Le Scorpion', volumeNumber: '1', author: 'Marini', confidence: 'high' }];
+        }
+      };
+
+      const ctxLocal = createApp({
+        db: dbLocal,
+        config: loadServerConfig({
+          NODE_ENV: 'test',
+          COVERS_DIR: tmpDir,
+          AI_MONTHLY_QUOTA_DEFAULT: '1',
+          CRON_ENABLED: 'false'
+        }),
+        connectors: {
+          bnf: {
+            async lookupByIsbn() { return null; },
+            async searchByEnsembleId() { return []; },
+            async sampleByCollectionName() { return []; },
+            async searchByTitleAndAuthor() { return []; }
+          },
+          sudoc: { async lookupByIsbn() { return null; } },
+          inventaire: { async lookupByIsbn() { return null; }, async fetchSeriesWorks() { return []; } },
+          wikidata: { async lookupWorkByQid() { return null; }, async fetchSeriesWorksByQid() { return []; } },
+          googleBooks: { async lookupByIsbn() { return null; } },
+          openLibrary: { async lookupByIsbn() { return null; } }
+        },
+        geminiConnector: flakyGemini,
+        coverFetchImpl: (async () => new Response('', { status: 404 })) as typeof fetch
+      });
+
+      const reg = await ctxLocal.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'IdemTester',
+          email: 'idem@biblio.test',
+          password: 'Password123',
+          gdprAccepted: true
+        })
+      });
+      const cookie = extractCookie(reg);
+      const dataUrl = await makeShelfPhotoDataUrl();
+
+      const createRes = await ctxLocal.app.request('/api/jobs/photo', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ mode: 'shelf', imageDataUrl: dataUrl, mimeType: 'image/png' })
+      });
+      expect(createRes.status).toBe(201);
+      const jobId = ((await createRes.json()) as { job: { id: string } }).job.id;
+
+      // 1er passage -> échec Gemini 503 (`error`)
+      await ctxLocal.worker.processNextJob();
+
+      // 1er clic « Réessayer » -> passe à `pending` avec `ocrRetryCount = 1`
+      const retry1 = await ctxLocal.app.request(`/api/jobs/photo/${jobId}/retry-ocr`, {
+        method: 'POST',
+        headers: { cookie }
+      });
+      expect(retry1.status).toBe(200);
+      const retry1Body = (await retry1.json()) as { job: { status: string } };
+      expect(retry1Body.job.status).toBe('pending');
+
+      // 2e clic immédiat pendant `pending` -> idempotent 200, pas de 409, pas d'incrément `ocrRetryCount`
+      const retry2 = await ctxLocal.app.request(`/api/jobs/photo/${jobId}/retry-ocr`, {
+        method: 'POST',
+        headers: { cookie }
+      });
+      expect(retry2.status).toBe(200);
+      const retry2Body = (await retry2.json()) as { job: { status: string } };
+      expect(retry2Body.job.status).toBe('pending');
+
+      // Simule le job déjà pris par le worker (`running`) -> 3e clic reste idempotent 200
+      dbLocal.run(`UPDATE background_jobs SET status = 'running' WHERE id = ?`, [jobId]);
+      const retry3 = await ctxLocal.app.request(`/api/jobs/photo/${jobId}/retry-ocr`, {
+        method: 'POST',
+        headers: { cookie }
+      });
+      expect(retry3.status).toBe(200);
+      const retry3Body = (await retry3.json()) as { job: { status: string } };
+      expect(retry3Body.job.status).toBe('running');
+
+      const payloadRow = dbLocal.get<{ payload_json: string }>(
+        'SELECT payload_json FROM background_jobs WHERE id = ?',
+        [jobId]
+      );
+      expect(JSON.parse(payloadRow!.payload_json).ocrRetryCount).toBe(1);
+
+      // Aucune fausse alerte de sécurité `QUOTA_BYPASS_ATTEMPT`
+      const secEvents = dbLocal.all<{ event_type: string }>(
+        `SELECT event_type FROM security_events WHERE event_type = 'QUOTA_BYPASS_ATTEMPT'`
+      );
+      expect(secEvents).toHaveLength(0);
+
+      // Remise en `pending` -> exécution jusqu'à `done`, puis un retry sur `done` DOIT toujours être rejeté (409)
+      dbLocal.run(`UPDATE background_jobs SET status = 'pending' WHERE id = ?`, [jobId]);
+      await ctxLocal.worker.processNextJob();
+      const retryOnDone = await ctxLocal.app.request(`/api/jobs/photo/${jobId}/retry-ocr`, {
+        method: 'POST',
+        headers: { cookie }
+      });
+      expect(retryOnDone.status).toBe(409);
+
+      ctxLocal.worker.stop();
+    } finally {
+      dbLocal.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('Lot 3 (Recherche textuelle Œuvre abstraite) : court-circuite internet si la série est déjà en base (tome + intégrale) et résout Série->Tome canonique + Intégrale sans polluer la DB si inconnue', async () => {
     const dbLocal = new SqliteDatabaseAdapter(':memory:');
     applySqlMigrations(dbLocal, path.resolve(process.cwd(), 'migrations'));

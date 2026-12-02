@@ -1814,10 +1814,15 @@ export class PhotoAiService {
 
   /**
    * Relance l'analyse OCR Gemini d'un job Photo IA en erreur sans re-décompter le quota utilisateur.
-   * SEC-03 : strictement limité aux jobs en statut `error` et plafonné à 3 relances gratuites max.
+   * SEC-03 : strictement limité aux jobs en statut `error` (idempotent si déjà `pending`/`running` suite à double-clic)
+   * et plafonné à 3 relances gratuites max.
    */
   retryOcrJob(input: { userId: string; libraryId: string; jobId: string; clientIp?: string }): BackgroundJobView {
     const row = this.assertOwnedJob(input.jobId, input.userId, input.libraryId);
+    if (row.status === 'pending' || row.status === 'running') {
+      // Idempotence anti-double-clic : le job est déjà en file ou en cours de relance (aucun crédit consommé)
+      return mapJobRowToView(row);
+    }
     if (row.status !== 'error') {
       this.onQuotaBypassAttempt?.({
         userId: input.userId,

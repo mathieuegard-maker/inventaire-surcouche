@@ -376,7 +376,7 @@ export const useScanStore = defineStore('scan', () => {
       `/api/jobs/photo/${encodeURIComponent(jobId)}/retry-ocr`,
       { method: 'POST', timeoutMs: 15000 }
     );
-    useJobsStore().upsertJob(res.job);
+    useJobsStore().upsertJob(res.job, { allowRetryTransition: true });
     return res.job;
   }
 

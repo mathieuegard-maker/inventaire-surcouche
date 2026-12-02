@@ -72,16 +72,20 @@ export interface GeminiConnector {
 export const PREFERRED_GEMINI_MODELS = [
   'gemini-3-flash-preview',
   'gemini-flash-latest',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
   'gemini-3.1-flash-lite-preview',
   'gemini-3.1-flash-lite'
 ] as const;
 
 /**
  * Pour la transcription audio en streaming, on privilégie `gemini-3-flash-preview` (rapide + fidèle sur les noms propres)
- * suivi de `gemini-3.1-flash-lite*` (`gemini-flash-latest` en dernier recours car sujet à des timeouts en SSE audio).
+ * suivi de `gemini-3.5-flash-lite` / `gemini-flash-lite-latest` puis `gemini-3.1-flash-lite*` (`gemini-flash-latest` en dernier recours).
  */
 export const PREFERRED_VOICE_TRANSCRIBE_MODELS = [
   'gemini-3-flash-preview',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
   'gemini-3.1-flash-lite-preview',
   'gemini-3.1-flash-lite',
   'gemini-flash-latest'

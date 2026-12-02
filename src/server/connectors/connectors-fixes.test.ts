@@ -125,6 +125,8 @@ describe('Connecteurs V2 — Corrections terrain (Inventaire, Gemini)', () => {
       mode: 'cover'
     });
 
+    expect(PREFERRED_GEMINI_MODELS).toContain('gemini-3.5-flash-lite');
+    expect(PREFERRED_GEMINI_MODELS).toContain('gemini-flash-lite-latest');
     expect(calledModels).toEqual(PREFERRED_GEMINI_MODELS.slice(0, 3));
     expect(hints).toHaveLength(1);
     expect(hints[0].title).toBe('Tintin au Congo');
