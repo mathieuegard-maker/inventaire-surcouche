@@ -28,7 +28,9 @@ export function createAdminRoutes(deps: {
   router.use('*', deps.requireAdmin);
 
   router.get('/overview', (c) => {
-    return c.json({ ok: true, overview: deps.adminService.getOverview() });
+    const rawDays = Number(c.req.query('days') || 30);
+    const days = rawDays === 7 || rawDays === 90 || rawDays === 365 ? rawDays : 30;
+    return c.json({ ok: true, overview: deps.adminService.getOverview(days) });
   });
 
   router.get('/catalog', (c) => {

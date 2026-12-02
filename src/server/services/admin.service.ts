@@ -29,6 +29,10 @@ import type {
   AdminBenchmarkJobView,
   AdminBenchmarkLiveBookState,
   AdminBenchmarkLiveItem,
+  AdminCatalogEvolutionPoint,
+  AdminOverviewView,
+  AdminRecentActivityItem,
+  AdminUserView,
   BenchmarkGradedActualState,
   BenchmarkVerdict,
   BenchmarkWarningCode,
@@ -93,6 +97,45 @@ function parseJsonArray(raw: string | null | undefined): string[] {
   }
 }
 
+function extractSafeNumericJobCounts(rawResultJson: string | null | undefined): {
+  importedCount: number | null;
+  doubtCount: number | null;
+  unmatchedCount: number | null;
+} {
+  if (!rawResultJson) {
+    return { importedCount: null, doubtCount: null, unmatchedCount: null };
+  }
+  try {
+    const parsed = JSON.parse(rawResultJson) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') {
+      return { importedCount: null, doubtCount: null, unmatchedCount: null };
+    }
+    const asNum = (v: unknown): number | null =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : null;
+    const importedCount =
+      asNum(parsed.importedCount) ??
+      asNum(parsed.committedCount) ??
+      asNum(parsed.addedCount) ??
+      asNum(parsed.processedCount);
+    const doubtCount = asNum(parsed.doubtCount);
+    const unmatchedCount = asNum(parsed.unmatchedCount);
+    return { importedCount, doubtCount, unmatchedCount };
+  } catch {
+    return { importedCount: null, doubtCount: null, unmatchedCount: null };
+  }
+}
+
+function roundPct(part: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.round((part / total) * 1000) / 10;
+}
+
+function maxIsoDate(a: string | null | undefined, b: string | null | undefined): string | null {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return a >= b ? a : b;
+}
+
 export class AdminService {
   private readonly db: DatabaseAdapter;
   private readonly adminRepo: AdminRepository;
@@ -141,8 +184,100 @@ export class AdminService {
     this.onUserBanned = deps.onUserBanned;
   }
 
-  getOverview() {
-    return this.adminRepo.getOverviewCounts();
+  getOverview(rawDays?: number): AdminOverviewView {
+    const allowedDays = rawDays === 7 || rawDays === 90 || rawDays === 365 ? rawDays : 30;
+    const now = new Date();
+    const nowMs = now.getTime();
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    const base = this.adminRepo.getOverviewCounts();
+    const rollingActivity = this.adminRepo.getRollingActivityCounts({
+      since24h: new Date(nowMs - DAY_MS).toISOString(),
+      since7d: new Date(nowMs - 7 * DAY_MS).toISOString(),
+      since30d: new Date(nowMs - 30 * DAY_MS).toISOString()
+    });
+    const healthRaw = this.adminRepo.getCatalogHealthCounts();
+    const catalogHealth = {
+      ...healthRaw,
+      coverCoveragePct: roundPct(healthRaw.booksWithCoverCount, base.booksCount),
+      seriesLinkPct: roundPct(healthRaw.booksInSeriesCount, base.booksCount),
+      mutualizationPct: roundPct(healthRaw.sharedBooksCount, healthRaw.activeCatalogBooksCount)
+    };
+
+    const rawCategories = this.adminRepo.listCatalogCategoryBreakdown();
+    const categoryBreakdown = rawCategories.map((row) => ({
+      category: row.main_category,
+      count: Number(row.cnt ?? 0),
+      pct: roundPct(Number(row.cnt ?? 0), base.booksCount)
+    }));
+
+    // Construction d'une série quotidienne continue (UTC YYYY-MM-DD) sur les `allowedDays` derniers jours
+    const todayUtcStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const windowStartUtc = new Date(todayUtcStart.getTime() - (allowedDays - 1) * DAY_MS);
+    const windowStartIso = windowStartUtc.toISOString();
+    const evoRaw = this.adminRepo.getCatalogEvolutionRaw(windowStartIso);
+
+    const catByDay = new Map<string, number>();
+    for (const r of evoRaw.catalogDailyCounts) catByDay.set(r.day, Number(r.cnt ?? 0));
+    const houseByDay = new Map<string, number>();
+    for (const r of evoRaw.householdDailyCounts) houseByDay.set(r.day, Number(r.cnt ?? 0));
+
+    const points: AdminCatalogEvolutionPoint[] = [];
+    let cumulative = evoRaw.baselineCatalogBooks;
+    for (let i = 0; i < allowedDays; i++) {
+      const dayIso = new Date(windowStartUtc.getTime() + i * DAY_MS).toISOString().slice(0, 10);
+      const newCatalogBooks = catByDay.get(dayIso) ?? 0;
+      const newHouseholdAdditions = houseByDay.get(dayIso) ?? 0;
+      cumulative += newCatalogBooks;
+      points.push({
+        date: dayIso,
+        newCatalogBooks,
+        cumulativeCatalogBooks: cumulative,
+        newHouseholdAdditions
+      });
+    }
+
+    const recentActivities: AdminRecentActivityItem[] = this.adminRepo
+      .listRecentBulkActivityJobs(20)
+      .map((row) => {
+        const counts = extractSafeNumericJobCounts(row.result_json);
+        const startMs = Date.parse(row.created_at);
+        const endMs = row.status === 'running' ? nowMs : Date.parse(row.updated_at);
+        const durationSec =
+          row.status === 'pending' || !Number.isFinite(startMs) || !Number.isFinite(endMs)
+            ? null
+            : Math.max(0, Math.round((endMs - startMs) / 1000));
+
+        return {
+          id: row.id,
+          type: row.type,
+          username: row.username?.trim() || 'Utilisateur',
+          libraryName: row.library_name ?? null,
+          status: row.status,
+          progressDone: Number(row.progress_done ?? 0),
+          progressTotal: Number(row.progress_total ?? 0),
+          importedCount: counts.importedCount,
+          doubtCount: counts.doubtCount,
+          unmatchedCount: counts.unmatchedCount,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+          durationSec
+        };
+      });
+
+    return {
+      ...base,
+      activeImportsCount: this.adminRepo.countActiveCollectionImports(),
+      rollingActivity,
+      catalogHealth,
+      categoryBreakdown,
+      catalogEvolution: {
+        days: allowedDays,
+        baselineCatalogBooks: evoRaw.baselineCatalogBooks,
+        points
+      },
+      recentActivities
+    };
   }
 
   listCatalog(input: {
@@ -330,20 +465,54 @@ export class AdminService {
     return { deletedBooksCount, deletedSeriesCount, deletedFranchisesCount };
   }
 
-  listUsers() {
+  listUsers(): AdminUserView[] {
     const monthKey = new Date().toISOString().slice(0, 7);
-    return this.adminRepo.listUsersWithLibraryAndAi().map((u) => ({
-      id: u.id,
-      username: u.username,
-      email: u.email,
-      isAdmin: u.is_admin === 1,
-      bannedAt: u.banned_at ?? null,
-      isBanned: Boolean(u.banned_at),
-      createdAt: u.created_at,
-      libraryName: u.library_name,
-      aiMonthUsed: u.month_key === monthKey ? Number(u.month_used ?? 0) : 0,
-      aiTotalUsed: Number(u.total_used ?? 0)
-    }));
+    const latestImportByUser = new Map<
+      string,
+      {
+        status: AdminUserView['lastImportStatus'];
+        progressDone: number;
+        progressTotal: number;
+        importedCount: number | null;
+        createdAt: string;
+      }
+    >();
+    for (const row of this.adminRepo.listLatestImportByUser()) {
+      if (latestImportByUser.has(row.user_id)) continue;
+      const counts = extractSafeNumericJobCounts(row.result_json);
+      latestImportByUser.set(row.user_id, {
+        status: row.status,
+        progressDone: Number(row.progress_done ?? 0),
+        progressTotal: Number(row.progress_total ?? 0),
+        importedCount: counts.importedCount,
+        createdAt: row.created_at
+      });
+    }
+
+    return this.adminRepo.listUsersWithLibraryAndAi().map((u) => {
+      const latestImp = latestImportByUser.get(u.id);
+      return {
+        id: u.id,
+        username: u.username,
+        email: u.email,
+        isAdmin: u.is_admin === 1,
+        bannedAt: u.banned_at ?? null,
+        isBanned: Boolean(u.banned_at),
+        createdAt: u.created_at,
+        libraryName: u.library_name,
+        aiMonthUsed: u.month_key === monthKey ? Number(u.month_used ?? 0) : 0,
+        aiTotalUsed: Number(u.total_used ?? 0),
+        ownedCount: Number(u.owned_count ?? 0),
+        wishedCount: Number(u.wished_count ?? 0),
+        importsCount: Number(u.imports_count ?? 0),
+        lastImportStatus: latestImp?.status ?? null,
+        lastImportProgressDone: latestImp?.progressDone ?? null,
+        lastImportProgressTotal: latestImp?.progressTotal ?? null,
+        lastImportImportedCount: latestImp?.importedCount ?? null,
+        lastImportAt: latestImp?.createdAt ?? null,
+        lastActivityAt: maxIsoDate(u.last_library_activity_at, u.last_job_activity_at)
+      };
+    });
   }
 
   setUserBanned(targetUserId: string, actorUserId: string, banned: boolean): { userId: string; bannedAt: string | null } {

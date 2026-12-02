@@ -804,3 +804,118 @@ export interface ManualBookMatchSuggestionView {
   };
   candidate: ManualBookMatchCandidateSnapshot;
 }
+
+// ==================== TABLEAU DE BORD ADMIN AGRÉGÉ (ZÉRO DÉTAIL PRIVÉ) ====================
+
+export type AdminRecentActivityType =
+  | 'collection_import'
+  | 'photo_commit'
+  | 'voice_commit'
+  | 'series_batch_commit';
+
+export interface AdminRollingActivity {
+  newCatalogBooks24h: number;
+  newCatalogBooks7d: number;
+  newCatalogBooks30d: number;
+  newHouseholdAdditions24h: number;
+  newHouseholdAdditions7d: number;
+  newHouseholdAdditions30d: number;
+  newUsers7d: number;
+  newUsers30d: number;
+  activeLibraries7d: number;
+  activeLibraries30d: number;
+}
+
+export interface AdminCatalogHealth {
+  ownedTotalAcrossLibraries: number;
+  wishedTotalAcrossLibraries: number;
+  activeCatalogBooksCount: number;
+  booksWithCoverCount: number;
+  coverCoveragePct: number;
+  booksInSeriesCount: number;
+  seriesLinkPct: number;
+  sharedBooksCount: number;
+  mutualizationPct: number;
+}
+
+export interface AdminCategoryBreakdownItem {
+  category: BookMainCategory;
+  count: number;
+  pct: number;
+}
+
+export interface AdminCatalogEvolutionPoint {
+  date: string;
+  newCatalogBooks: number;
+  cumulativeCatalogBooks: number;
+  newHouseholdAdditions: number;
+}
+
+export interface AdminCatalogEvolution {
+  days: number;
+  baselineCatalogBooks: number;
+  points: AdminCatalogEvolutionPoint[];
+}
+
+export interface AdminRecentActivityItem {
+  id: string;
+  type: AdminRecentActivityType;
+  username: string;
+  libraryName: string | null;
+  status: BackgroundJobStatus;
+  progressDone: number;
+  progressTotal: number;
+  importedCount: number | null;
+  doubtCount: number | null;
+  unmatchedCount: number | null;
+  createdAt: string;
+  updatedAt: string;
+  durationSec: number | null;
+}
+
+export interface AdminOverviewView {
+  usersCount: number;
+  librariesCount: number;
+  booksCount: number;
+  editionsCount: number;
+  seriesCount: number;
+  franchisesCount: number;
+  coversCount: number;
+  coversTotalBytes: number;
+  jobsCount: number;
+  logsCount: number;
+  activeImportsCount: number;
+  cronRuns: Array<{
+    job_name: string;
+    last_run_key: string;
+    last_run_at: string;
+    status: string;
+  }>;
+  rollingActivity: AdminRollingActivity;
+  catalogHealth: AdminCatalogHealth;
+  categoryBreakdown: AdminCategoryBreakdownItem[];
+  catalogEvolution: AdminCatalogEvolution;
+  recentActivities: AdminRecentActivityItem[];
+}
+
+export interface AdminUserView {
+  id: string;
+  username: string;
+  email: string;
+  isAdmin: boolean;
+  bannedAt: string | null;
+  isBanned: boolean;
+  createdAt: string;
+  libraryName: string | null;
+  aiMonthUsed: number;
+  aiTotalUsed: number;
+  ownedCount: number;
+  wishedCount: number;
+  importsCount: number;
+  lastImportStatus: BackgroundJobStatus | null;
+  lastImportProgressDone: number | null;
+  lastImportProgressTotal: number | null;
+  lastImportImportedCount: number | null;
+  lastImportAt: string | null;
+  lastActivityAt: string | null;
+}

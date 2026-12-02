@@ -1,7 +1,11 @@
 // src/server/repositories/admin.repo.ts
 // Repository SQL standard dédié aux requêtes d'administration (Console Admin Couche 2, vue d'ensemble, comptes, logs).
 
-import type { BookMainCategory } from '../../shared/types/domain.types';
+import type {
+  AdminRecentActivityType,
+  BackgroundJobStatus,
+  BookMainCategory
+} from '../../shared/types/domain.types';
 import type { DatabaseAdapter } from '../db/database.adapter';
 import type { BackgroundJobRow } from './job.repo';
 
@@ -17,6 +21,51 @@ export interface AdminOverviewRow {
   jobsCount: number;
   logsCount: number;
   cronRuns: Array<{ job_name: string; last_run_key: string; last_run_at: string; status: string }>;
+}
+
+export interface AdminRollingActivityRow {
+  newCatalogBooks24h: number;
+  newCatalogBooks7d: number;
+  newCatalogBooks30d: number;
+  newHouseholdAdditions24h: number;
+  newHouseholdAdditions7d: number;
+  newHouseholdAdditions30d: number;
+  newUsers7d: number;
+  newUsers30d: number;
+  activeLibraries7d: number;
+  activeLibraries30d: number;
+}
+
+export interface AdminCatalogHealthRow {
+  ownedTotalAcrossLibraries: number;
+  wishedTotalAcrossLibraries: number;
+  activeCatalogBooksCount: number;
+  booksWithCoverCount: number;
+  booksInSeriesCount: number;
+  sharedBooksCount: number;
+}
+
+export interface AdminRecentActivityJobRow {
+  id: string;
+  type: AdminRecentActivityType;
+  user_id: string | null;
+  username: string | null;
+  library_name: string | null;
+  status: BackgroundJobStatus;
+  progress_done: number;
+  progress_total: number;
+  result_json: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminUserLatestImportRow {
+  user_id: string;
+  status: BackgroundJobStatus;
+  progress_done: number;
+  progress_total: number;
+  result_json: string | null;
+  created_at: string;
 }
 
 export interface AdminCatalogBookRow {
@@ -46,10 +95,16 @@ export interface AdminUserRow {
   is_admin: number;
   banned_at: string | null;
   created_at: string;
+  library_id: string | null;
   library_name: string | null;
   month_key: string | null;
   month_used: number | null;
   total_used: number | null;
+  owned_count: number;
+  wished_count: number;
+  imports_count: number;
+  last_library_activity_at: string | null;
+  last_job_activity_at: string | null;
 }
 
 export interface AdminPipelineLogRow {
@@ -128,6 +183,138 @@ export class AdminRepository {
       logsCount: count('pipeline_logs'),
       cronRuns
     };
+  }
+
+  getRollingActivityCounts(cutoffs: {
+    since24h: string;
+    since7d: string;
+    since30d: string;
+  }): AdminRollingActivityRow {
+    const scalar = (sql: string, params: Array<string | number>) =>
+      Number(this.db.get<{ cnt: number }>(sql, params)?.cnt ?? 0);
+
+    return {
+      newCatalogBooks24h: scalar('SELECT COUNT(*) AS cnt FROM books WHERE created_at >= ?', [cutoffs.since24h]),
+      newCatalogBooks7d: scalar('SELECT COUNT(*) AS cnt FROM books WHERE created_at >= ?', [cutoffs.since7d]),
+      newCatalogBooks30d: scalar('SELECT COUNT(*) AS cnt FROM books WHERE created_at >= ?', [cutoffs.since30d]),
+      newHouseholdAdditions24h: scalar(
+        "SELECT COUNT(*) AS cnt FROM library_books WHERE deleted_at IS NULL AND status IN ('owned', 'wish') AND added_at >= ?",
+        [cutoffs.since24h]
+      ),
+      newHouseholdAdditions7d: scalar(
+        "SELECT COUNT(*) AS cnt FROM library_books WHERE deleted_at IS NULL AND status IN ('owned', 'wish') AND added_at >= ?",
+        [cutoffs.since7d]
+      ),
+      newHouseholdAdditions30d: scalar(
+        "SELECT COUNT(*) AS cnt FROM library_books WHERE deleted_at IS NULL AND status IN ('owned', 'wish') AND added_at >= ?",
+        [cutoffs.since30d]
+      ),
+      newUsers7d: scalar('SELECT COUNT(*) AS cnt FROM users WHERE created_at >= ?', [cutoffs.since7d]),
+      newUsers30d: scalar('SELECT COUNT(*) AS cnt FROM users WHERE created_at >= ?', [cutoffs.since30d]),
+      activeLibraries7d: scalar(
+        "SELECT COUNT(DISTINCT library_id) AS cnt FROM library_books WHERE deleted_at IS NULL AND updated_at >= ?",
+        [cutoffs.since7d]
+      ),
+      activeLibraries30d: scalar(
+        "SELECT COUNT(DISTINCT library_id) AS cnt FROM library_books WHERE deleted_at IS NULL AND updated_at >= ?",
+        [cutoffs.since30d]
+      )
+    };
+  }
+
+  getCatalogHealthCounts(): AdminCatalogHealthRow {
+    const scalar = (sql: string) => Number(this.db.get<{ cnt: number }>(sql)?.cnt ?? 0);
+    return {
+      ownedTotalAcrossLibraries: scalar(
+        "SELECT COUNT(*) AS cnt FROM library_books WHERE deleted_at IS NULL AND status = 'owned'"
+      ),
+      wishedTotalAcrossLibraries: scalar(
+        "SELECT COUNT(*) AS cnt FROM library_books WHERE deleted_at IS NULL AND status = 'wish'"
+      ),
+      activeCatalogBooksCount: scalar(
+        "SELECT COUNT(DISTINCT book_id) AS cnt FROM library_books WHERE deleted_at IS NULL AND status IN ('owned', 'wish')"
+      ),
+      booksWithCoverCount: scalar('SELECT COUNT(*) AS cnt FROM books WHERE cover_key IS NOT NULL'),
+      booksInSeriesCount: scalar('SELECT COUNT(*) AS cnt FROM books WHERE series_id IS NOT NULL'),
+      sharedBooksCount: scalar(
+        `SELECT COUNT(*) AS cnt FROM (
+           SELECT book_id
+           FROM library_books
+           WHERE deleted_at IS NULL AND status IN ('owned', 'wish')
+           GROUP BY book_id
+           HAVING COUNT(DISTINCT library_id) >= 2
+         ) shared_books`
+      )
+    };
+  }
+
+  listCatalogCategoryBreakdown(): Array<{ main_category: BookMainCategory; cnt: number }> {
+    return this.db.all<{ main_category: BookMainCategory; cnt: number }>(
+      `SELECT main_category, COUNT(*) AS cnt
+       FROM books
+       GROUP BY main_category
+       ORDER BY cnt DESC, main_category ASC`
+    );
+  }
+
+  getCatalogEvolutionRaw(sinceIso: string): {
+    baselineCatalogBooks: number;
+    catalogDailyCounts: Array<{ day: string; cnt: number }>;
+    householdDailyCounts: Array<{ day: string; cnt: number }>;
+  } {
+    const baselineCatalogBooks = Number(
+      this.db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM books WHERE created_at < ?', [sinceIso])?.cnt ?? 0
+    );
+    const catalogDailyCounts = this.db.all<{ day: string; cnt: number }>(
+      `SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS cnt
+       FROM books
+       WHERE created_at >= ?
+       GROUP BY substr(created_at, 1, 10)
+       ORDER BY day ASC`,
+      [sinceIso]
+    );
+    const householdDailyCounts = this.db.all<{ day: string; cnt: number }>(
+      `SELECT substr(added_at, 1, 10) AS day, COUNT(*) AS cnt
+       FROM library_books
+       WHERE deleted_at IS NULL AND status IN ('owned', 'wish') AND added_at >= ?
+       GROUP BY substr(added_at, 1, 10)
+       ORDER BY day ASC`,
+      [sinceIso]
+    );
+    return { baselineCatalogBooks, catalogDailyCounts, householdDailyCounts };
+  }
+
+  listRecentBulkActivityJobs(limit = 20): AdminRecentActivityJobRow[] {
+    return this.db.all<AdminRecentActivityJobRow>(
+      `SELECT j.id, j.type, j.user_id, u.username, l.name AS library_name,
+              j.status, j.progress_done, j.progress_total, j.result_json,
+              j.created_at, j.updated_at
+       FROM background_jobs j
+       LEFT JOIN users u ON u.id = j.user_id
+       LEFT JOIN libraries l ON l.id = j.library_id
+       WHERE j.type IN ('collection_import', 'photo_commit', 'voice_commit', 'series_batch_commit')
+       ORDER BY CASE WHEN j.status IN ('running', 'pending') THEN 0 ELSE 1 END ASC,
+                j.created_at DESC
+       LIMIT ?`,
+      [limit]
+    );
+  }
+
+  countActiveCollectionImports(): number {
+    return Number(
+      this.db.get<{ cnt: number }>(
+        "SELECT COUNT(*) AS cnt FROM background_jobs WHERE type = 'collection_import' AND status IN ('pending', 'running')"
+      )?.cnt ?? 0
+    );
+  }
+
+  listLatestImportByUser(): AdminUserLatestImportRow[] {
+    return this.db.all<AdminUserLatestImportRow>(
+      `SELECT j.user_id, j.status, j.progress_done, j.progress_total, j.result_json, j.created_at
+       FROM background_jobs j
+       WHERE j.type = 'collection_import' AND j.user_id IS NOT NULL
+       ORDER BY j.created_at DESC`
+    );
   }
 
   countEditions(): number {
@@ -364,8 +551,14 @@ export class AdminRepository {
   listUsersWithLibraryAndAi(): AdminUserRow[] {
     return this.db.all<AdminUserRow>(
       `SELECT u.id, u.username, u.email, u.is_admin, u.banned_at, u.created_at,
+              l.id AS library_id,
               l.name AS library_name,
-              ai.month_key, ai.month_used, ai.total_used
+              ai.month_key, ai.month_used, ai.total_used,
+              COALESCE((SELECT COUNT(*) FROM library_books lb WHERE lb.library_id = l.id AND lb.deleted_at IS NULL AND lb.status = 'owned'), 0) AS owned_count,
+              COALESCE((SELECT COUNT(*) FROM library_books lb WHERE lb.library_id = l.id AND lb.deleted_at IS NULL AND lb.status = 'wish'), 0) AS wished_count,
+              COALESCE((SELECT COUNT(*) FROM background_jobs j WHERE j.user_id = u.id AND j.type = 'collection_import'), 0) AS imports_count,
+              (SELECT MAX(lb.updated_at) FROM library_books lb WHERE lb.library_id = l.id AND lb.deleted_at IS NULL) AS last_library_activity_at,
+              (SELECT MAX(j.updated_at) FROM background_jobs j WHERE j.user_id = u.id AND j.type IN ('collection_import', 'photo_commit', 'voice_commit', 'series_batch_commit')) AS last_job_activity_at
        FROM users u
        LEFT JOIN library_members lm ON lm.user_id = u.id
        LEFT JOIN libraries l ON l.id = lm.library_id

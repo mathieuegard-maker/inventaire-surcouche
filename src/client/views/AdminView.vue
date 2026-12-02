@@ -5,7 +5,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import Sortable from 'sortablejs';
 import {
+  Activity,
   Ban,
+  BarChart3,
   ChevronRight,
   Download,
   Edit3,
@@ -30,28 +32,17 @@ import { useLibraryStore } from '../stores/library.store';
 import { useUiStore } from '../stores/ui.store';
 import { t } from '../../shared/locales';
 import { APP_VERSION, APP_VERSION_LABEL } from '../../shared/version';
-import { BOOK_MAIN_CATEGORIES, type BookMainCategory } from '../../shared/types/domain.types';
+import {
+  BOOK_MAIN_CATEGORIES,
+  type AdminOverviewView,
+  type AdminRecentActivityItem,
+  type AdminUserView,
+  type BookMainCategory
+} from '../../shared/types/domain.types';
 
 type AdminTab = 'stats' | 'catalog' | 'users' | 'logs';
-
-interface AdminOverview {
-  usersCount: number;
-  librariesCount: number;
-  booksCount: number;
-  editionsCount: number;
-  seriesCount: number;
-  franchisesCount: number;
-  coversCount: number;
-  coversTotalBytes: number;
-  jobsCount: number;
-  logsCount: number;
-  cronRuns: Array<{
-    job_name: string;
-    last_run_key: string;
-    last_run_at: string;
-    status: string;
-  }>;
-}
+type AdminOverview = AdminOverviewView;
+type AdminUserItem = AdminUserView;
 
 interface AdminCatalogItem {
   id: string;
@@ -73,19 +64,6 @@ interface AdminCatalogItem {
   primaryIsbn13: string | null;
   householdsCount: number;
   updatedAt: string;
-}
-
-interface AdminUserItem {
-  id: string;
-  username: string;
-  email: string;
-  isAdmin: boolean;
-  bannedAt: string | null;
-  isBanned: boolean;
-  createdAt: string;
-  libraryName: string | null;
-  aiMonthUsed: number;
-  aiTotalUsed: number;
 }
 
 interface AdminLogItem {
@@ -167,14 +145,17 @@ async function handleCheckOrForceUpdate(): Promise<void> {
   }
 }
 
-// ==================== OVERVIEW (KPIS CLIQUABLES) ====================
+// ==================== OVERVIEW (KPIS CLIQUABLES & ACTIVITÉ AGRÉGÉE) ====================
 const overview = ref<AdminOverview | null>(null);
 const overviewLoading = ref(false);
+const overviewDays = ref<7 | 30 | 90 | 365>(30);
+const EVOLUTION_PERIODS: ReadonlyArray<7 | 30 | 90 | 365> = [7, 30, 90, 365];
 
-async function loadOverview(): Promise<void> {
+async function loadOverview(days: 7 | 30 | 90 | 365 = overviewDays.value): Promise<void> {
+  overviewDays.value = days;
   overviewLoading.value = true;
   try {
-    const res = await apiRequest<{ ok: true; overview: AdminOverview }>('/api/admin/overview');
+    const res = await apiRequest<{ ok: true; overview: AdminOverview }>(`/api/admin/overview?days=${days}`);
     overview.value = res.overview;
   } catch (err) {
     uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
@@ -182,6 +163,135 @@ async function loadOverview(): Promise<void> {
     overviewLoading.value = false;
   }
 }
+
+function formatCoversMb(bytes: number): string {
+  return (Math.max(0, bytes) / (1024 * 1024)).toFixed(1);
+}
+
+function formatShortDate(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' }).format(d);
+}
+
+function formatDayMonth(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  return `${parts[2]}/${parts[1]}`;
+}
+
+function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return new Intl.DateTimeFormat('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  }).format(d);
+}
+
+function formatDuration(sec: number | null): string {
+  if (sec === null || sec < 0) return '';
+  if (sec < 60) return t('admin.recentActivityDurationSec', { sec });
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return t('admin.recentActivityDurationMin', { min, sec: rem });
+}
+
+function getActivityTypeLabel(type: AdminRecentActivityItem['type']): string {
+  if (type === 'collection_import') return t('admin.recentActivityType_collection_import');
+  if (type === 'photo_commit') return t('admin.recentActivityType_photo_commit');
+  if (type === 'voice_commit') return t('admin.recentActivityType_voice_commit');
+  return t('admin.recentActivityType_series_batch_commit');
+}
+
+function getActivityStatusLabel(status: AdminRecentActivityItem['status']): string {
+  if (status === 'pending') return t('admin.recentActivityStatus_pending');
+  if (status === 'running') return t('admin.recentActivityStatus_running');
+  if (status === 'done') return t('admin.recentActivityStatus_done');
+  return t('admin.recentActivityStatus_error');
+}
+
+function getEvolutionPeriodLabel(days: 7 | 30 | 90 | 365): string {
+  if (days === 7) return t('admin.evolutionPeriod7');
+  if (days === 90) return t('admin.evolutionPeriod90');
+  if (days === 365) return t('admin.evolutionPeriod365');
+  return t('admin.evolutionPeriod30');
+}
+
+const evolutionChart = computed(() => {
+  const evo = overview.value?.catalogEvolution;
+  if (!evo || evo.points.length === 0) return null;
+
+  const points = evo.points;
+  const width = 640;
+  const height = 180;
+  const padLeft = 10;
+  const padRight = 10;
+  const padTop = 14;
+  const padBottom = 10;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const cumValues = points.map((p) => p.cumulativeCatalogBooks);
+  const minCum = Math.min(evo.baselineCatalogBooks, ...cumValues);
+  const maxCum = Math.max(minCum + 1, ...cumValues);
+  const cumSpan = Math.max(1, maxCum - minCum);
+  const maxDaily = Math.max(1, ...points.map((p) => p.newCatalogBooks));
+
+  const stepX = points.length > 1 ? plotW / (points.length - 1) : plotW;
+  const barWidth = Math.max(2, Math.min(18, (plotW / Math.max(1, points.length)) * 0.62));
+
+  const coords = points.map((p, idx) => {
+    const x = points.length > 1 ? padLeft + idx * stepX : padLeft + plotW / 2;
+    const yCum = padTop + plotH - ((p.cumulativeCatalogBooks - minCum) / cumSpan) * plotH;
+    const barH = p.newCatalogBooks > 0 ? Math.max(3, (p.newCatalogBooks / maxDaily) * (plotH * 0.55)) : 0;
+    const yBar = padTop + plotH - barH;
+    return {
+      ...p,
+      x: Number(x.toFixed(1)),
+      yCum: Number(yCum.toFixed(1)),
+      barX: Number((x - barWidth / 2).toFixed(1)),
+      barY: Number(yBar.toFixed(1)),
+      barW: Number(barWidth.toFixed(1)),
+      barH: Number(barH.toFixed(1))
+    };
+  });
+
+  const linePath = coords.map((c, idx) => `${idx === 0 ? 'M' : 'L'} ${c.x} ${c.yCum}`).join(' ');
+  const baseY = padTop + plotH;
+  const areaPath =
+    coords.length > 1
+      ? `${linePath} L ${coords[coords.length - 1].x} ${baseY} L ${coords[0].x} ${baseY} Z`
+      : '';
+
+  const deltaCatalog = points.reduce((acc, p) => acc + p.newCatalogBooks, 0);
+  const deltaHouseholds = points.reduce((acc, p) => acc + p.newHouseholdAdditions, 0);
+  const currentTotal = points[points.length - 1]?.cumulativeCatalogBooks ?? evo.baselineCatalogBooks;
+  const midIdx = Math.floor(points.length / 2);
+
+  return {
+    width,
+    height,
+    baseY,
+    coords,
+    linePath,
+    areaPath,
+    minCum,
+    maxCum,
+    baseline: evo.baselineCatalogBooks,
+    currentTotal,
+    deltaCatalog,
+    deltaHouseholds,
+    days: evo.days,
+    firstLabel: formatDayMonth(points[0].date),
+    midLabel: formatDayMonth(points[midIdx].date),
+    lastLabel: formatDayMonth(points[points.length - 1].date)
+  };
+});
 
 function jumpFromKpi(target: 'users' | 'catalog_all' | 'catalog_no_cover' | 'logs'): void {
   if (target === 'users') {
@@ -753,8 +863,26 @@ onMounted(() => {
       </button>
     </div>
 
-    <!-- ==================== ONGLET 1 : STATISTIQUES & CRON (KPIS CLIQUABLES) ==================== -->
+    <!-- ==================== ONGLET 1 : STATISTIQUES, ACTIVITÉ & CRON ==================== -->
     <div v-if="activeTab === 'stats'" class="ds-stack">
+      <div class="ds-row ds-row--between admin-stats-toolbar">
+        <div class="ds-row">
+          <span v-if="overview && overview.activeImportsCount > 0" class="ds-badge admin-status-badge--running">
+            {{ t('admin.overviewActiveImportsBadge', { count: overview.activeImportsCount }) }}
+          </span>
+          <span class="ds-text-muted admin-privacy-note">{{ t('admin.activityPrivacyHint') }}</span>
+        </div>
+        <button
+          type="button"
+          class="ds-btn ds-btn--sm"
+          :disabled="overviewLoading"
+          @click="loadOverview(overviewDays)"
+        >
+          <RefreshCw :size="14" aria-hidden="true" />
+          {{ overviewLoading ? t('app.loading') : t('admin.overviewRefreshBtn') }}
+        </button>
+      </div>
+
       <p v-if="overviewLoading && !overview" class="ds-card ds-text-muted">{{ t('app.loading') }}</p>
       <template v-else-if="overview">
         <div class="admin-kpi-grid">
@@ -764,6 +892,9 @@ onMounted(() => {
               <ChevronRight :size="15" class="admin-kpi__arrow" aria-hidden="true" />
             </span>
             <strong>{{ overview.usersCount }}</strong>
+            <span v-if="overview.rollingActivity.newUsers30d > 0" class="admin-kpi__sub">
+              {{ t('admin.overviewUsersDeltaSub', { count: overview.rollingActivity.newUsers30d }) }}
+            </span>
           </button>
 
           <button type="button" class="ds-card admin-kpi admin-kpi--clickable" @click="jumpFromKpi('users')">
@@ -772,6 +903,14 @@ onMounted(() => {
               <ChevronRight :size="15" class="admin-kpi__arrow" aria-hidden="true" />
             </span>
             <strong>{{ overview.librariesCount }}</strong>
+            <span class="admin-kpi__sub">
+              {{
+                t('admin.pulseActiveLibrariesSub', {
+                  d7: overview.rollingActivity.activeLibraries7d,
+                  d30: overview.rollingActivity.activeLibraries30d
+                })
+              }}
+            </span>
           </button>
 
           <button type="button" class="ds-card admin-kpi admin-kpi--clickable" @click="jumpFromKpi('catalog_all')">
@@ -780,6 +919,9 @@ onMounted(() => {
               <ChevronRight :size="15" class="admin-kpi__arrow" aria-hidden="true" />
             </span>
             <strong>{{ overview.booksCount }}</strong>
+            <span class="admin-kpi__sub">
+              {{ t('admin.overviewBooksDeltaSub', { count: overview.rollingActivity.newCatalogBooks7d }) }}
+            </span>
           </button>
 
           <button type="button" class="ds-card admin-kpi admin-kpi--clickable" @click="jumpFromKpi('catalog_all')">
@@ -804,6 +946,14 @@ onMounted(() => {
               <ChevronRight :size="15" class="admin-kpi__arrow" aria-hidden="true" />
             </span>
             <strong>{{ overview.coversCount }}</strong>
+            <span class="admin-kpi__sub">
+              {{
+                t('admin.overviewCoversWeightSub', {
+                  mb: formatCoversMb(overview.coversTotalBytes),
+                  pct: overview.catalogHealth.coverCoveragePct
+                })
+              }}
+            </span>
           </button>
 
           <button type="button" class="ds-card admin-kpi admin-kpi--clickable" @click="jumpFromKpi('logs')">
@@ -813,6 +963,286 @@ onMounted(() => {
             </span>
             <strong>{{ overview.logsCount }}</strong>
           </button>
+        </div>
+
+        <!-- Activité glissante & santé du Catalogue Central -->
+        <div class="ds-card ds-stack">
+          <div class="ds-row">
+            <Activity :size="18" class="admin-section-icon" aria-hidden="true" />
+            <h2>{{ t('admin.activityPulseTitle') }}</h2>
+          </div>
+
+          <div class="admin-pulse-grid">
+            <div class="ds-panel admin-pulse-card">
+              <span class="admin-pulse-card__label">{{ t('admin.pulseCatalogNewTitle') }}</span>
+              <div class="admin-pulse-windows">
+                <div class="admin-pulse-window">
+                  <span class="ds-text-muted">{{ t('admin.pulseWindow24h') }}</span>
+                  <strong>+{{ overview.rollingActivity.newCatalogBooks24h }}</strong>
+                </div>
+                <div class="admin-pulse-window">
+                  <span class="ds-text-muted">{{ t('admin.pulseWindow7d') }}</span>
+                  <strong>+{{ overview.rollingActivity.newCatalogBooks7d }}</strong>
+                </div>
+                <div class="admin-pulse-window">
+                  <span class="ds-text-muted">{{ t('admin.pulseWindow30d') }}</span>
+                  <strong>+{{ overview.rollingActivity.newCatalogBooks30d }}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div class="ds-panel admin-pulse-card">
+              <span class="admin-pulse-card__label">{{ t('admin.pulseHouseholdNewTitle') }}</span>
+              <div class="admin-pulse-windows">
+                <div class="admin-pulse-window">
+                  <span class="ds-text-muted">{{ t('admin.pulseWindow24h') }}</span>
+                  <strong>+{{ overview.rollingActivity.newHouseholdAdditions24h }}</strong>
+                </div>
+                <div class="admin-pulse-window">
+                  <span class="ds-text-muted">{{ t('admin.pulseWindow7d') }}</span>
+                  <strong>+{{ overview.rollingActivity.newHouseholdAdditions7d }}</strong>
+                </div>
+                <div class="admin-pulse-window">
+                  <span class="ds-text-muted">{{ t('admin.pulseWindow30d') }}</span>
+                  <strong>+{{ overview.rollingActivity.newHouseholdAdditions30d }}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div class="ds-panel admin-pulse-card">
+              <span class="admin-pulse-card__label">{{ t('admin.pulseTotalOwnedTitle') }}</span>
+              <strong class="admin-pulse-big">{{ overview.catalogHealth.ownedTotalAcrossLibraries }}</strong>
+              <span class="ds-text-muted admin-pulse-sub">
+                {{
+                  t('admin.pulseTotalOwnedSub', {
+                    owned: overview.catalogHealth.ownedTotalAcrossLibraries,
+                    wish: overview.catalogHealth.wishedTotalAcrossLibraries
+                  })
+                }}
+              </span>
+              <span class="ds-text-muted admin-pulse-sub">
+                {{
+                  t('admin.pulseNewUsersSub', {
+                    d7: overview.rollingActivity.newUsers7d,
+                    d30: overview.rollingActivity.newUsers30d
+                  })
+                }}
+              </span>
+            </div>
+
+            <div class="ds-panel admin-pulse-card">
+              <span class="admin-pulse-card__label">{{ t('admin.pulseHealthTitle') }}</span>
+              <strong class="admin-pulse-big">{{ overview.catalogHealth.mutualizationPct }} %</strong>
+              <span class="ds-text-muted admin-pulse-sub">
+                {{
+                  t('admin.pulseHealthMutualized', {
+                    pct: overview.catalogHealth.mutualizationPct,
+                    shared: overview.catalogHealth.sharedBooksCount
+                  })
+                }}
+              </span>
+              <span class="ds-text-muted admin-pulse-sub">
+                {{
+                  t('admin.pulseHealthStructure', {
+                    covers: overview.catalogHealth.coverCoveragePct,
+                    series: overview.catalogHealth.seriesLinkPct
+                  })
+                }}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Évolution du stock Catalogue Central + Répartition catégories -->
+        <div class="ds-card ds-stack">
+          <div class="ds-row ds-row--between admin-section-head">
+            <div class="ds-row">
+              <BarChart3 :size="18" class="admin-section-icon" aria-hidden="true" />
+              <h2>{{ t('admin.evolutionTitle') }}</h2>
+            </div>
+            <div class="ds-row admin-period-pills" role="group">
+              <button
+                v-for="pDays in EVOLUTION_PERIODS"
+                :key="pDays"
+                type="button"
+                class="ds-btn ds-btn--sm"
+                :class="{ 'ds-btn--primary': overviewDays === pDays }"
+                :disabled="overviewLoading"
+                @click="loadOverview(pDays)"
+              >
+                {{ getEvolutionPeriodLabel(pDays) }}
+              </button>
+            </div>
+          </div>
+
+          <template v-if="evolutionChart">
+            <p class="ds-text-muted admin-evolution-summary">
+              {{
+                t('admin.evolutionSummary', {
+                  baseline: evolutionChart.baseline,
+                  current: evolutionChart.currentTotal,
+                  delta: evolutionChart.deltaCatalog,
+                  days: evolutionChart.days,
+                  households: evolutionChart.deltaHouseholds
+                })
+              }}
+            </p>
+
+            <div class="admin-chart-wrap">
+              <svg
+                class="admin-chart-svg"
+                :viewBox="`0 0 ${evolutionChart.width} ${evolutionChart.height}`"
+                role="img"
+                :aria-label="t('admin.evolutionTitle')"
+              >
+                <line
+                  x1="10"
+                  :y1="evolutionChart.baseY"
+                  :x2="evolutionChart.width - 10"
+                  :y2="evolutionChart.baseY"
+                  class="admin-chart-axis"
+                />
+                <rect
+                  v-for="pt in evolutionChart.coords"
+                  :key="`bar-${pt.date}`"
+                  :x="pt.barX"
+                  :y="pt.barY"
+                  :width="pt.barW"
+                  :height="pt.barH"
+                  rx="2"
+                  class="admin-chart-bar"
+                >
+                  <title>
+                    {{
+                      t('admin.evolutionTooltip', {
+                        date: formatDayMonth(pt.date),
+                        added: pt.newCatalogBooks,
+                        total: pt.cumulativeCatalogBooks,
+                        households: pt.newHouseholdAdditions
+                      })
+                    }}
+                  </title>
+                </rect>
+                <path v-if="evolutionChart.areaPath" :d="evolutionChart.areaPath" class="admin-chart-area" />
+                <path :d="evolutionChart.linePath" class="admin-chart-line" />
+                <circle
+                  v-for="pt in evolutionChart.coords"
+                  v-show="pt.newCatalogBooks > 0 || evolutionChart.coords.length <= 31"
+                  :key="`dot-${pt.date}`"
+                  :cx="pt.x"
+                  :cy="pt.yCum"
+                  :r="pt.newCatalogBooks > 0 ? 3.5 : 2"
+                  class="admin-chart-dot"
+                >
+                  <title>
+                    {{
+                      t('admin.evolutionTooltip', {
+                        date: formatDayMonth(pt.date),
+                        added: pt.newCatalogBooks,
+                        total: pt.cumulativeCatalogBooks,
+                        households: pt.newHouseholdAdditions
+                      })
+                    }}
+                  </title>
+                </circle>
+              </svg>
+              <div class="admin-chart-xlabels ds-text-muted">
+                <span>{{ evolutionChart.firstLabel }}</span>
+                <span>{{ evolutionChart.midLabel }}</span>
+                <span>{{ evolutionChart.lastLabel }}</span>
+              </div>
+              <div class="admin-chart-legend ds-text-muted">
+                <span class="admin-chart-legend__item">
+                  <span class="admin-chart-swatch admin-chart-swatch--line" aria-hidden="true" />
+                  {{ t('admin.evolutionLegendCumulative') }} ({{ evolutionChart.minCum }} → {{ evolutionChart.maxCum }})
+                </span>
+                <span class="admin-chart-legend__item">
+                  <span class="admin-chart-swatch admin-chart-swatch--bar" aria-hidden="true" />
+                  {{ t('admin.evolutionLegendDaily') }}
+                </span>
+              </div>
+            </div>
+          </template>
+          <p v-else class="ds-text-muted">{{ t('admin.evolutionEmpty') }}</p>
+
+          <div class="admin-categories-block ds-stack--sm">
+            <h3>{{ t('admin.categoriesBreakdownTitle') }}</h3>
+            <p v-if="overview.categoryBreakdown.length === 0" class="ds-text-muted">
+              {{ t('admin.categoriesEmpty') }}
+            </p>
+            <div v-else class="admin-cat-list">
+              <div v-for="cat in overview.categoryBreakdown" :key="cat.category" class="admin-cat-row">
+                <div class="ds-row ds-row--between admin-cat-row__head">
+                  <strong>{{ cat.category }}</strong>
+                  <span class="ds-text-muted">{{ cat.count }} ({{ cat.pct }} %)</span>
+                </div>
+                <div class="admin-progress-track">
+                  <div class="admin-progress-fill" :style="{ width: `${Math.max(2, Math.min(100, cat.pct))}%` }" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Fil des derniers imports & ajouts en masse (100 % agrégé, zéro titre) -->
+        <div class="ds-card ds-stack">
+          <div class="ds-row ds-row--between admin-section-head">
+            <h2>{{ t('admin.recentActivityTitle') }}</h2>
+            <span class="ds-text-muted admin-privacy-note">{{ t('admin.activityPrivacyHint') }}</span>
+          </div>
+
+          <p v-if="overview.recentActivities.length === 0" class="ds-text-muted">
+            {{ t('admin.recentActivityEmpty') }}
+          </p>
+          <div v-else class="ds-stack--sm">
+            <div
+              v-for="act in overview.recentActivities"
+              :key="act.id"
+              class="ds-panel admin-activity-row"
+            >
+              <div class="ds-row ds-row--between admin-activity-row__top">
+                <div class="ds-row">
+                  <strong>{{ act.username }}</strong>
+                  <span v-if="act.libraryName" class="ds-text-muted">· {{ act.libraryName }}</span>
+                  <span class="ds-chip">{{ getActivityTypeLabel(act.type) }}</span>
+                </div>
+                <div class="ds-row">
+                  <span class="ds-badge" :class="`admin-status-badge--${act.status}`">
+                    {{ getActivityStatusLabel(act.status) }}
+                  </span>
+                  <span class="ds-text-muted admin-activity-date">{{ formatDateTime(act.createdAt) }}</span>
+                </div>
+              </div>
+
+              <div
+                v-if="act.status === 'running' && act.progressTotal > 0"
+                class="admin-progress-track admin-activity-bar"
+              >
+                <div
+                  class="admin-progress-fill"
+                  :style="{ width: `${Math.min(100, Math.round((act.progressDone / act.progressTotal) * 100))}%` }"
+                />
+              </div>
+
+              <div class="ds-chips admin-activity-metrics">
+                <span v-if="act.progressTotal > 0" class="ds-badge">
+                  {{ t('admin.recentActivityProgress', { done: act.progressDone, total: act.progressTotal }) }}
+                </span>
+                <span v-if="act.importedCount !== null" class="ds-badge admin-badge--owned">
+                  {{ t('admin.recentActivityImportedBadge', { count: act.importedCount }) }}
+                </span>
+                <span v-if="act.doubtCount !== null && act.doubtCount > 0" class="ds-badge admin-badge--wish">
+                  {{ t('admin.recentActivityDoubtBadge', { count: act.doubtCount }) }}
+                </span>
+                <span v-if="act.unmatchedCount !== null && act.unmatchedCount > 0" class="ds-badge admin-badge--error">
+                  {{ t('admin.recentActivityUnmatchedBadge', { count: act.unmatchedCount }) }}
+                </span>
+                <span v-if="act.durationSec !== null" class="ds-text-muted admin-activity-date">
+                  {{ formatDuration(act.durationSec) }}
+                </span>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="ds-card ds-stack">
@@ -1094,15 +1524,55 @@ onMounted(() => {
         <p v-if="usersLoading" class="ds-text-muted">{{ t('app.loading') }}</p>
         <div v-else class="ds-stack--sm">
           <div v-for="u in users" :key="u.id" class="ds-panel ds-row ds-row--between admin-book-row">
-            <div>
+            <div class="ds-stack--sm admin-user-info">
               <div class="ds-row">
                 <strong>{{ u.username }}</strong>
                 <span v-if="u.isAdmin" class="ds-badge ds-badge--accent">{{ t('profile.adminBadge') }}</span>
                 <span v-if="u.isBanned" class="ds-badge ds-badge--danger">{{ t('admin.userBannedBadge') }}</span>
               </div>
-              <div class="ds-text-muted">{{ u.email }} · {{ u.libraryName }}</div>
               <div class="ds-text-muted">
-                {{ t('admin.usersAiUsage', { month: u.aiMonthUsed, total: u.aiTotalUsed }) }}
+                {{ u.email }}
+                <template v-if="u.libraryName"> · {{ u.libraryName }}</template>
+                · {{ t('admin.usersJoinedLabel', { date: formatShortDate(u.createdAt) }) }}
+              </div>
+              <div class="ds-chips">
+                <span class="ds-badge admin-badge--owned">
+                  {{ t('admin.usersCollectionSummary', { owned: u.ownedCount, wish: u.wishedCount }) }}
+                </span>
+                <span v-if="u.importsCount > 0" class="ds-badge">
+                  {{ t('admin.usersImportsSummary', { count: u.importsCount }) }}
+                </span>
+                <span v-else class="ds-chip">
+                  {{ t('admin.usersImportsNone') }}
+                </span>
+                <span
+                  v-if="u.lastImportStatus === 'running' || u.lastImportStatus === 'pending'"
+                  class="ds-badge admin-status-badge--running"
+                >
+                  {{
+                    t('admin.usersLastImportRunning', {
+                      done: u.lastImportProgressDone ?? 0,
+                      total: u.lastImportProgressTotal ?? 0
+                    })
+                  }}
+                </span>
+                <span
+                  v-else-if="u.lastImportStatus === 'done' && u.lastImportImportedCount !== null"
+                  class="ds-badge"
+                >
+                  {{ t('admin.usersLastImportDone', { count: u.lastImportImportedCount }) }}
+                </span>
+                <span v-else-if="u.lastImportStatus === 'error'" class="ds-badge admin-badge--error">
+                  {{ t('admin.usersLastImportError') }}
+                </span>
+              </div>
+              <div class="ds-text-muted admin-user-meta-line">
+                {{
+                  u.lastActivityAt
+                    ? t('admin.usersLastActivityLabel', { date: formatDateTime(u.lastActivityAt) })
+                    : t('admin.usersNoActivityYet')
+                }}
+                · {{ t('admin.usersAiUsage', { month: u.aiMonthUsed, total: u.aiTotalUsed }) }}
               </div>
             </div>
 
@@ -1574,5 +2044,284 @@ onMounted(() => {
 
 .admin-bulk-genres-box {
   margin-top: var(--space-2);
+}
+
+.admin-stats-toolbar {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.admin-privacy-note {
+  font-size: 0.8rem;
+}
+
+.admin-kpi__sub {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.admin-section-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.admin-section-head {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.admin-pulse-grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+@media (min-width: 640px) {
+  .admin-pulse-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.admin-pulse-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.admin-pulse-card__label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.admin-pulse-windows {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.admin-pulse-window {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.admin-pulse-window span {
+  font-size: 0.74rem;
+}
+
+.admin-pulse-window strong {
+  font-size: 1.05rem;
+  color: var(--accent);
+}
+
+.admin-pulse-big {
+  font-size: 1.35rem;
+  color: var(--accent);
+}
+
+.admin-pulse-sub {
+  font-size: 0.8rem;
+}
+
+.admin-period-pills {
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.admin-evolution-summary {
+  font-size: 0.84rem;
+}
+
+.admin-chart-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.admin-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.admin-chart-axis {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.admin-chart-bar {
+  fill: var(--accent-border);
+  opacity: 0.85;
+}
+
+.admin-chart-area {
+  fill: var(--accent-soft);
+  opacity: 0.55;
+}
+
+.admin-chart-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.admin-chart-dot {
+  fill: var(--accent);
+  stroke: var(--bg-surface);
+  stroke-width: 1.5;
+}
+
+.admin-chart-xlabels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.76rem;
+}
+
+.admin-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  font-size: 0.76rem;
+}
+
+.admin-chart-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.admin-chart-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.admin-chart-swatch--line {
+  background: var(--accent);
+}
+
+.admin-chart-swatch--bar {
+  background: var(--accent-border);
+}
+
+.admin-categories-block {
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.admin-cat-list {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+@media (min-width: 640px) {
+  .admin-cat-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+}
+
+.admin-cat-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.admin-cat-row__head {
+  font-size: 0.84rem;
+}
+
+.admin-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.admin-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.admin-activity-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.admin-activity-row__top {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.admin-activity-bar {
+  height: 6px;
+}
+
+.admin-activity-metrics {
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.admin-activity-date {
+  font-size: 0.78rem;
+}
+
+.admin-status-badge--running {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.admin-status-badge--pending {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.admin-status-badge--done {
+  background: var(--success-bg);
+  color: var(--success-text);
+}
+
+.admin-status-badge--error,
+.admin-badge--error {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: var(--danger-border);
+}
+
+.admin-badge--owned {
+  background: var(--status-owned-bg);
+  color: var(--status-owned-text);
+}
+
+.admin-badge--wish {
+  background: var(--status-wish-bg);
+  color: var(--status-wish-text);
+}
+
+.admin-user-info {
+  flex: 1;
+  min-width: 220px;
+}
+
+.admin-user-meta-line {
+  font-size: 0.8rem;
 }
 </style>

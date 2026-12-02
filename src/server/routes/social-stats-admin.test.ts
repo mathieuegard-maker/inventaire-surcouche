@@ -881,4 +881,166 @@ describe('Jalon 7 — Social anti-spoiler, Statistiques/Export & Administration 
     expect(ctx.repos.catalogRepo.findSeriesById(seriesId)).toBeNull();
     expect(db.get('SELECT id FROM franchises WHERE id = ?', [franchiseId])).toBeNull();
   });
+
+  it('v1.3.0-dev.1 — expose les statistiques agrégées admin (évolution, mutualisation, imports récents, compteurs utilisateurs) sans fuite de détail privé', async () => {
+    const admin = await registerUser('adm_analytics', 'admin@biblio.test');
+    const alice = await registerUser('alice_analytics', 'alice.analytics@biblio.test');
+    const bob = await registerUser('bob_analytics', 'bob.analytics@biblio.test');
+
+    // Alice possède 1 livre + 1 livre en wishlist (titre confidentiel + note perso)
+    const secretTitle = 'TitreConfidentielPrive_XYZ99';
+    const b1 = await createManualBook(alice.cookie, {
+      title: secretTitle,
+      authors: ['Auteur Privé'],
+      mainCategory: 'BD',
+      ownershipStatus: 'owned'
+    });
+    await createManualBook(alice.cookie, {
+      title: 'SouhaitPrive_ABC88',
+      authors: ['Auteur Souhait'],
+      mainCategory: 'Manga',
+      ownershipStatus: 'wish'
+    });
+
+    // Bob partage le même livre b1 dans son foyer -> mutualisation mesurée (>= 2 foyers)
+    const now = new Date().toISOString();
+    ctx.repos.libraryRepo.upsertLibraryBookStatusLww({
+      libraryId: bob.profile.library.id,
+      bookId: b1.id,
+      status: 'owned',
+      wishedByUserId: null,
+      timestamp: now
+    });
+
+    // Simule un job collection_import terminé pour Alice (avec un nom de fichier privé qui ne doit JAMAIS fuiter)
+    const secretFilename = 'ma_collection_tres_secrete_2026.xlsx';
+    db.run(
+      `INSERT INTO background_jobs (
+         id, type, user_id, library_id, status, progress_done, progress_total,
+         payload_json, result_json, attempts, created_at, updated_at
+       ) VALUES (?, 'collection_import', ?, ?, 'done', 120, 120, ?, ?, 1, ?, ?)`,
+      [
+        'imp_privacy_test_1',
+        alice.profile.user.id,
+        alice.profile.library.id,
+        JSON.stringify({ filename: secretFilename, rows: [] }),
+        JSON.stringify({
+          filename: secretFilename,
+          totalRows: 120,
+          importedCount: 112,
+          doubtCount: 5,
+          unmatchedCount: 3,
+          items: [{ title: secretTitle }]
+        }),
+        now,
+        now
+      ]
+    );
+
+    // 1. Vérifier GET /api/admin/overview?days=7
+    const ovRes = await ctx.app.request('/api/admin/overview?days=7', {
+      headers: { cookie: admin.cookie }
+    });
+    expect(ovRes.status).toBe(200);
+    const ovRawText = await ovRes.text();
+    // Garantie stricte vie privée : aucun titre de livre ni nom de fichier utilisateur ne fuite
+    expect(ovRawText).not.toContain(secretTitle);
+    expect(ovRawText).not.toContain('SouhaitPrive_ABC88');
+    expect(ovRawText).not.toContain(secretFilename);
+
+    const ovJson = JSON.parse(ovRawText) as {
+      ok: true;
+      overview: {
+        booksCount: number;
+        activeImportsCount: number;
+        rollingActivity: {
+          newCatalogBooks24h: number;
+          newHouseholdAdditions24h: number;
+          newUsers7d: number;
+          activeLibraries7d: number;
+        };
+        catalogHealth: {
+          ownedTotalAcrossLibraries: number;
+          wishedTotalAcrossLibraries: number;
+          sharedBooksCount: number;
+          mutualizationPct: number;
+        };
+        categoryBreakdown: Array<{ category: string; count: number; pct: number }>;
+        catalogEvolution: {
+          days: number;
+          points: Array<{ date: string; newCatalogBooks: number; cumulativeCatalogBooks: number }>;
+        };
+        recentActivities: Array<{
+          id: string;
+          type: string;
+          username: string;
+          status: string;
+          progressDone: number;
+          progressTotal: number;
+          importedCount: number | null;
+          doubtCount: number | null;
+          unmatchedCount: number | null;
+        }>;
+      };
+    };
+
+    expect(ovJson.overview.booksCount).toBe(2);
+    expect(ovJson.overview.activeImportsCount).toBe(0);
+    expect(ovJson.overview.rollingActivity.newCatalogBooks24h).toBe(2);
+    expect(ovJson.overview.rollingActivity.newHouseholdAdditions24h).toBe(3);
+    expect(ovJson.overview.rollingActivity.newUsers7d).toBe(3);
+    expect(ovJson.overview.rollingActivity.activeLibraries7d).toBe(2);
+    expect(ovJson.overview.catalogHealth.ownedTotalAcrossLibraries).toBe(2);
+    expect(ovJson.overview.catalogHealth.wishedTotalAcrossLibraries).toBe(1);
+    expect(ovJson.overview.catalogHealth.sharedBooksCount).toBe(1);
+    expect(ovJson.overview.catalogHealth.mutualizationPct).toBe(50);
+    expect(ovJson.overview.catalogEvolution.days).toBe(7);
+    expect(ovJson.overview.catalogEvolution.points).toHaveLength(7);
+    expect(ovJson.overview.catalogEvolution.points[6].cumulativeCatalogBooks).toBe(2);
+    expect(ovJson.overview.categoryBreakdown.find((c) => c.category === 'BD')?.count).toBe(1);
+    expect(ovJson.overview.categoryBreakdown.find((c) => c.category === 'Manga')?.count).toBe(1);
+
+    const act = ovJson.overview.recentActivities.find((a) => a.id === 'imp_privacy_test_1');
+    expect(act).toBeDefined();
+    expect(act?.type).toBe('collection_import');
+    expect(act?.username).toBe('alice_analytics');
+    expect(act?.importedCount).toBe(112);
+    expect(act?.doubtCount).toBe(5);
+    expect(act?.unmatchedCount).toBe(3);
+
+    // 2. Vérifier GET /api/admin/users (compteurs agrégés par compte sans détail privé)
+    const usersRes = await ctx.app.request('/api/admin/users', {
+      headers: { cookie: admin.cookie }
+    });
+    expect(usersRes.status).toBe(200);
+    const usersRawText = await usersRes.text();
+    expect(usersRawText).not.toContain(secretTitle);
+    expect(usersRawText).not.toContain(secretFilename);
+
+    const usersJson = JSON.parse(usersRawText) as {
+      ok: true;
+      users: Array<{
+        username: string;
+        ownedCount: number;
+        wishedCount: number;
+        importsCount: number;
+        lastImportStatus: string | null;
+        lastImportImportedCount: number | null;
+        lastActivityAt: string | null;
+      }>;
+    };
+    const aliceRow = usersJson.users.find((u) => u.username === 'alice_analytics');
+    expect(aliceRow).toBeDefined();
+    expect(aliceRow?.ownedCount).toBe(1);
+    expect(aliceRow?.wishedCount).toBe(1);
+    expect(aliceRow?.importsCount).toBe(1);
+    expect(aliceRow?.lastImportStatus).toBe('done');
+    expect(aliceRow?.lastImportImportedCount).toBe(112);
+    expect(aliceRow?.lastActivityAt).toBeTruthy();
+
+    const bobRow = usersJson.users.find((u) => u.username === 'bob_analytics');
+    expect(bobRow?.ownedCount).toBe(1);
+    expect(bobRow?.wishedCount).toBe(0);
+    expect(bobRow?.importsCount).toBe(0);
+  });
 });
