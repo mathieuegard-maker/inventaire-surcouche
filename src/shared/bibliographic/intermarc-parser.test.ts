@@ -232,4 +232,54 @@ describe('parseMarcRecord (InterMarc BnF + UNIMARC SUDOC)', () => {
     expect(parsed?.pageCount).toBe(48);
     expect(parsed?.isIntegralHint).toBe(false);
   });
+
+  it('v1.2.3 — promeut la vraie série mère 460$t+$v au-dessus d’un arc multi-tomes 245$a+$i (ex. Blake et Mortimer / Le secret de l’espadon)', () => {
+    const blakeT2Xml = `
+      <mxc:record>
+        <mxc:datafield tag="020"><mxc:subfield code="a">2-87097-004-8</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="100"><mxc:subfield code="a">Jacobs</mxc:subfield><mxc:subfield code="m">Edgar P.</mxc:subfield><mxc:subfield code="4">0440</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="245">
+          <mxc:subfield code="a">Le secret de l'espadon</mxc:subfield>
+          <mxc:subfield code="u">2</mxc:subfield>
+          <mxc:subfield code="h">Tome 2</mxc:subfield>
+          <mxc:subfield code="i">L'évasion de Mortimer</mxc:subfield>
+        </mxc:datafield>
+        <mxc:datafield tag="280">
+          <mxc:subfield code="a">55 p.</mxc:subfield>
+          <mxc:subfield code="c">ill. en coul.</mxc:subfield>
+        </mxc:datafield>
+        <mxc:datafield tag="460">
+          <mxc:subfield code="3">34338363</mxc:subfield>
+          <mxc:subfield code="t">Les aventures de Blake et Mortimer.</mxc:subfield>
+          <mxc:subfield code="v">2</mxc:subfield>
+        </mxc:datafield>
+      </mxc:record>
+    `;
+    const parsedT2 = parseMarcRecord(blakeT2Xml);
+    expect(parsedT2?.ensembleSeriesName).toBe('Les aventures de Blake et Mortimer');
+    expect(parsedT2?.ensembleVolumeNumber).toBe('2');
+    expect(parsedT2?.title).toBe("Le secret de l'espadon - L'évasion de Mortimer");
+    expect(parsedT2?.bnfEnsembleId).toBe('34338363');
+    expect(parsedT2?.isIntegralHint).toBe(false);
+
+    // Une collection kiosque 460 ("La collection ...") ne doit PAS écraser la série 245$a
+    const kioskXml = `
+      <mxc:record>
+        <mxc:datafield tag="020"><mxc:subfield code="a">9782800100012</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="245">
+          <mxc:subfield code="a">Spirou et Fantasio</mxc:subfield>
+          <mxc:subfield code="h">5</mxc:subfield>
+          <mxc:subfield code="i">Les voleurs du Marsupilami</mxc:subfield>
+        </mxc:datafield>
+        <mxc:datafield tag="460">
+          <mxc:subfield code="3">43500001</mxc:subfield>
+          <mxc:subfield code="t">La collection Spirou et Fantasio</mxc:subfield>
+          <mxc:subfield code="v">5</mxc:subfield>
+        </mxc:datafield>
+      </mxc:record>
+    `;
+    const parsedKiosk = parseMarcRecord(kioskXml);
+    expect(parsedKiosk?.ensembleSeriesName).toBe('Spirou et Fantasio');
+    expect(parsedKiosk?.title).toBe('Les voleurs du Marsupilami');
+  });
 });

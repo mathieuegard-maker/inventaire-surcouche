@@ -9,6 +9,8 @@ import {
   cleanPublisher,
   cleanSeriesName,
   cleanTitle,
+  isCompatibleSeriesName,
+  isCompilationSeriesName,
   normalizeSeriesNumber,
   normalizeTextKey
 } from './text-normalize.util';
@@ -319,6 +321,8 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
   let ensembleSeriesName: string | undefined;
   let ensembleVolumeNumber: string | undefined;
   let hasStructuredEnsembleVolume = false;
+  let title245ArcPrefix: string | undefined;
+  let title245PartTitle: string | undefined;
   let bnfEnsembleId: string | undefined;
   let collectionName: string | undefined;
   let collectionNumber: string | undefined;
@@ -415,7 +419,12 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
       const effectivePartTitle = iPart || (h && u ? u : '');
       if (effectivePartTitle && a) {
         // Structure "Série + N° + Titre d'album" (ex: Animal Jack / 7 / Le plein d'aventures, ou 245$a + $h + $u)
-        if (!ensembleSeriesName) ensembleSeriesName = cleanSeriesName(a);
+        // OU structure "Cycle/Histoire + N° + Partie" dans une série mère 460 (ex: Blake et Mortimer 460 + Le secret de l'Espadon 245$a / L'évasion de Mortimer 245$i)
+        if (!ensembleSeriesName) {
+          ensembleSeriesName = cleanSeriesName(a);
+          title245ArcPrefix = a;
+          title245PartTitle = effectivePartTitle;
+        }
         if (h && !ensembleVolumeNumber) ensembleVolumeNumber = h;
         title = title || effectivePartTitle;
       } else {
@@ -437,7 +446,36 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
       const t = cleanSeriesName(sf('t') || sf('a'));
       const v = normalizeSeriesNumber(sf('v'));
       const id3 = sf('3').replace(/\D/g, '');
-      if (t && !ensembleSeriesName) ensembleSeriesName = t;
+      const vNumeric = /^\d+$/.test(v) ? parseInt(v, 10) : null;
+      const isValidSeriesNumber = Boolean(v) && (vNumeric === null || vNumeric <= 250);
+      const isParentSeriesOver245Arc = Boolean(
+        t &&
+          isValidSeriesNumber &&
+          !hasStructuredEnsembleVolume &&
+          title245ArcPrefix &&
+          ensembleSeriesName === cleanSeriesName(title245ArcPrefix) &&
+          !isCompilationSeriesName(t) &&
+          !INTEGRAL_TITLE_RE.test(t) &&
+          !isCompatibleSeriesName(title245ArcPrefix, t)
+      );
+
+      if (isParentSeriesOver245Arc) {
+        // 460$t + 460$v désigne la vraie série mère (ex. "Les aventures de Blake et Mortimer", T.4),
+        // tandis que 245$a + 245$i portait l'arc narratif + la partie (ex. "Le mystère de la grande pyramide" / "Le papyrus de Manéthon").
+        ensembleSeriesName = t;
+        const partClean = (title245PartTitle ?? '').trim();
+        if (partClean && !/^\d{1,3}$/.test(partClean)) {
+          title = `${title245ArcPrefix} - ${partClean}`;
+        } else {
+          title = title245ArcPrefix!;
+          if (partClean && !subtitle) subtitle = partClean;
+        }
+        title245ArcPrefix = undefined;
+        title245PartTitle = undefined;
+        if (/^[34]\d{6,}$/.test(id3)) bnfEnsembleId = id3;
+      } else if (t && !ensembleSeriesName) {
+        ensembleSeriesName = t;
+      }
       if (v) {
         if (!hasStructuredEnsembleVolume) {
           ensembleVolumeNumber = v;

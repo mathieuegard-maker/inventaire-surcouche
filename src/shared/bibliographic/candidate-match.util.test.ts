@@ -7,6 +7,7 @@ import {
   isCandidateMatchAcceptable,
   titlesCompatibleForMatch
 } from './candidate-match.util';
+import { extractFranchiseBaseName, isCompatibleSeriesName } from './text-normalize.util';
 
 describe('candidate-match.util — garde-fous partagés Import & Rattrapage manuel', () => {
   it('extrait correctement les indices de partie et d’épisode (diptyques / triptyques)', () => {
@@ -317,5 +318,15 @@ describe('candidate-match.util — garde-fous partagés Import & Rattrapage manu
         }
       )
     ).toBe(true);
+  });
+
+  it('v1.2.3 — unifie les préfixes éditoriaux "Gags de / 60 gags de / Les gags de" avec la franchise canonique (ex. Boule & Bill)', () => {
+    const canonicalKey = extractFranchiseBaseName('Boule & Bill').normalizedKey;
+    expect(extractFranchiseBaseName('Gags de Boule et Bill').normalizedKey).toBe(canonicalKey);
+    expect(extractFranchiseBaseName('60 gags de Boule et Bill').normalizedKey).toBe(canonicalKey);
+    expect(extractFranchiseBaseName('Les gags de Boule et Bill').normalizedKey).toBe(canonicalKey);
+    expect(extractFranchiseBaseName('Boule et Bill').normalizedKey).toBe(canonicalKey);
+    expect(isCompatibleSeriesName('Gags de Boule et Bill', 'Boule & Bill')).toBe(true);
+    expect(isCompatibleSeriesName('60 gags de Boule et Bill', 'Boule et Bill')).toBe(true);
   });
 });
