@@ -891,6 +891,49 @@ describe('Connecteurs V2 — Corrections terrain (Inventaire, Gemini)', () => {
     expect(invFound?.wikidataQid).toBe('Q102237771');
   });
 
+  it('rattrape une faute d orthographe phonétique dans inventaire.searchSeriesUri (« Mortel Adèle » -> « Mortelle Adèle ») sans faux positif (v1.3.2)', async () => {
+    const mockFetch = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      const url = decodeURIComponent(String(input));
+      if (url.includes('inventaire.io/api/search') && url.includes('types=series')) {
+        if (url.includes('Mortel')) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                { uri: 'wd:Q3232269', label: 'Les Eaux de Mortelune', description: 'série de bande dessinée' },
+                { uri: 'wd:Q3324557', label: 'Mortelle Adèle', description: 'série de bande dessinée' },
+                { uri: 'wd:Q3411623', label: 'Péché mortel', description: 'stripreeks' }
+              ]
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            results: [
+              { uri: 'wd:Q3232269', label: 'Les Eaux de Mortelune', description: 'série de bande dessinée' },
+              { uri: 'wd:Q3411623', label: 'Péché mortel', description: 'stripreeks' }
+            ]
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const http = new HttpClient({ fetchImpl: mockFetch as typeof fetch });
+    const inv = createInventaireConnector(http);
+
+    const matched = await inv.searchSeriesUri!('Mortel Adèle');
+    expect(matched).toEqual({
+      seriesUri: 'wd:Q3324557',
+      wikidataQid: 'Q3324557',
+      label: 'Mortelle Adèle'
+    });
+
+    const rejected = await inv.searchSeriesUri!('Aventure Inconnue');
+    expect(rejected).toBeNull();
+  });
+
   it('rejette les libellés non-latins (ex. amharique ሃሪ ፖተር) sur Inventaire et Wikidata au profit des labels latins', async () => {
     const mockFetch = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
       const url = decodeURIComponent(String(input));

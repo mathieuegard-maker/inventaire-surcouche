@@ -197,22 +197,66 @@ export class LibraryService {
     const usernameMap = this.libraryRepo.mapUsernamesByIds(wisherIds);
 
     // 4. Assemblage des BookViews actifs du foyer + calcul de la couverture intégrales bidirectionnelle
+    // Préchargement SQL par lots (zéro N+1 sur les foyers volumineux de 2 500+ livres)
     const activeBookIds = Array.from(libRowByBookId.keys());
+    const activeBookMap = this.catalogRepo.mapAccessibleBooksByIds(activeBookIds, libraryId);
     const activeBookRows: BookRow[] = [];
-    const seriesIds = new Set<string>();
+    const referencedSeriesIds = new Set<string>();
 
     for (const bookId of activeBookIds) {
-      const bookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
+      const bookRow = activeBookMap.get(bookId);
       if (!bookRow) continue;
       activeBookRows.push(bookRow);
+      const libRow = libRowByBookId.get(bookRow.id);
+      const ov = parseOverrides(libRow?.overrides_json);
+      const effectiveSid = ov.oneShotForced ? null : (ov.seriesId !== undefined ? ov.seriesId : bookRow.series_id);
+      if (effectiveSid) referencedSeriesIds.add(effectiveSid);
     }
 
+    const overrideLibRows = this.libraryRepo.listLibraryBooksWithOverrides(libraryId);
+    const overrideLibRowByBookId = new Map<string, LibraryBookRow>();
+    const overrideLibRowsBySeries = new Map<string, LibraryBookRow[]>();
+    const extraOverrideBookIds: string[] = [];
+    for (const lr of overrideLibRows) {
+      overrideLibRowByBookId.set(lr.book_id, lr);
+      const ov = parseOverrides(lr.overrides_json);
+      if (!ov.oneShotForced && ov.seriesId) {
+        const arr = overrideLibRowsBySeries.get(ov.seriesId) ?? [];
+        arr.push(lr);
+        overrideLibRowsBySeries.set(ov.seriesId, arr);
+        if (!activeBookMap.has(lr.book_id)) {
+          extraOverrideBookIds.push(lr.book_id);
+        }
+      }
+    }
+
+    const seriesIdList = Array.from(referencedSeriesIds);
+    const seriesById = this.catalogRepo.mapSeriesByIds(seriesIdList);
+    const booksBySeriesId = this.catalogRepo.mapBooksBySeriesIds(seriesIdList, libraryId);
+    const extraOverrideBookMap = this.catalogRepo.mapAccessibleBooksByIds(extraOverrideBookIds, libraryId);
+
+    const allBookIdsForEditions = new Set<string>(activeBookIds);
+    for (const rows of booksBySeriesId.values()) {
+      for (const b of rows) allBookIdsForEditions.add(b.id);
+    }
+    for (const id of extraOverrideBookMap.keys()) {
+      allBookIdsForEditions.add(id);
+    }
+    const editionsByBookId = this.catalogRepo.mapEditionsByBookIds(Array.from(allBookIdsForEditions));
+
+    const seriesIds = new Set<string>();
     const coherentBySeriesCache = new Map<string, Map<string, string>>();
     const getCoherentCoverKey = (seriesId: string | null, bookId: string): string | null => {
       if (!seriesId) return null;
       let map = coherentBySeriesCache.get(seriesId);
       if (!map) {
-        map = this.ingestionService.computeSeriesCoherentCoverMap(seriesId, libraryId);
+        // Note : computeSeriesCoherentCoverMap ne considère que les livres Catalogue Central (private_library_id IS NULL)
+        const publicSeriesBooks = (booksBySeriesId.get(seriesId) ?? []).filter((b) => b.private_library_id === null);
+        map = this.ingestionService.computeSeriesCoherentCoverMap(seriesId, libraryId, {
+          books: publicSeriesBooks,
+          editionsByBookId,
+          libRowByBookId
+        });
         coherentBySeriesCache.set(seriesId, map);
       }
       return map.get(bookId) ?? null;
@@ -223,7 +267,9 @@ export class LibraryService {
       const ov = parseOverrides(libRow?.overrides_json);
       const effectiveSid = ov.oneShotForced ? null : (ov.seriesId !== undefined ? ov.seriesId : bookRow.series_id);
       const merged = this.ingestionService.buildMergedBookView(bookRow, libRow, {
-        coherentCoverKey: getCoherentCoverKey(effectiveSid, bookRow.id)
+        coherentCoverKey: getCoherentCoverKey(effectiveSid, bookRow.id),
+        seriesById,
+        editionsByBookId
       });
       merged.activeLoan = loanByBookId.get(bookRow.id) ?? null;
       merged.readingState = readingByBookId.get(bookRow.id) ?? null;
@@ -234,29 +280,26 @@ export class LibraryService {
 
     const annotatedActiveViews = annotateIntegralCoverage(rawActiveViews, rawActiveViews);
 
-    const overrideLibRows = this.libraryRepo.listLibraryBooksWithOverrides(libraryId);
-    const overrideLibRowsBySeries = new Map<string, LibraryBookRow[]>();
-    for (const lr of overrideLibRows) {
-      const ov = parseOverrides(lr.overrides_json);
-      if (!ov.oneShotForced && ov.seriesId) {
-        const arr = overrideLibRowsBySeries.get(ov.seriesId) ?? [];
-        arr.push(lr);
-        overrideLibRowsBySeries.set(ov.seriesId, arr);
-      }
+    const activeViewsBySeriesId = new Map<string, BookView[]>();
+    for (const v of annotatedActiveViews) {
+      if (!v.seriesId) continue;
+      const arr = activeViewsBySeriesId.get(v.seriesId);
+      if (arr) arr.push(v);
+      else activeViewsBySeriesId.set(v.seriesId, [v]);
     }
 
     // 5. Construction des SeriesView pour les séries présentes dans le foyer
     // Règle stricte : les intégrales sont exclues du total de tomes unitaires et comptent par les tomes unitaires qu'elles couvrent (ex. Int. 1-3 -> 3 / 6).
     const seriesViews: SeriesView[] = [];
     for (const sId of seriesIds) {
-      const sRow = this.catalogRepo.findSeriesById(sId);
+      const sRow = seriesById.get(sId) ?? this.catalogRepo.findSeriesById(sId);
       if (!sRow) continue;
 
-      const catalogSeriesBooks = this.catalogRepo.listBooksBySeriesId(sId, libraryId);
+      const catalogSeriesBooks = [...(booksBySeriesId.get(sId) ?? [])];
       const seenBookIds = new Set(catalogSeriesBooks.map((b) => b.id));
-      for (const libBook of annotatedActiveViews) {
-        if (libBook.seriesId === sId && !seenBookIds.has(libBook.id)) {
-          const extraRow = this.catalogRepo.findBookById(libBook.id);
+      for (const libBook of activeViewsBySeriesId.get(sId) ?? []) {
+        if (!seenBookIds.has(libBook.id)) {
+          const extraRow = activeBookMap.get(libBook.id) ?? this.catalogRepo.findBookById(libBook.id);
           if (extraRow) {
             catalogSeriesBooks.push(extraRow);
             seenBookIds.add(extraRow.id);
@@ -266,7 +309,10 @@ export class LibraryService {
       // Inclut aussi les tomes non possédés rattachés en Couche 3 (ex. fusion de séries sans perte)
       for (const lr of overrideLibRowsBySeries.get(sId) ?? []) {
         if (seenBookIds.has(lr.book_id)) continue;
-        const extraRow = this.catalogRepo.findAccessibleBookById(lr.book_id, libraryId);
+        const extraRow =
+          activeBookMap.get(lr.book_id) ??
+          extraOverrideBookMap.get(lr.book_id) ??
+          this.catalogRepo.findAccessibleBookById(lr.book_id, libraryId);
         if (extraRow) {
           catalogSeriesBooks.push(extraRow);
           seenBookIds.add(extraRow.id);
@@ -277,7 +323,7 @@ export class LibraryService {
       let latestOwnedUpdatedAt: string | null = null;
       let latestActiveUpdatedAt: string | null = null;
       for (const bRow of catalogSeriesBooks) {
-        const lr = libRowByBookId.get(bRow.id) ?? this.libraryRepo.findLibraryBook(libraryId, bRow.id);
+        const lr = libRowByBookId.get(bRow.id) ?? overrideLibRowByBookId.get(bRow.id) ?? null;
         const ov = parseOverrides(lr?.overrides_json);
         if (ov.oneShotForced) continue;
         if (ov.seriesId && ov.seriesId !== sId) continue;
@@ -292,7 +338,9 @@ export class LibraryService {
         }
         visibleSeriesViews.push(
           this.ingestionService.buildMergedBookView(bRow, lr, {
-            coherentCoverKey: getCoherentCoverKey(sId, bRow.id)
+            coherentCoverKey: getCoherentCoverKey(sId, bRow.id),
+            seriesById,
+            editionsByBookId
           })
         );
       }
@@ -625,26 +673,30 @@ export class LibraryService {
   }
 
   /**
-   * Met à jour les surcharges souveraines Couche 3 du foyer (`library_books.overrides_json`).
-   * Ne modifie JAMAIS le Catalogue Central (`books` — séparation stricte Moi ≠ Admin).
+   * Variante légère utilisée par les publications par lots (ex. fin d'import 2 500+ livres) :
+   * écrit les surcharges Couche 3 dans la transaction déjà ouverte sans ouvrir de SAVEPOINT imbriqué
+   * ni reconstruire un `BookView` complet jeté immédiatement.
    */
-  updateBookOverrides(
+  persistBookOverridesInCurrentTransaction(
     libraryId: string,
-    userId: string,
     bookId: string,
-    patch: LibraryBookOverrides & { propagateGenresToSeries?: boolean },
-    options?: { skipIntegralCoverage?: boolean }
-  ): BookView {
+    patch: LibraryBookOverrides,
+    now: string
+  ): void {
     const bookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
-    if (!bookRow) {
-      throw new AppError(404, 'BOOK_NOT_FOUND', 'Ouvrage introuvable.');
-    }
-
-    const now = new Date().toISOString();
+    if (!bookRow) return;
     const existingLib = this.libraryRepo.findLibraryBook(libraryId, bookId);
-    const current = parseOverrides(existingLib?.overrides_json);
+    const nextOverrides = this.computeMergedBookOverrides(bookRow, existingLib, patch, now);
+    this.libraryRepo.setLibraryBookOverrides(libraryId, bookId, nextOverrides, now);
+  }
 
-    const { propagateGenresToSeries, ...fields } = patch;
+  private computeMergedBookOverrides(
+    bookRow: BookRow,
+    existingLib: LibraryBookRow | null,
+    fields: LibraryBookOverrides,
+    now: string
+  ): LibraryBookOverrides {
+    const current = parseOverrides(existingLib?.overrides_json);
     const nextOverrides: LibraryBookOverrides = { ...current };
 
     if (fields.title !== undefined) nextOverrides.title = fields.title.trim();
@@ -737,6 +789,29 @@ export class LibraryService {
     if (fields.hiddenSeriesIds !== undefined) {
       nextOverrides.hiddenSeriesIds = Array.from(new Set(fields.hiddenSeriesIds));
     }
+    return nextOverrides;
+  }
+
+  /**
+   * Met à jour les surcharges souveraines Couche 3 du foyer (`library_books.overrides_json`).
+   * Ne modifie JAMAIS le Catalogue Central (`books` — séparation stricte Moi ≠ Admin).
+   */
+  updateBookOverrides(
+    libraryId: string,
+    userId: string,
+    bookId: string,
+    patch: LibraryBookOverrides & { propagateGenresToSeries?: boolean },
+    options?: { skipIntegralCoverage?: boolean }
+  ): BookView {
+    const bookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
+    if (!bookRow) {
+      throw new AppError(404, 'BOOK_NOT_FOUND', 'Ouvrage introuvable.');
+    }
+
+    const now = new Date().toISOString();
+    const existingLib = this.libraryRepo.findLibraryBook(libraryId, bookId);
+    const { propagateGenresToSeries, ...fields } = patch;
+    const nextOverrides = this.computeMergedBookOverrides(bookRow, existingLib, fields, now);
 
     this.db.transaction(() => {
       this.libraryRepo.setLibraryBookOverrides(libraryId, bookId, nextOverrides, now);

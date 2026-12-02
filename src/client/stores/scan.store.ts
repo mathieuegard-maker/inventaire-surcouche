@@ -314,7 +314,8 @@ export const useScanStore = defineStore('scan', () => {
       `/api/jobs/photo/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}`,
       {
         method: 'PATCH',
-        body: patch
+        body: patch,
+        timeoutMs: 25000
       }
     );
     useJobsStore().upsertJob(res.job);

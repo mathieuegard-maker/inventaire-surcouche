@@ -2,7 +2,7 @@
 <!-- Panneau réutilisable (DRY) de recherche bibliographique 6 champs + caméra ISBN + liste de propositions avec couvertures.
      Utilisé en modale (BookLookupModal) et en page pleine (BookCreateView étape 1). -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { Camera } from '@lucide/vue';
 import CameraBarcodeModal from '../modals/CameraBarcodeModal.vue';
 import { apiRequest, ApiClientError } from '../../api/client';
@@ -72,6 +72,7 @@ const pickerCameraOpen = ref(false);
 const searching = ref(false);
 const hasSearched = ref(false);
 const options = ref<PhotoCandidateOption[]>([]);
+let searchSeq = 0;
 
 const hasAnyInput = computed(() =>
   Boolean(
@@ -130,8 +131,20 @@ watch(
   { immediate: true }
 );
 
-watch(searching, (val) => {
-  emit('update:searching', val);
+watch(
+  searching,
+  (val) => {
+    emit('update:searching', val);
+  },
+  { immediate: true }
+);
+
+onBeforeUnmount(() => {
+  searchSeq++;
+  if (searching.value) {
+    searching.value = false;
+  }
+  emit('update:searching', false);
 });
 
 function buildHints(): BookLookupHints {
@@ -158,6 +171,7 @@ async function handleSubmit(overrideHints?: BookLookupHints): Promise<void> {
     return;
   }
 
+  const seq = ++searchSeq;
   searching.value = true;
   hasSearched.value = false;
   try {
@@ -166,12 +180,16 @@ async function handleSubmit(overrideHints?: BookLookupHints): Promise<void> {
       body: hints,
       timeoutMs: 45000
     });
+    if (seq !== searchSeq) return;
     options.value = res.options;
     hasSearched.value = true;
   } catch (err) {
+    if (seq !== searchSeq) return;
     uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
   } finally {
-    searching.value = false;
+    if (seq === searchSeq) {
+      searching.value = false;
+    }
   }
 }
 

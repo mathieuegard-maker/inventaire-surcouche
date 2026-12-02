@@ -42,6 +42,8 @@ export interface SeriesDiscoveryQuery {
   exploreAlternatives?: boolean;
   /** Plafond d'options retournées (défaut : 6). */
   limit?: number;
+  /** Usage interne anti-boucle : autorise 1 rattrapage orthographique flou via Inventaire.io. */
+  allowFuzzySpellingRetry?: boolean;
 }
 
 export interface SeriesDiscoveryResult {
@@ -1294,6 +1296,34 @@ export class SeriesDiscoveryService {
     }
 
     const top = collapsedOptions.slice(0, maxLimit);
+    const bestTopVolumesCount = Math.max(0, ...top.map((o) => o.volumes.length));
+
+    // Rattrapage orthographique/flou via Inventaire.io (ElasticSearch) lorsqu'une faute phonétique ou d'accord
+    // (ex. « Mortel Adèle » -> « Mortelle Adèle ») a mis Wikidata et BnF SRU à sec (0 option ou 1 tome isolé sans graphe).
+    if (
+      query.allowFuzzySpellingRetry !== false &&
+      (top.length === 0 || (wdEntries.length === 0 && bestTopVolumesCount <= 1)) &&
+      this.connectors.inventaire.searchSeriesUri
+    ) {
+      const invMatch = await this.connectors.inventaire.searchSeriesUri(cleanSeriesName).catch(() => null);
+      const correctedLabel = invMatch?.label?.trim() || '';
+      const correctedBase = correctedLabel
+        ? extractFranchiseBaseName(stripCyclePrefix(correctedLabel)).baseName || correctedLabel
+        : '';
+      const correctedNorm = correctedBase ? normalizeTextKey(correctedBase) : '';
+      if (correctedLabel && correctedNorm && correctedNorm !== normSeries) {
+        const retried = await this.discoverSeries({
+          ...query,
+          seriesName: correctedLabel,
+          allowFuzzySpellingRetry: false
+        });
+        const retriedBestCount = Math.max(0, ...retried.options.map((o) => o.volumes.length));
+        if (retried.options.length > 0 && (top.length === 0 || retriedBestCount > bestTopVolumesCount)) {
+          return retried;
+        }
+      }
+    }
+
     if (top.length === 0) {
       return {
         options: [],

@@ -48,6 +48,9 @@ const searching = ref(false);
 watch(
   () => props.open,
   (isOpen) => {
+    // Réinitialise systématiquement `searching` à la fermeture ou réouverture :
+    // évite un blocage définitif sur « Chargement… » si l'utilisateur ferme la modale pendant une requête lente.
+    searching.value = false;
     if (isOpen) {
       panelRef.value?.reset(props.initialHints);
     }

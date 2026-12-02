@@ -457,6 +457,7 @@ export function buildVoiceIntentsPrompt(transcript: string): string {
     'Tu es un analyseur bibliographique expert. L’utilisateur décrit sa collection de livres, BD, mangas, comics ou romans en langage naturel.',
     'Transforme CHAQUE œuvre ou série mentionnée dans son texte en un élément distinct d’un tableau JSON STRICT.',
     'RÈGLE ABSOLUE D’EXHAUSTIVITÉ : parcours TOUTES les lignes/phrases du texte ; n’omets AUCUNE œuvre mentionnée et ne duplique JAMAIS deux fois la même série.',
+    'RÈGLE D’ORTHOGRAPHE : corrige l’orthographe manifestement phonétique ou fautive des séries, titres et auteurs connus (ex. « Mortel Adèle » -> « Mortelle Adèle », « Astérics » -> « Astérix », « Gaston Lagafe » -> « Gaston Lagaffe ») tout en respectant strictement l’œuvre demandée.',
     'RÈGLE ANTI-HALLUCINATION : n’invente JAMAIS d’ISBN ni de titres absents du texte.',
     '',
     'DEUX TYPES D’ENTRÉES UNIQUEMENT :',

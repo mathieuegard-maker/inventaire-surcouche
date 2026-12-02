@@ -231,14 +231,19 @@ async function loadItemCovers(refresh = false): Promise<void> {
 watch(
   () => [props.open, props.item?.id, activeOption.value?.isbn13] as const,
   ([isOpen, itemId, optIsbn], [, prevItemId]) => {
-    if (isOpen) {
-      if (itemId !== prevItemId) {
-        lightboxOpen.value = false;
-        loadedCoverSignature.value = null;
-      }
-      if (itemId && optIsbn) {
-        void loadItemCovers(false);
-      }
+    if (!isOpen) {
+      manualModalOpen.value = false;
+      pickingOption.value = false;
+      return;
+    }
+    if (itemId !== prevItemId) {
+      lightboxOpen.value = false;
+      manualModalOpen.value = false;
+      pickingOption.value = false;
+      loadedCoverSignature.value = null;
+    }
+    if (itemId && optIsbn) {
+      void loadItemCovers(false);
     }
   },
   { immediate: true }
@@ -290,22 +295,39 @@ async function handlePickOption(option: PhotoCandidateOption): Promise<void> {
   if (!props.item) return;
   pickingOption.value = true;
   try {
+    const cleanAuthors = (option.authors ?? [])
+      .map((a) => String(a).trim().slice(0, 150))
+      .filter(Boolean)
+      .slice(0, 50);
+    const cleanSiblings = option.siblingIsbns
+      ?.map((s) => String(s).trim().slice(0, 32))
+      .filter(Boolean)
+      .slice(0, 120);
+    const cleanIncluded = option.includedVolumes
+      ?.map((v) => String(v).trim().slice(0, 20))
+      .filter(Boolean)
+      .slice(0, 200);
+    const cleanEditionCount =
+      typeof option.editionCount === 'number' && Number.isFinite(option.editionCount)
+        ? Math.max(1, Math.min(500, Math.round(option.editionCount)))
+        : undefined;
+
     await scanStore.updatePhotoItem(props.jobId, props.item.id, {
       chosenOption: {
-        isbn13: option.isbn13,
-        title: option.title,
-        seriesName: option.seriesName,
-        volumeNumber: option.volumeNumber,
-        authors: option.authors,
-        publisher: option.publisher,
-        publishYear: option.publishYear,
-        coverUrl: option.coverUrl,
-        source: option.source,
+        isbn13: String(option.isbn13).trim().slice(0, 32),
+        title: String(option.title || props.item.hint.title || 'Sans titre').trim().slice(0, 400),
+        seriesName: option.seriesName != null ? String(option.seriesName).trim().slice(0, 200) || null : null,
+        volumeNumber: option.volumeNumber != null ? String(option.volumeNumber).trim().slice(0, 32) || null : null,
+        authors: cleanAuthors,
+        publisher: option.publisher != null ? String(option.publisher).trim().slice(0, 150) || null : null,
+        publishYear: option.publishYear != null ? String(option.publishYear).trim().slice(0, 32) || null : null,
+        coverUrl: option.coverUrl != null ? String(option.coverUrl).trim().slice(0, 2048) || null : null,
+        source: option.source ? String(option.source).trim().slice(0, 64) : 'lookup',
         bookId: option.bookId ?? null,
-        isIntegral: option.isIntegral,
-        includedVolumes: option.includedVolumes,
-        siblingIsbns: option.siblingIsbns,
-        editionCount: option.editionCount
+        isIntegral: Boolean(option.isIntegral),
+        includedVolumes: cleanIncluded,
+        siblingIsbns: cleanSiblings,
+        editionCount: cleanEditionCount
       }
     });
     manualModalOpen.value = false;

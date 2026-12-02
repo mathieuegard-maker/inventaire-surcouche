@@ -939,4 +939,261 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
       fs.rmSync(tmpDir2, { recursive: true, force: true });
     }
   });
+
+  it('corrige une faute phonétique via Inventaire (« Mortel Adèle » -> « Mortelle Adèle ») et résout les 16 tomes distincts 1..15 + 20 (v1.3.2)', async () => {
+    const db3 = new SqliteDatabaseAdapter(':memory:');
+    applySqlMigrations(db3, path.resolve(process.cwd(), 'migrations'));
+    const tmpDir3 = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-voice-adele-'));
+    try {
+      const adeleGemini: GeminiConnector = {
+        isConfigured: () => true,
+        async extractBooksFromImage() {
+          return [];
+        },
+        async extractVoiceIntentsFromText() {
+          return [
+            {
+              kind: 'series_range',
+              series: 'Mortel Adèle',
+              mediaHint: 'BD',
+              selectionMode: 'include_list',
+              includedVolumes: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '20'],
+              confidence: 'high'
+            }
+          ];
+        }
+      };
+
+      const adeleConnectors: BibliographicConnectors = {
+        bnf: {
+          async lookupByIsbn() {
+            return null;
+          },
+          async searchByEnsembleId() {
+            return [];
+          },
+          async searchBySeriesName(name) {
+            // Reproduit la BnF réelle : 0 BD pour "Mortel Adèle", 20 tomes pour "Mortelle Adèle"
+            if (!name.toLowerCase().includes('mortelle')) {
+              return { discoveredEnsembleIds: [], works: [] };
+            }
+            return {
+              discoveredEnsembleIds: [],
+              works: Array.from({ length: 20 }, (_, i) => {
+                const n = i + 1;
+                return {
+                  title: `Mortelle Adèle Tome ${n}`,
+                  volumeNumber: n,
+                  volumeLabel: String(n),
+                  authors: ['Mr Tan', 'Diane Le Feyer'],
+                  isbn13s: [`9782848018${String(100 + n)}`],
+                  publisher: 'Mr Tan & Co',
+                  contentKind: 'illustrated' as const,
+                  source: 'bnf' as const
+                };
+              })
+            };
+          },
+          async sampleByCollectionName() {
+            return [];
+          },
+          async searchByTitleAndAuthor() {
+            return [];
+          }
+        },
+        sudoc: { async lookupByIsbn() { return null; } },
+        inventaire: {
+          async lookupByIsbn() { return null; },
+          async fetchSeriesWorks() { return []; },
+          async searchSeriesUri(seriesName) {
+            if (seriesName.toLowerCase().includes('mortel')) {
+              return { seriesUri: 'wd:Q3324557', wikidataQid: 'Q3324557', label: 'Mortelle Adèle' };
+            }
+            return null;
+          }
+        },
+        wikidata: {
+          async lookupWorkByQid() { return null; },
+          async searchSeriesQids() { return []; },
+          async fetchSeriesWorksByQid() { return []; }
+        },
+        googleBooks: { async lookupByIsbn() { return null; } },
+        openLibrary: { async lookupByIsbn() { return null; } }
+      };
+
+      const ctx3 = createApp({
+        db: db3,
+        config: loadServerConfig({ NODE_ENV: 'test', DATA_DIR: tmpDir3, COVERS_DIR: tmpDir3, GEMINI_API_KEY: 'test-key' }),
+        connectors: adeleConnectors,
+        geminiConnector: adeleGemini,
+        rateLimitEnabled: false
+      });
+
+      const reg = await ctx3.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'AdeleFan', email: 'adele@example.com', password: 'Password123!', gdprAccepted: true })
+      });
+      const cookie = extractCookie(reg);
+
+      const analyze = await ctx3.app.request('/api/jobs/voice/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ transcript: 'On a tous les Mortel Adèle du 1 au 15 et en plus le 20.' })
+      });
+      expect(analyze.status).toBe(201);
+      const { job } = (await analyze.json()) as { job: { id: string } };
+      await ctx3.worker.processNextJob();
+
+      const jobsBody = (await (await ctx3.app.request('/api/jobs', { headers: { Cookie: cookie } })).json()) as {
+        jobs: Array<{ id: string; result: VoiceJobResultPayload }>;
+      };
+      const doneJob = jobsBody.jobs.find((j) => j.id === job.id)!;
+      const item = doneJob.result.items[0] as VoiceResolvedSeriesItem;
+      const selectedOpt = item.seriesOptions.find((o) => o.id === item.selectedSeriesOptionId)!;
+      expect(selectedOpt.canonicalName).toBe('Mortelle Adèle');
+      expect(item.selectedVolumes).toEqual([
+        '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '20'
+      ]);
+      const chosenIsbns = selectedOpt.volumes
+        .filter((v) => item.selectedVolumes.includes(v.volumeLabel))
+        .map((v) => v.isbn13);
+      expect(new Set(chosenIsbns).size).toBe(16);
+
+      ctx3.worker.stop();
+    } finally {
+      db3.close();
+      fs.rmSync(tmpDir3, { recursive: true, force: true });
+    }
+  });
+
+  it('empêche la duplication d ISBN, rejette les hors-sujets et ne tronque pas à 12 dans le filet de secours vocal (v1.3.2)', async () => {
+    const db4 = new SqliteDatabaseAdapter(':memory:');
+    applySqlMigrations(db4, path.resolve(process.cwd(), 'migrations'));
+    const tmpDir4 = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-voice-fallback-'));
+    try {
+      const indieGemini: GeminiConnector = {
+        isConfigured: () => true,
+        async extractBooksFromImage() {
+          return [];
+        },
+        async extractVoiceIntentsFromText() {
+          return [
+            {
+              kind: 'series_range',
+              series: 'Chroniques de Zorglubia',
+              mediaHint: 'BD',
+              selectionMode: 'include_list',
+              includedVolumes: Array.from({ length: 14 }, (_, i) => String(i + 1)),
+              confidence: 'high'
+            }
+          ];
+        }
+      };
+
+      const indieConnectors: BibliographicConnectors = {
+        bnf: {
+          async lookupByIsbn() { return null; },
+          async searchByEnsembleId() { return []; },
+          async searchBySeriesName() { return { discoveredEnsembleIds: [], works: [] }; },
+          async sampleByCollectionName() { return []; },
+          async searchByTitleAndAuthor(query) {
+            // Simule une API bruitée renvoyant un hors-sujet sur T.3 et le même ISBN T.4 sur T.4..T.14
+            if (query.includes(' 1')) {
+              return [{
+                source: 'bnf',
+                isbn13: '9782800100012',
+                title: 'Chroniques de Zorglubia — Le Départ',
+                seriesName: 'Chroniques de Zorglubia',
+                volumeNumber: '1',
+                authors: ['Auteur Z'],
+                scriptwriters: [],
+                illustrators: [],
+                rawSubjects: []
+              }];
+            }
+            if (query.includes(' 3')) {
+              return [{
+                source: 'bnf',
+                isbn13: '9780385738774',
+                title: 'Le Remède mortel',
+                seriesName: 'L’Épreuve',
+                volumeNumber: '3',
+                authors: ['James Dashner'],
+                scriptwriters: [],
+                illustrators: [],
+                rawSubjects: []
+              }];
+            }
+            return [{
+              source: 'bnf',
+              isbn13: '9782800100043',
+              title: 'Chroniques de Zorglubia — Tome 4',
+              seriesName: 'Chroniques de Zorglubia',
+              volumeNumber: '4',
+              authors: ['Auteur Z'],
+              scriptwriters: [],
+              illustrators: [],
+              rawSubjects: []
+            }];
+          }
+        },
+        sudoc: { async lookupByIsbn() { return null; } },
+        inventaire: {
+          async lookupByIsbn() { return null; },
+          async fetchSeriesWorks() { return []; },
+          async searchSeriesUri() { return null; }
+        },
+        wikidata: {
+          async lookupWorkByQid() { return null; },
+          async searchSeriesQids() { return []; },
+          async fetchSeriesWorksByQid() { return []; }
+        },
+        googleBooks: { async lookupByIsbn() { return null; } },
+        openLibrary: { async lookupByIsbn() { return null; } }
+      };
+
+      const ctx4 = createApp({
+        db: db4,
+        config: loadServerConfig({ NODE_ENV: 'test', DATA_DIR: tmpDir4, COVERS_DIR: tmpDir4, GEMINI_API_KEY: 'test-key' }),
+        connectors: indieConnectors,
+        geminiConnector: indieGemini,
+        rateLimitEnabled: false
+      });
+
+      const reg = await ctx4.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'IndieFan', email: 'indie@example.com', password: 'Password123!', gdprAccepted: true })
+      });
+      const cookie = extractCookie(reg);
+
+      const analyze = await ctx4.app.request('/api/jobs/voice/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ transcript: 'J’ai les Chroniques de Zorglubia du 1 au 14.' })
+      });
+      expect(analyze.status).toBe(201);
+      const { job } = (await analyze.json()) as { job: { id: string } };
+      await ctx4.worker.processNextJob();
+
+      const jobsBody = (await (await ctx4.app.request('/api/jobs', { headers: { Cookie: cookie } })).json()) as {
+        jobs: Array<{ id: string; result: VoiceJobResultPayload }>;
+      };
+      const doneJob = jobsBody.jobs.find((j) => j.id === job.id)!;
+      const item = doneJob.result.items[0] as VoiceResolvedSeriesItem;
+      const opt = item.seriesOptions[0];
+      expect(opt.volumes).toHaveLength(14);
+      // Le hors-sujet Maze Runner ne doit JAMAIS entrer
+      expect(opt.volumes.some((v) => v.isbn13 === '9780385738774')).toBe(false);
+      // L'ISBN du tome 4 ne doit être affecté qu'UNE seule fois (uniquement au tome 4)
+      const isbn4Matches = opt.volumes.filter((v) => v.isbn13 === '9782800100043');
+      expect(isbn4Matches.map((v) => v.volumeLabel)).toEqual(['4']);
+
+      ctx4.worker.stop();
+    } finally {
+      db4.close();
+      fs.rmSync(tmpDir4, { recursive: true, force: true });
+    }
+  });
 });

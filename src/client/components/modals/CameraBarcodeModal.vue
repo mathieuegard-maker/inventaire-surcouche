@@ -49,6 +49,7 @@ let stabilizingTimer: ReturnType<typeof setTimeout> | null = null;
 let scanner: Html5Qrcode | null = null;
 let isRunning = false;
 let isStarting = false;
+let stoppingPromise: Promise<void> | null = null;
 
 function clearStabilizing(): void {
   pendingCandidate = null;
@@ -126,21 +127,37 @@ const modalTitle = computed(() => {
 async function stopScanner(): Promise<void> {
   isStarting = false;
   clearStabilizing();
+  if (stoppingPromise) {
+    await stoppingPromise;
+    return;
+  }
   if (!scanner) return;
   const instance = scanner;
   scanner = null;
-  if (isRunning) {
-    isRunning = false;
-    try {
-      await instance.stop();
-    } catch {
-      // ignore stop race
+  const wasRunning = isRunning;
+  isRunning = false;
+
+  const task = (async () => {
+    if (wasRunning) {
+      try {
+        await instance.stop();
+      } catch {
+        // ignore stop race
+      }
     }
-  }
+    try {
+      instance.clear();
+    } catch {
+      // ignore clear
+    }
+  })();
+  stoppingPromise = task;
   try {
-    instance.clear();
-  } catch {
-    // ignore clear
+    await task;
+  } finally {
+    if (stoppingPromise === task) {
+      stoppingPromise = null;
+    }
   }
 }
 
@@ -148,6 +165,15 @@ async function startScanner(): Promise<void> {
   if (isRunning || isStarting) return;
   isStarting = true;
   cameraError.value = '';
+
+  // Attend la libération effective du flux caméra matériel précédent avant de rouvrir
+  if (stoppingPromise) {
+    await stoppingPromise;
+  }
+  if (!props.open) {
+    isStarting = false;
+    return;
+  }
 
   const container = await waitForReaderElement();
   if (!container || !props.open) {
@@ -252,6 +278,10 @@ async function startScanner(): Promise<void> {
     );
     isRunning = true;
     isStarting = false;
+    // Si la modale s'est refermée pendant l'initialisation asynchrone de la caméra, libérer aussitôt le flux
+    if (!props.open) {
+      void stopScanner();
+    }
   } catch {
     isStarting = false;
     cameraError.value = t('scan.cameraInitError');

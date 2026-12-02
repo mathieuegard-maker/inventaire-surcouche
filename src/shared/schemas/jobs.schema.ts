@@ -14,10 +14,10 @@ export const cancelJobSchema = z.object({
 
 export const photoChosenOptionSchema = z.object({
   isbn13: z.string().trim().min(10).max(32),
-  title: z.string().trim().min(1).max(300),
+  title: z.string().trim().min(1).max(400),
   seriesName: z.string().trim().max(200).nullable().optional(),
   volumeNumber: z.string().trim().max(32).nullable().optional(),
-  authors: z.array(z.string().trim().max(150)).max(30).optional().default([]),
+  authors: z.array(z.string().trim().max(150)).max(50).optional().default([]),
   publisher: z.string().trim().max(150).nullable().optional(),
   publishYear: z.string().trim().max(32).nullable().optional(),
   coverUrl: z.string().trim().max(2048).nullable().optional(),
@@ -25,8 +25,8 @@ export const photoChosenOptionSchema = z.object({
   bookId: z.string().trim().max(80).nullable().optional(),
   isIntegral: z.boolean().optional(),
   includedVolumes: z.array(z.string().trim().max(20)).max(200).optional(),
-  siblingIsbns: z.array(z.string().trim().max(32)).max(60).optional(),
-  editionCount: z.number().int().min(1).max(200).optional()
+  siblingIsbns: z.array(z.string().trim().max(32)).max(120).optional(),
+  editionCount: z.number().int().min(1).max(500).optional()
 });
 
 export const photoCreatedBookSchema = z.object({

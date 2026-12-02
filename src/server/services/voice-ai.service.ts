@@ -52,7 +52,7 @@ import type { LibraryService } from './library.service';
 const VOICE_SESSION_TTL_MS = 30 * 60 * 1000;
 const MAX_TRANSCRIBE_SEGMENTS_PER_SESSION = 4;
 const MAX_ANALYZE_CALLS_PER_SESSION = 3;
-const MAX_FALLBACK_VOLUME_PROBES = 12;
+const MAX_FALLBACK_VOLUME_PROBES = 25;
 const NON_BOOK_VOLUME_RE =
   /\b(?:audiobook|audio\s*book|livre\s+audio|soundtrack|bande\s+originale|video\s+game|jeu\s+vid[ée]o|tv\s+series|television\s+series|film\s+series|podcast|box\s*set)\b/i;
 
@@ -626,14 +626,51 @@ export class VoiceAiService {
       const probedVolumes: VoiceSeriesVolumeOption[] = [];
       let detectedName = cleanSeriesName;
       const detectedAuthors = new Set<string>();
-      for (const rawVol of intent.includedVolumes.slice(0, MAX_FALLBACK_VOLUME_PROBES)) {
+      const usedIsbns = new Set<string>();
+      const usedBookIds = new Set<string>();
+      let retriedSeriesDiscovery = false;
+
+      const isCloseSeriesLabel = (candidateSeries: string, target: string): boolean => {
+        const a = normalizeTextKey(candidateSeries);
+        const b = normalizeTextKey(target);
+        if (!a || !b) return false;
+        if (a === b || a.includes(b) || b.includes(a)) return true;
+        if (tokenOverlapRatio(candidateSeries, target) >= 0.45) return true;
+        const aTokens = a.split(' ').filter((t) => t.length >= 2);
+        const bTokens = b.split(' ').filter((t) => t.length >= 2);
+        if (aTokens.length === 0 || bTokens.length === 0) return false;
+        const matched = bTokens.filter((bt) =>
+          aTokens.some((at) => at === bt || at.startsWith(bt) || bt.startsWith(at))
+        ).length;
+        return matched === bTokens.length;
+      };
+
+      const requestedVolList = intent.includedVolumes;
+      for (let idx = 0; idx < requestedVolList.length; idx++) {
+        const rawVol = requestedVolList[idx];
         const volKey = normalizeVolumeKey(rawVol);
         if (!volKey) continue;
         const parsedNum = /^\d+$/.test(volKey) ? parseInt(volKey, 10) : null;
+
+        if (idx >= MAX_FALLBACK_VOLUME_PROBES) {
+          probedVolumes.push({
+            volumeNumber: parsedNum,
+            volumeLabel: volKey,
+            title: `${detectedName} — Tome ${volKey}`,
+            bookId: null,
+            isbn13: null,
+            coverUrl: null,
+            alreadyStatus: 'none',
+            isHorsSerie: false,
+            source: 'hint'
+          });
+          continue;
+        }
+
         try {
           const candidates = await this.textBookResolver.searchCandidates({
-            title: cleanSeriesName,
-            series: cleanSeriesName,
+            title: detectedName,
+            series: detectedName,
             volumeNumber: volKey,
             author: intent.author,
             publisher: requestedPub,
@@ -641,16 +678,79 @@ export class VoiceAiService {
             mediaHint: intent.mediaHint,
             isIntegral: intent.isIntegral
           });
+
+          // Si la sonde révèle le vrai nom canonique d'une série mal orthographiée (ex. « Mortel Adèle » -> « Mortelle Adèle »),
+          // basculer immédiatement sur la découverte complète de série au lieu de sonder tome par tome.
+          if (!retriedSeriesDiscovery) {
+            const canonicalCandidate = candidates.find(
+              (c) =>
+                c.seriesName &&
+                normalizeTextKey(c.seriesName) !== normSeries &&
+                isCloseSeriesLabel(c.seriesName, cleanSeriesName)
+            );
+            if (canonicalCandidate?.seriesName) {
+              retriedSeriesDiscovery = true;
+              const retriedDiscovery = await this.seriesDiscovery.discoverSeries({
+                seriesName: canonicalCandidate.seriesName,
+                author: intent.author,
+                publisher: requestedPub,
+                collection: requestedCol,
+                mediaFamily: requestedFamily,
+                wantsIntegral: Boolean(intent.isIntegral),
+                libraryId,
+                limit: 6,
+                allowFuzzySpellingRetry: false
+              });
+              if (retriedDiscovery.options.length > 0) {
+                for (const opt of retriedDiscovery.options) {
+                  options.push(this.ensureRequestedHintVolumes(opt, intent));
+                }
+                break;
+              }
+              detectedName = canonicalCandidate.seriesName;
+            }
+          }
+
+          // Filtrage strict anti-doublon et anti-hors-sujet :
+          // - jamais 2 fois le même ISBN ou le même livre sur 2 tomes différents
+          // - jamais un tome explicitement numéroté autrement que `volKey`
+          // - jamais une œuvre sans lien avec la série (ex. « Le Remède mortel » / Maze Runner sur « Mortel Adèle »)
+          const validCandidates = candidates.filter((c) => {
+            if (c.isbn13 && usedIsbns.has(c.isbn13)) return false;
+            if (c.bookId && usedBookIds.has(c.bookId)) return false;
+            const cVol = normalizeVolumeKey(c.volumeNumber);
+            if (cVol && cVol !== volKey) return false;
+            const seriesMatches = c.seriesName
+              ? isCloseSeriesLabel(c.seriesName, detectedName) || isCloseSeriesLabel(c.seriesName, cleanSeriesName)
+              : false;
+            const titleMatches =
+              tokenOverlapRatio(c.title, detectedName) >= 0.5 ||
+              tokenOverlapRatio(c.title, cleanSeriesName) >= 0.5 ||
+              normalizeTextKey(c.title).includes(normSeries);
+            if (!seriesMatches && !titleMatches) return false;
+            return true;
+          });
+
           const best =
-            candidates.find(
+            validCandidates.find(
+              (c) =>
+                normalizeVolumeKey(c.volumeNumber) === volKey &&
+                (requestedFamily === 'neutral' ||
+                  classifyCategoryFamily(c.mainCategory) === requestedFamily ||
+                  classifyCategoryFamily(c.mainCategory) === 'neutral')
+            ) ??
+            validCandidates.find(
               (c) =>
                 requestedFamily === 'neutral' ||
                 classifyCategoryFamily(c.mainCategory) === requestedFamily ||
                 classifyCategoryFamily(c.mainCategory) === 'neutral'
-            ) ?? candidates[0];
+            ) ??
+            validCandidates[0];
 
           if (best) {
-            if (best.seriesName && tokenOverlapRatio(best.seriesName, cleanSeriesName) >= 0.5) {
+            if (best.isbn13) usedIsbns.add(best.isbn13);
+            if (best.bookId) usedBookIds.add(best.bookId);
+            if (best.seriesName && isCloseSeriesLabel(best.seriesName, cleanSeriesName)) {
               detectedName = best.seriesName;
             }
             for (const a of best.authors ?? []) detectedAuthors.add(a);
@@ -673,7 +773,7 @@ export class VoiceAiService {
         probedVolumes.push({
           volumeNumber: parsedNum,
           volumeLabel: volKey,
-          title: `${cleanSeriesName} — Tome ${volKey}`,
+          title: `${detectedName} — Tome ${volKey}`,
           bookId: null,
           isbn13: null,
           coverUrl: null,
@@ -683,7 +783,7 @@ export class VoiceAiService {
         });
       }
 
-      if (probedVolumes.some((v) => v.isbn13 || v.bookId)) {
+      if (options.length === 0 && probedVolumes.some((v) => v.isbn13 || v.bookId)) {
         const sorted = sortVolumes(probedVolumes);
         options.push({
           id: `probe:${normSeries}`,

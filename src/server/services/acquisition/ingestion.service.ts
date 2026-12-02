@@ -115,15 +115,29 @@ export class IngestionService {
    * (en privilégiant l'édition des tomes possédés si `libraryId` est fourni).
    * Retourne uniquement les tomes disposant effectivement d'une édition couverte dans cette lignée.
    */
-  computeSeriesCoherentCoverMap(seriesId: string, libraryId?: string): Map<string, string> {
-    const books = this.catalogRepo.listBooksBySeriesId(seriesId);
+  computeSeriesCoherentCoverMap(
+    seriesId: string,
+    libraryId?: string,
+    preloaded?: {
+      books?: BookRow[];
+      editionsByBookId?: Map<string, ReturnType<CatalogRepository['listEditionsByBookId']>>;
+      libRowByBookId?: Map<string, LibraryBookRow>;
+    }
+  ): Map<string, string> {
+    const books = preloaded?.books ?? this.catalogRepo.listBooksBySeriesId(seriesId);
     if (books.length < 2) return new Map();
 
     const editionsByBook = new Map<string, ReturnType<CatalogRepository['listEditionsByBookId']>>();
     const lineageCandidates = books.map((b) => {
-      const editions = this.catalogRepo.listEditionsByBookId(b.id);
+      const editions = preloaded?.editionsByBookId
+        ? (preloaded.editionsByBookId.get(b.id) ?? [])
+        : this.catalogRepo.listEditionsByBookId(b.id);
       editionsByBook.set(b.id, editions);
-      const libRow = libraryId ? this.libraryRepo.findLibraryBook(libraryId, b.id) : null;
+      const libRow = libraryId
+        ? preloaded?.libRowByBookId
+          ? (preloaded.libRowByBookId.get(b.id) ?? null)
+          : this.libraryRepo.findLibraryBook(libraryId, b.id)
+        : null;
       return {
         bookId: b.id,
         isOwned: Boolean(libRow && !libRow.deleted_at && libRow.status === 'owned'),
@@ -186,7 +200,12 @@ export class IngestionService {
   buildMergedBookView(
     book: BookRow,
     libBook: LibraryBookRow | null,
-    options?: { coherentCoverKey?: string | null }
+    options?: {
+      coherentCoverKey?: string | null;
+      seriesById?: Map<string, ReturnType<CatalogRepository['findSeriesById']> extends infer S ? Exclude<S, null> : never>;
+      editionsByBookId?: Map<string, ReturnType<CatalogRepository['listEditionsByBookId']>>;
+      skipEditions?: boolean;
+    }
   ): BookView {
     const overrides = parseOverrides(libBook?.overrides_json);
     const hasUserOverrides = Object.keys(overrides).length > 0;
@@ -197,8 +216,16 @@ export class IngestionService {
         ? overrides.seriesId
         : book.series_id;
 
-    const series = effectiveSeriesId ? this.catalogRepo.findSeriesById(effectiveSeriesId) : null;
-    const editions = this.catalogRepo.listEditionsByBookId(book.id);
+    const series = effectiveSeriesId
+      ? options?.seriesById
+        ? (options.seriesById.get(effectiveSeriesId) ?? null)
+        : this.catalogRepo.findSeriesById(effectiveSeriesId)
+      : null;
+    const editions = options?.skipEditions
+      ? []
+      : options?.editionsByBookId
+        ? (options.editionsByBookId.get(book.id) ?? [])
+        : this.catalogRepo.listEditionsByBookId(book.id);
     const lockedFields = parseJsonStringArray(book.locked_fields_json);
 
     const effectiveCoverKey =

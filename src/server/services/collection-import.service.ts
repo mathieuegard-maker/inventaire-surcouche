@@ -814,12 +814,11 @@ export class CollectionImportService {
             });
           }
           if (Object.keys(entry.overridesPatch).length > 0) {
-            this.libraryService.updateBookOverrides(
+            this.libraryService.persistBookOverridesInCurrentTransaction(
               payload.libraryId,
-              payload.userId,
               entry.bookId,
               entry.overridesPatch,
-              { skipIntegralCoverage: true }
+              now
             );
           }
           if (entry.reading) {
@@ -873,6 +872,7 @@ export class CollectionImportService {
      * (ex. albums pré-1975 sans ISBN comme Luc Orient T.2/3/5/6, ou tome 1 découvert par `series_expand`
      * lancé par les tomes suivants comme Les Maîtres cartographes T.1).
      */
+    let cachedCatchupSeries: Array<{ row: ReturnType<CatalogRepository['listAllSeries']>[number]; aliases: string[] }> | null = null;
     const findOfficialGraphCatalogMatchForRow = (row: ImportedBookRow): BookRow | null => {
       if (!this.catalogRepo) return null;
       const rowSeries = (row.series ?? '').trim();
@@ -885,12 +885,20 @@ export class CollectionImportService {
         return null;
       }
 
-      const matchingSeries = this.catalogRepo.listAllSeries().filter((s) => {
-        if (isSpinOffSeriesExtension(rowSeries, s.canonical_name)) return false;
-        if (isCompatibleSeriesName(rowSeries, s.canonical_name)) return true;
-        const aliases = parseStoredAuthors(s.aliases_json);
-        return aliases.some((al) => !isSpinOffSeriesExtension(rowSeries, al) && isCompatibleSeriesName(rowSeries, al));
-      });
+      if (!cachedCatchupSeries) {
+        cachedCatchupSeries = this.catalogRepo.listAllSeries().map((s) => ({
+          row: s,
+          aliases: parseStoredAuthors(s.aliases_json)
+        }));
+      }
+
+      const matchingSeries = cachedCatchupSeries
+        .filter(({ row: s, aliases }) => {
+          if (isSpinOffSeriesExtension(rowSeries, s.canonical_name)) return false;
+          if (isCompatibleSeriesName(rowSeries, s.canonical_name)) return true;
+          return aliases.some((al) => !isSpinOffSeriesExtension(rowSeries, al) && isCompatibleSeriesName(rowSeries, al));
+        })
+        .map((entry) => entry.row);
       if (matchingSeries.length === 0) return null;
 
       const reqVol = normalizeSeriesNumber(row.volumeNumber ?? '');
@@ -1230,16 +1238,80 @@ export class CollectionImportService {
     return job;
   }
 
+  private buildBatchLiveSnapshotLookup(
+    libraryId: string,
+    rawItems: CollectionImportComparisonItem[]
+  ): {
+    booksById: Map<string, BookRow>;
+    libRowsByBookId: Map<string, ReturnType<LibraryRepository['listLibraryBooks']>[number]>;
+    seriesById: Map<string, ReturnType<CatalogRepository['findSeriesById']> extends infer S ? Exclude<S, null> : never>;
+  } {
+    const booksById = new Map<string, BookRow>();
+    const libRowsByBookId = new Map<string, ReturnType<LibraryRepository['listLibraryBooks']>[number]>();
+    const seriesIds = new Set<string>();
+
+    if (this.catalogRepo) {
+      const bookIds = rawItems
+        .filter((it) => it.status !== 'unmatched' && Boolean(it.resolvedBookId))
+        .map((it) => it.resolvedBookId!);
+      if (bookIds.length > 0) {
+        const fetched = this.catalogRepo.mapAccessibleBooksByIds(bookIds, libraryId, true);
+        for (const [id, row] of fetched.entries()) {
+          booksById.set(id, row);
+          if (row.series_id) seriesIds.add(row.series_id);
+        }
+      }
+    }
+
+    if (this.libraryRepo && booksById.size > 0) {
+      const registerLibRow = (lr: ReturnType<LibraryRepository['listLibraryBooks']>[number]) => {
+        libRowsByBookId.set(lr.book_id, lr);
+        if (lr.overrides_json && lr.overrides_json !== '{}') {
+          try {
+            const ov = JSON.parse(lr.overrides_json) as { seriesId?: unknown };
+            if (typeof ov?.seriesId === 'string' && ov.seriesId) {
+              seriesIds.add(ov.seriesId);
+            }
+          } catch {
+            // ignore
+          }
+        }
+      };
+      for (const lr of this.libraryRepo.listLibraryBooksWithOverrides(libraryId)) {
+        registerLibRow(lr);
+      }
+      for (const lr of this.libraryRepo.listLibraryBooks(libraryId)) {
+        registerLibRow(lr);
+      }
+    }
+
+    const seriesById = this.catalogRepo
+      ? this.catalogRepo.mapSeriesByIds(Array.from(seriesIds))
+      : new Map<string, ReturnType<CatalogRepository['findSeriesById']> extends infer S ? Exclude<S, null> : never>();
+
+    return { booksById, libRowsByBookId, seriesById };
+  }
+
   private buildLiveSnapshotForItem(
     libraryId: string,
-    item: CollectionImportComparisonItem
+    item: CollectionImportComparisonItem,
+    preloaded?: {
+      booksById: Map<string, BookRow>;
+      libRowsByBookId: Map<string, ReturnType<LibraryRepository['listLibraryBooks']>[number]>;
+      seriesById: Map<string, ReturnType<CatalogRepository['findSeriesById']> extends infer S ? Exclude<S, null> : never>;
+    }
   ): CollectionImportComparisonSnapshot | null {
     if (item.status === 'unmatched') return null;
     if (item.resolvedBookId && this.catalogRepo) {
-      const bookRow = this.catalogRepo.findBookById(item.resolvedBookId);
+      const bookRow = preloaded ? (preloaded.booksById.get(item.resolvedBookId) ?? null) : this.catalogRepo.findBookById(item.resolvedBookId);
       if (bookRow) {
-        const libRow = this.libraryRepo?.findLibraryBook(libraryId, bookRow.id) ?? null;
-        const merged = this.ingestionService.buildMergedBookView(bookRow, libRow);
+        const libRow = preloaded
+          ? (preloaded.libRowsByBookId.get(bookRow.id) ?? null)
+          : (this.libraryRepo?.findLibraryBook(libraryId, bookRow.id) ?? null);
+        const merged = this.ingestionService.buildMergedBookView(bookRow, libRow, {
+          seriesById: preloaded?.seriesById,
+          skipEditions: true
+        });
         const allCreators = Array.from(
           new Set([...merged.authors, ...merged.scriptwriters, ...merged.illustrators, ...merged.colorists])
         );
@@ -1259,6 +1331,46 @@ export class CollectionImportService {
       }
     }
     return item.snapshot;
+  }
+
+  private evaluateItemsWithBatchLookup(
+    libraryId: string,
+    rawItems: CollectionImportComparisonItem[],
+    verifiedSet: Set<number>,
+    totalRows: number,
+    skippedCount: number
+  ): { items: ImportReportItemView[]; summary: ImportReportSummary } {
+    const preloaded = this.buildBatchLiveSnapshotLookup(libraryId, rawItems);
+    const evaluated: ImportReportItemView[] = rawItems.map((it) => {
+      const effective = this.buildLiveSnapshotForItem(libraryId, it, preloaded);
+      return classifyImportReportItem(it, effective, { verified: verifiedSet.has(it.rowNumber) });
+    });
+
+    let certainCount = 0;
+    let doubtCount = 0;
+    let failedCount = 0;
+    let verifiedCount = 0;
+    let missingCoverCount = 0;
+    for (const it of evaluated) {
+      if (it.bucket === 'certain') certainCount++;
+      else if (it.bucket === 'doubt') doubtCount++;
+      else failedCount++;
+      if (it.verified) verifiedCount++;
+      if (it.missingCover) missingCoverCount++;
+    }
+
+    return {
+      items: evaluated,
+      summary: {
+        totalRows,
+        certainCount,
+        doubtCount,
+        failedCount,
+        skippedCount,
+        verifiedCount,
+        missingCoverCount
+      }
+    };
   }
 
   private evaluateJobReportItems(
@@ -1320,40 +1432,21 @@ export class CollectionImportService {
       }));
     }
 
-    const evaluated: ImportReportItemView[] = rawItems.map((it) => {
-      const effective = this.buildLiveSnapshotForItem(libraryId, it);
-      return classifyImportReportItem(it, effective, { verified: verifiedSet.has(it.rowNumber) });
-    });
-
-    let certainCount = 0;
-    let doubtCount = 0;
-    let failedCount = 0;
-    let verifiedCount = 0;
-    let missingCoverCount = 0;
-    for (const it of evaluated) {
-      if (it.bucket === 'certain') certainCount++;
-      else if (it.bucket === 'doubt') doubtCount++;
-      else failedCount++;
-      if (it.verified) verifiedCount++;
-      if (it.missingCover) missingCoverCount++;
-    }
-
-    const totalRows = parsedResult?.totalRows ?? job.progress_total ?? evaluated.length;
+    const totalRows = parsedResult?.totalRows ?? job.progress_total ?? rawItems.length;
+    const { items: evaluated, summary } = this.evaluateItemsWithBatchLookup(
+      libraryId,
+      rawItems,
+      verifiedSet,
+      totalRows,
+      skippedCount
+    );
 
     return {
       filename,
       defaultStatus,
       parsedResult,
       items: evaluated,
-      summary: {
-        totalRows,
-        certainCount,
-        doubtCount,
-        failedCount,
-        skippedCount,
-        verifiedCount,
-        missingCoverCount
-      }
+      summary
     };
   }
 
@@ -1509,24 +1602,24 @@ export class CollectionImportService {
 
     parsedResult.verifiedRowNumbers = Array.from(verifiedSet).sort((a, b) => a - b);
 
-    // Recalcule les compteurs persistés pour le résumé SSE / historique
-    let certainCount = 0;
-    let doubtCount = 0;
-    for (const it of parsedResult.items) {
-      const eff = this.buildLiveSnapshotForItem(input.libraryId, it);
-      const cl = classifyImportReportItem(it, eff, { verified: verifiedSet.has(it.rowNumber) });
-      if (cl.bucket === 'certain') certainCount++;
-      else if (cl.bucket === 'doubt') doubtCount++;
-    }
-    parsedResult.certainCount = certainCount;
-    parsedResult.doubtCount = doubtCount;
+    // Un seul passage batché (zéro N+1 et zéro double-parse 2 Mo) pour recalculer le résumé et le retourner
+    const totalRows = parsedResult.totalRows ?? job.progress_total ?? parsedResult.items.length;
+    const skippedCount = parsedResult.skippedCount ?? 0;
+    const { summary } = this.evaluateItemsWithBatchLookup(
+      input.libraryId,
+      parsedResult.items,
+      verifiedSet,
+      totalRows,
+      skippedCount
+    );
+    parsedResult.certainCount = summary.certainCount;
+    parsedResult.doubtCount = summary.doubtCount;
 
     const updatedRow = this.jobRepo.updateJobResult(job.id, parsedResult, new Date().toISOString());
     if (updatedRow) {
       this.onJobChanged?.(updatedRow);
     }
 
-    const { summary } = this.evaluateJobReportItems(updatedRow ?? job, input.libraryId);
     return { summary };
   }
 }

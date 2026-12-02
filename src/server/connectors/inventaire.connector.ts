@@ -448,7 +448,9 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
       };
     },
 
-    async searchSeriesUri(seriesName: string): Promise<{ seriesUri: string; wikidataQid: string | null } | null> {
+    async searchSeriesUri(
+      seriesName: string
+    ): Promise<{ seriesUri: string; wikidataQid: string | null; label?: string | null } | null> {
       const q = seriesName.trim();
       if (!q) return null;
       const url = `${INV_SEARCH_API}?types=series&lang=fr&limit=5&search=${encodeURIComponent(q)}`;
@@ -466,6 +468,40 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
       const printedAlbumHintRe = /\b(?:en\s+albums?|s[ée]ries?\s+d['’]albums?|in\s+books|printed\s+books?)\b/i;
       const spinoffOrHsRe = /\b(?:hors[\s-]s[ée]rie|d[ée]riv[ée]e?|spin[\s-]off|int[ée]grale)\b/i;
       const targetWantsSpinoff = spinoffOrHsRe.test(q);
+
+      const editSimilarity = (a: string, b: string): number => {
+        if (!a || !b) return 0;
+        if (a === b) return 1;
+        const m = a.length;
+        const n = b.length;
+        const prev = new Array<number>(n + 1);
+        const curr = new Array<number>(n + 1);
+        for (let j = 0; j <= n; j++) prev[j] = j;
+        for (let i = 1; i <= m; i++) {
+          curr[0] = i;
+          const ca = a.charCodeAt(i - 1);
+          for (let j = 1; j <= n; j++) {
+            const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+            curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+          }
+          for (let j = 0; j <= n; j++) prev[j] = curr[j];
+        }
+        return 1 - prev[n] / Math.max(m, n);
+      };
+
+      const isSafeFuzzySeriesMatch = (r: { label?: string; description?: string }): boolean => {
+        const labelNorm = normalizeTextKey(r.label ?? '');
+        if (normTarget.length < 5 || labelNorm.length < 5) return false;
+        const combined = `${r.label ?? ''} ${r.description ?? ''}`;
+        if (!targetWantsSpinoff && spinoffOrHsRe.test(combined)) return false;
+        const fullSim = editSimilarity(normTarget, labelNorm);
+        if (fullSim < 0.72) return false;
+        const targetTokens = normTarget.split(' ').filter((t) => t.length >= 2);
+        const labelTokens = labelNorm.split(' ').filter((t) => t.length >= 2);
+        if (targetTokens.length === 0 || labelTokens.length === 0) return false;
+        if (Math.abs(targetTokens.length - labelTokens.length) > 1) return false;
+        return targetTokens.every((tt) => labelTokens.some((lt) => editSimilarity(tt, lt) >= 0.65));
+      };
 
       const isAlbumSeriesForTarget = (r: { label?: string; description?: string }): boolean => {
         const labelNorm = normalizeTextKey(r.label ?? '');
@@ -485,12 +521,14 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
             (targetWantsSpinoff || !spinoffOrHsRe.test(`${r.label ?? ''} ${r.description ?? ''}`))
         ) ??
         results.find((r) => normalizeTextKey(r.label ?? '') === normTarget) ??
-        results.find((r) => normalizeTextKey(r.label ?? '').includes(normTarget));
+        results.find((r) => normalizeTextKey(r.label ?? '').includes(normTarget)) ??
+        results.find((r) => isSafeFuzzySeriesMatch(r));
 
       if (!best?.uri) return null;
       return {
         seriesUri: best.uri,
-        wikidataQid: extractWikidataQid(best.uri) ?? null
+        wikidataQid: extractWikidataQid(best.uri) ?? null,
+        label: cleanSeriesName(best.label ?? '') || null
       };
     },
 

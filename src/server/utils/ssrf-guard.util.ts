@@ -143,9 +143,21 @@ export interface SafeUrlValidationOptions {
   dnsLookup?: DnsLookupFn;
 }
 
+const DNS_LOOKUP_TIMEOUT_MS = 3000;
+
 const defaultDnsLookup: DnsLookupFn = async (hostname) => {
-  const results = await dns.lookup(hostname, { all: true });
-  return results.map((r) => ({ address: r.address, family: r.family }));
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const results = await Promise.race([
+      dns.lookup(hostname, { all: true }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('DNS lookup timeout')), DNS_LOOKUP_TIMEOUT_MS);
+      })
+    ]);
+    return results.map((r) => ({ address: r.address, family: r.family }));
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 };
 
 /**

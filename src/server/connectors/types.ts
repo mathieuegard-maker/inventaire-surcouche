@@ -140,7 +140,9 @@ export interface InventaireConnector {
   lookupByIsbn(isbn13: string): Promise<SourceCandidateRecord | null>;
   fetchSeriesWorks(seriesUri: string): Promise<GraphSeriesWork[]>;
   fetchWorkEditions?(workUri: string): Promise<{ isbn13s: string[]; coverUrls: string[] }>;
-  searchSeriesUri?(seriesName: string): Promise<{ seriesUri: string; wikidataQid: string | null } | null>;
+  searchSeriesUri?(
+    seriesName: string
+  ): Promise<{ seriesUri: string; wikidataQid: string | null; label?: string | null } | null>;
   searchByText?(query: string, limit?: number): Promise<SourceCandidateRecord[]>;
 }
 

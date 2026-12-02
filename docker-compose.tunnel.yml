@@ -14,6 +14,7 @@ services:
       SQLITE_TMPDIR: /data
       APP_ENV: "${APP_ENV:-production}"
       NODE_OPTIONS: "--max-old-space-size=700"
+      MALLOC_ARENA_MAX: "2"
       CRON_ENABLED: "${CRON_ENABLED:-true}"
       CRON_INTERVAL_MINUTES: "${CRON_INTERVAL_MINUTES:-60}"
     ports:

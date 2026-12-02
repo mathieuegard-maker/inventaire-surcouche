@@ -1934,4 +1934,76 @@ describe('Jalon 5 — Photo IA 100 % Serveur & Recherche Catalogue Exhaustive', 
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('accepte chosenOption riche (anthologie > 20 auteurs, > 40 siblingIsbns, titre long) lors du remplacement manuel d un item Photo IA (v1.3.2)', async () => {
+    const reg = await appCtx.app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'PhotoReplaceTester',
+        email: 'photo-replace@biblio.test',
+        password: 'Password123',
+        gdprAccepted: true
+      })
+    });
+    const cookie = extractCookie(reg);
+    const dataUrl = await makeShelfPhotoDataUrl();
+
+    const createRes = await appCtx.app.request('/api/jobs/photo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ mode: 'shelf', imageDataUrl: dataUrl, mimeType: 'image/png' })
+    });
+    expect(createRes.status).toBe(201);
+    const jobId = ((await createRes.json()) as { job: { id: string } }).job.id;
+
+    expect(await appCtx.worker.processNextJob()).toBe(true);
+
+    const jobsBody = (await (await appCtx.app.request('/api/jobs', { headers: { cookie } })).json()) as {
+      jobs: Array<{ id: string; result: { items: Array<{ id: string }> } }>;
+    };
+    const itemId = jobsBody.jobs.find((j) => j.id === jobId)!.result.items[0].id;
+
+    const manyAuthors = Array.from({ length: 35 }, (_, i) => `Co-auteur ${i + 1}`);
+    const manySiblingIsbns = Array.from({ length: 65 }, (_, i) => `97822050${String(10000 + i)}`);
+    const longTitle = `Anthologie monumentale de la bande dessinée européenne — ${'Édition collector '.repeat(14)}`.trim();
+
+    const patchRes = await appCtx.app.request(`/api/jobs/photo/${jobId}/items/${itemId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        selected: true,
+        ignored: false,
+        chosenOption: {
+          isbn13: '9782205051230',
+          title: longTitle,
+          seriesName: 'Blacksad',
+          volumeNumber: '1',
+          authors: manyAuthors,
+          publisher: 'Dargaud',
+          publishYear: '2000',
+          source: 'manual_lookup',
+          siblingIsbns: manySiblingIsbns,
+          editionCount: 120
+        }
+      })
+    });
+    expect(patchRes.status).toBe(200);
+    const patchBody = (await patchRes.json()) as {
+      job: {
+        result: {
+          items: Array<{
+            id: string;
+            status: string;
+            selectedOptionIsbn13: string | null;
+            options: Array<{ isbn13: string; title: string; authors: string[] }>;
+          }>;
+        };
+      };
+    };
+    const updated = patchBody.job.result.items.find((it) => it.id === itemId)!;
+    expect(updated.status).toBe('identified');
+    expect(updated.selectedOptionIsbn13).toBe('9782205051230');
+    expect(updated.options[0].authors).toHaveLength(35);
+  });
 });

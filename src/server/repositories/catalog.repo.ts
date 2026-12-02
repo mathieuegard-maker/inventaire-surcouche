@@ -240,6 +240,22 @@ export class CatalogRepository {
     return this.db.get<SeriesRow>('SELECT * FROM series WHERE id = ? LIMIT 1', [id]);
   }
 
+  mapSeriesByIds(ids: string[]): Map<string, SeriesRow> {
+    const out = new Map<string, SeriesRow>();
+    const unique = Array.from(new Set(ids.filter(Boolean)));
+    if (unique.length === 0) return out;
+    const CHUNK = 400;
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const chunk = unique.slice(i, i + CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = this.db.all<SeriesRow>(`SELECT * FROM series WHERE id IN (${placeholders})`, chunk);
+      for (const row of rows) {
+        out.set(row.id, row);
+      }
+    }
+    return out;
+  }
+
   findSeriesByKeyAndSignature(normalizedKey: string, editionSignature: string): SeriesRow | null {
     return this.db.get<SeriesRow>(
       'SELECT * FROM series WHERE normalized_key = ? AND edition_signature = ? LIMIT 1',
@@ -417,6 +433,29 @@ export class CatalogRepository {
     return row;
   }
 
+  mapAccessibleBooksByIds(ids: string[], libraryId: string, isAdmin = false): Map<string, BookRow> {
+    const out = new Map<string, BookRow>();
+    const unique = Array.from(new Set(ids.filter(Boolean)));
+    if (unique.length === 0) return out;
+    const CHUNK = 400;
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const chunk = unique.slice(i, i + CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = isAdmin
+        ? this.db.all<BookRow>(`SELECT * FROM books WHERE id IN (${placeholders})`, chunk)
+        : this.db.all<BookRow>(
+            `SELECT * FROM books
+             WHERE id IN (${placeholders})
+               AND (private_library_id IS NULL OR private_library_id = ?)`,
+            [...chunk, libraryId]
+          );
+      for (const row of rows) {
+        out.set(row.id, row);
+      }
+    }
+    return out;
+  }
+
   transferPrivateBookLibrary(bookId: string, fromLibraryId: string, toLibraryId: string, now: string): void {
     this.db.run(
       'UPDATE books SET private_library_id = ?, updated_at = ? WHERE id = ? AND private_library_id = ?',
@@ -464,6 +503,27 @@ export class CatalogRepository {
     );
   }
 
+  mapEditionsByBookIds(bookIds: string[]): Map<string, BookEditionRow[]> {
+    const out = new Map<string, BookEditionRow[]>();
+    const unique = Array.from(new Set(bookIds.filter(Boolean)));
+    if (unique.length === 0) return out;
+    const CHUNK = 400;
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const chunk = unique.slice(i, i + CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = this.db.all<BookEditionRow>(
+        `SELECT * FROM book_editions WHERE book_id IN (${placeholders}) ORDER BY created_at ASC`,
+        chunk
+      );
+      for (const row of rows) {
+        const list = out.get(row.book_id);
+        if (list) list.push(row);
+        else out.set(row.book_id, [row]);
+      }
+    }
+    return out;
+  }
+
   listBooksBySeriesId(seriesId: string, viewerLibraryId?: string | null): BookRow[] {
     if (viewerLibraryId) {
       return this.db.all<BookRow>(
@@ -481,6 +541,39 @@ export class CatalogRepository {
        ORDER BY COALESCE(sort_order, volume_number, 999999) ASC, title ASC`,
       [seriesId]
     );
+  }
+
+  mapBooksBySeriesIds(seriesIds: string[], viewerLibraryId?: string | null): Map<string, BookRow[]> {
+    const out = new Map<string, BookRow[]>();
+    const unique = Array.from(new Set(seriesIds.filter(Boolean)));
+    if (unique.length === 0) return out;
+    const CHUNK = 400;
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const chunk = unique.slice(i, i + CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      const rows = viewerLibraryId
+        ? this.db.all<BookRow>(
+            `SELECT * FROM books
+             WHERE series_id IN (${placeholders})
+               AND (private_library_id IS NULL OR private_library_id = ?)
+             ORDER BY COALESCE(sort_order, volume_number, 999999) ASC, title ASC`,
+            [...chunk, viewerLibraryId]
+          )
+        : this.db.all<BookRow>(
+            `SELECT * FROM books
+             WHERE series_id IN (${placeholders})
+               AND private_library_id IS NULL
+             ORDER BY COALESCE(sort_order, volume_number, 999999) ASC, title ASC`,
+            chunk
+          );
+      for (const row of rows) {
+        if (!row.series_id) continue;
+        const list = out.get(row.series_id);
+        if (list) list.push(row);
+        else out.set(row.series_id, [row]);
+      }
+    }
+    return out;
   }
 
   findBookInSeriesByVolume(seriesId: string, volumeNumber: number): BookRow | null {
