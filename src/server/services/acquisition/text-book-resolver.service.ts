@@ -145,9 +145,9 @@ export function getBookOptionMediaBucket(cat?: BookMainCategory): RequestedMedia
 }
 
 function mapMediaHintToRequested(hint?: TextBookQuery['mediaHint']): RequestedMediaHint | null {
-  if (!hint || hint === 'Autre' || hint === 'Pratique') return null;
+  if (!hint || hint === 'Autre' || hint === 'Pratique' || hint === 'Jeunesse') return null;
   if (hint === 'BD' || hint === 'Manga' || hint === 'Comics') return hint;
-  if (hint === 'Roman' || hint === 'Jeunesse' || hint === 'Essai' || hint === 'Poésie / Théâtre') return 'Roman';
+  if (hint === 'Roman' || hint === 'Essai' || hint === 'Poésie / Théâtre') return 'Roman';
   return null;
 }
 

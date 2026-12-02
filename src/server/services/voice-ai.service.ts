@@ -75,16 +75,17 @@ function generateId(prefix: string): string {
 }
 
 export function mapMediaHintToFamily(hint?: VoiceIntentMediaHint): 'graphic' | 'prose' | 'neutral' {
-  if (!hint || hint === 'Autre') return 'neutral';
+  // « Jeunesse » désigne un public (BD jeunesse, albums illustrés ET romans jeunesse), jamais un format texte seul !
+  if (!hint || hint === 'Autre' || hint === 'Jeunesse') return 'neutral';
   if (hint === 'BD' || hint === 'Manga' || hint === 'Comics') return 'graphic';
-  if (hint === 'Roman' || hint === 'Jeunesse' || hint === 'Essai') return 'prose';
+  if (hint === 'Roman' || hint === 'Essai') return 'prose';
   return 'neutral';
 }
 
 function classifyCategoryFamily(cat?: BookMainCategory): 'graphic' | 'prose' | 'neutral' {
-  if (!cat || cat === 'Autre') return 'neutral';
+  if (!cat || cat === 'Autre' || cat === 'Jeunesse') return 'neutral';
   if (cat === 'BD' || cat === 'Manga' || cat === 'Comics') return 'graphic';
-  if (cat === 'Roman' || cat === 'Jeunesse' || cat === 'Essai' || cat === 'Poésie / Théâtre') return 'prose';
+  if (cat === 'Roman' || cat === 'Essai' || cat === 'Poésie / Théâtre') return 'prose';
   return 'neutral';
 }
 

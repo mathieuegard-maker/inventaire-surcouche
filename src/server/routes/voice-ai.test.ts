@@ -1196,4 +1196,118 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
       fs.rmSync(tmpDir4, { recursive: true, force: true });
     }
   });
+
+  it('ne rejette pas une BD jeunesse BnF quand Gemini renvoie mediaHint="Jeunesse" (Mortelle Adèle 1..15 + 20, v1.3.3)', async () => {
+    const db5 = new SqliteDatabaseAdapter(':memory:');
+    applySqlMigrations(db5, path.resolve(process.cwd(), 'migrations'));
+    const tmpDir5 = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-voice-jeunesse-'));
+    try {
+      const jeunesseGemini: GeminiConnector = {
+        isConfigured: () => true,
+        async extractBooksFromImage() {
+          return [];
+        },
+        async extractVoiceIntentsFromText() {
+          return [
+            {
+              kind: 'series_range',
+              series: 'Mortelle Adèle',
+              mediaHint: 'Jeunesse',
+              selectionMode: 'include_list',
+              includedVolumes: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '20'],
+              confidence: 'high'
+            }
+          ];
+        }
+      };
+
+      const jeunesseConnectors: BibliographicConnectors = {
+        bnf: {
+          async lookupByIsbn() { return null; },
+          async searchByEnsembleId() { return []; },
+          async searchBySeriesName() {
+            return {
+              discoveredEnsembleIds: [],
+              works: Array.from({ length: 20 }, (_, i) => {
+                const n = i + 1;
+                return {
+                  title: `Mortelle Adèle — Album ${n}`,
+                  volumeNumber: n,
+                  volumeLabel: String(n),
+                  authors: ['Mr Tan', 'Diane Le Feyer'],
+                  isbn13s: [`9782848018${String(200 + n)}`],
+                  publisher: 'Mr Tan & Co',
+                  contentKind: 'illustrated' as const,
+                  source: 'bnf' as const
+                };
+              })
+            };
+          },
+          async sampleByCollectionName() { return []; },
+          async searchByTitleAndAuthor() { return []; }
+        },
+        sudoc: { async lookupByIsbn() { return null; } },
+        inventaire: { async lookupByIsbn() { return null; }, async fetchSeriesWorks() { return []; } },
+        wikidata: {
+          async lookupWorkByQid() { return null; },
+          async searchSeriesQids() { return ['Q3324557']; },
+          async fetchSeriesWorksByQid() {
+            // Reproduit Wikidata Q3324557 réel : œuvres sans numéro de tome ni ISBN
+            return [
+              { title: "L'enfer, c'est les autres", volumeNumber: null, volumeLabel: null, authors: ['Antoine Dole'], isbn13s: [], source: 'wikidata' as const },
+              { title: "C'est pas ma faute !", volumeNumber: null, volumeLabel: null, authors: ['Antoine Dole'], isbn13s: [], source: 'wikidata' as const }
+            ];
+          }
+        },
+        googleBooks: { async lookupByIsbn() { return null; } },
+        openLibrary: { async lookupByIsbn() { return null; } }
+      };
+
+      const ctx5 = createApp({
+        db: db5,
+        config: loadServerConfig({ NODE_ENV: 'test', DATA_DIR: tmpDir5, COVERS_DIR: tmpDir5, GEMINI_API_KEY: 'test-key' }),
+        connectors: jeunesseConnectors,
+        geminiConnector: jeunesseGemini,
+        rateLimitEnabled: false
+      });
+
+      const reg = await ctx5.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'JeunesseFan', email: 'jeunesse@example.com', password: 'Password123!', gdprAccepted: true })
+      });
+      const cookie = extractCookie(reg);
+
+      const analyze = await ctx5.app.request('/api/jobs/voice/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ transcript: 'J’ai les tomes de Mortelle Adèle de 1 à 15 et également le tome 20.' })
+      });
+      expect(analyze.status).toBe(201);
+      const { job } = (await analyze.json()) as { job: { id: string } };
+      await ctx5.worker.processNextJob();
+
+      const jobsBody = (await (await ctx5.app.request('/api/jobs', { headers: { Cookie: cookie } })).json()) as {
+        jobs: Array<{ id: string; result: VoiceJobResultPayload }>;
+      };
+      const doneJob = jobsBody.jobs.find((j) => j.id === job.id)!;
+      const item = doneJob.result.items[0] as VoiceResolvedSeriesItem;
+      const selectedOpt = item.seriesOptions.find((o) => o.id === item.selectedSeriesOptionId)!;
+      expect(selectedOpt.source).toBe('bnf');
+      expect(selectedOpt.mediaFamily).toBe('graphic');
+      expect(item.selectedVolumes).toEqual([
+        '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '20'
+      ]);
+      const chosenIsbns = selectedOpt.volumes
+        .filter((v) => item.selectedVolumes.includes(v.volumeLabel))
+        .map((v) => v.isbn13)
+        .filter(Boolean);
+      expect(new Set(chosenIsbns).size).toBe(16);
+
+      ctx5.worker.stop();
+    } finally {
+      db5.close();
+      fs.rmSync(tmpDir5, { recursive: true, force: true });
+    }
+  });
 });

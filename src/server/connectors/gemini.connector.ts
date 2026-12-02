@@ -466,7 +466,7 @@ export function buildVoiceIntentsPrompt(transcript: string): string {
     '   - `author`: auteur si mentionné',
     '   - `publisher`: éditeur si mentionné (ex. "Pocket", "Gallimard", "Dargaud", "Glénat", "Urban Comics")',
     '   - `collection`: collection ou format si mentionné (ex. "Pocket", "Folio SF", "Urban Nomad", "Poche")',
-    '   - `mediaHint`: "BD" | "Manga" | "Comics" | "Roman" | "Jeunesse" | "Essai" | "Autre" (OBLIGATOIRE dès que le texte précise "roman", "BD", "manga", "comics", etc.)',
+    '   - `mediaHint`: "BD" | "Manga" | "Comics" | "Roman" | "Jeunesse" | "Essai" | "Autre" — NE RENSEIGNE ce champ QUE si le texte mentionne explicitement le format (« roman », « BD », « manga », « comics », « essai ») ou s’il s’agit indiscutablement d’une BD/Manga/Comics ; OMETS-LE en cas de doute et n’utilise JAMAIS "Jeunesse" pour une bande dessinée (ex. Mortelle Adèle -> "BD" ou omis).',
     '   - `selectionMode`:',
     '     * "all" : toute la série sans exception mentionnée',
     '     * "all_except" : toute la série SAUF certains tomes ("il me manque le 21", "sauf le tome 7") -> mets les numéros exclus dans `excludedVolumes` (et leurs titres éventuels dans `excludedTitleHints`)',

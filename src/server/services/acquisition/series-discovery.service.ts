@@ -75,9 +75,9 @@ function parseJsonStringArray(raw: string | null | undefined): string[] {
 }
 
 function classifyCategoryFamily(cat?: BookMainCategory | null): 'graphic' | 'prose' | 'neutral' {
-  if (!cat || cat === 'Autre') return 'neutral';
+  if (!cat || cat === 'Autre' || cat === 'Jeunesse') return 'neutral';
   if (cat === 'BD' || cat === 'Manga' || cat === 'Comics') return 'graphic';
-  if (cat === 'Roman' || cat === 'Jeunesse' || cat === 'Essai' || cat === 'Poésie / Théâtre') return 'prose';
+  if (cat === 'Roman' || cat === 'Essai' || cat === 'Poésie / Théâtre') return 'prose';
   return 'neutral';
 }
 
@@ -867,9 +867,25 @@ export class SeriesDiscoveryService {
       return true;
     };
 
-    const bnfClean = bnfAllRaw.filter(
-      (w) => Boolean(w.title?.trim()) && !NON_BOOK_VOLUME_RE.test(w.title) && isCompatibleRequestedMedia(w)
+    const bnfValidRaw = bnfAllRaw.filter(
+      (w) => Boolean(w.title?.trim()) && !NON_BOOK_VOLUME_RE.test(w.title)
     );
+    const bnfByMedia = bnfValidRaw.filter((w) => isCompatibleRequestedMedia(w));
+    // Garde-fou anti-squelette vide : si un `mediaHint` trop restrictif a écarté 100 % des notices BnF
+    // alors que BnF a ramené de vrais tomes unitaires numérotés et que Wikidata n'apporte ni numéros ni ISBN
+    // (ex. BD jeunesse mal classée en prose), conserver les notices BnF plutôt que renvoyer un squelette à 0 ISBN.
+    const wdHasNumberedOrIsbn = wdEntries.some((e) =>
+      e.works.some((w) => (w.isbn13s?.length ?? 0) > 0 || (typeof w.volumeNumber === 'number' && w.volumeNumber > 0))
+    );
+    const bnfHasNumberedUnitary = bnfValidRaw.some(
+      (w) => !w.isIntegral && typeof w.volumeNumber === 'number' && w.volumeNumber > 0
+    );
+    const bnfClean =
+      bnfByMedia.length > 0
+        ? bnfByMedia
+        : requestedFamily !== 'neutral' && bnfHasNumberedUnitary && !wdHasNumberedOrIsbn
+          ? bnfValidRaw
+          : bnfByMedia;
     const bnfUnitary = bnfClean.filter((w) => !w.isIntegral);
     const bnfIntegrals = bnfClean.filter((w) => Boolean(w.isIntegral));
 
