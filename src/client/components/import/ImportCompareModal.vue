@@ -10,7 +10,7 @@ import { normalizeSeriesNumber, normalizeTextKey } from '../../../shared/bibliog
 import type { ImportReportItemView, LibraryBookOverrides } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
 
-type FieldKey = 'title' | 'series' | 'volume' | 'authors' | 'publisher' | 'integral' | 'cover';
+type FieldKey = 'title' | 'series' | 'volume' | 'authors' | 'publisher' | 'publishYear' | 'integral' | 'cover';
 type ChoiceSide = 'file' | 'online';
 
 interface CompareRow {
@@ -57,6 +57,7 @@ const choices = ref<Record<FieldKey, ChoiceSide>>({
   volume: 'online',
   authors: 'online',
   publisher: 'online',
+  publishYear: 'online',
   integral: 'online',
   cover: 'online'
 });
@@ -170,6 +171,20 @@ const allRows = computed<CompareRow[]>(() => {
     });
   }
 
+  // 5b. Date de parution (année)
+  const fileYear = (it.input.publishYear ?? '').trim();
+  const onlineYear = (it.matched.publishYear ?? '').trim();
+  if (fileYear || onlineYear) {
+    rows.push({
+      key: 'publishYear',
+      label: t('profile.importCompareFieldPublishYear'),
+      fileDisplay: fileYear || t('profile.importCompareEmptyValue'),
+      onlineDisplay: onlineYear || t('profile.importCompareEmptyValue'),
+      fileAvailable: Boolean(fileYear),
+      isDifferent: Boolean(fileYear) && normalizeTextKey(fileYear) !== normalizeTextKey(onlineYear)
+    });
+  }
+
   // 6. Intégrale
   if (it.input.isIntegral !== null || it.matched.isIntegral) {
     const fileInt = Boolean(it.input.isIntegral);
@@ -219,6 +234,7 @@ watch(
       volume: 'online',
       authors: 'online',
       publisher: 'online',
+      publishYear: props.item?.input.publishYear && !props.item?.matched?.publishYear ? 'file' : 'online',
       integral: 'online',
       cover: props.leftCoverKey && !props.item?.matched?.coverUrl ? 'file' : 'online'
     };
@@ -265,6 +281,8 @@ function handleSave(): void {
       if (list.length > 0) overrides.authors = list;
     } else if (row.key === 'publisher' && it.input.publisher?.trim()) {
       overrides.publisher = it.input.publisher.trim();
+    } else if (row.key === 'publishYear' && it.input.publishYear?.trim()) {
+      overrides.publishYear = it.input.publishYear.trim();
     } else if (row.key === 'integral' && it.input.isIntegral !== null) {
       overrides.isIntegral = it.input.isIntegral;
       if (it.input.isIntegral && it.input.includedVolumes.length > 0) {

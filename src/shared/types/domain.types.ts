@@ -316,6 +316,7 @@ export interface CollectionImportComparisonSnapshot {
   includedVolumes: string[];
   authors: string[];
   publisher: string | null;
+  publishYear?: string | null;
   mainCategory: BookMainCategory;
   coverUrl: string | null;
 }
@@ -329,6 +330,7 @@ export interface CollectionImportComparisonItem {
     volumeNumber: string | null;
     author: string | null;
     publisher: string | null;
+    publishYear?: string | null;
     isIntegral: boolean | null;
     includedVolumes: string[];
     testCategory: string | null;
@@ -806,6 +808,21 @@ export interface ManualBookMatchSuggestionView {
 }
 
 // ==================== TABLEAU DE BORD ADMIN AGRÉGÉ (ZÉRO DÉTAIL PRIVÉ) ====================
+
+export const ADMIN_CATALOG_SORT_KEYS = [
+  'updated_desc',
+  'created_desc',
+  'created_asc',
+  'publish_year_desc',
+  'publish_year_asc',
+  'category_asc',
+  'title_asc',
+  'title_desc',
+  'series_asc',
+  'households_desc'
+] as const;
+
+export type AdminCatalogSortKey = (typeof ADMIN_CATALOG_SORT_KEYS)[number];
 
 export type AdminRecentActivityType =
   | 'collection_import'

@@ -2,6 +2,7 @@
 // Repository SQL standard dédié aux requêtes d'administration (Console Admin Couche 2, vue d'ensemble, comptes, logs).
 
 import type {
+  AdminCatalogSortKey,
   AdminRecentActivityType,
   BackgroundJobStatus,
   BookMainCategory
@@ -85,6 +86,7 @@ export interface AdminCatalogBookRow {
   cover_key: string | null;
   locked_fields_json: string;
   households_count: number;
+  created_at: string;
   updated_at: string;
 }
 
@@ -360,6 +362,7 @@ export class AdminRepository {
     searchRaw?: string;
     filter?: 'all' | 'no_cover' | 'no_series';
     category?: string;
+    sort?: AdminCatalogSortKey;
     limit: number;
     offset: number;
   }): { total: number; rows: AdminCatalogBookRow[] } {
@@ -383,6 +386,44 @@ export class AdminRepository {
       params.push(input.category);
     }
 
+    let orderBySql: string;
+    switch (input.sort) {
+      case 'created_desc':
+        orderBySql = 'b.created_at DESC, b.id DESC';
+        break;
+      case 'created_asc':
+        orderBySql = 'b.created_at ASC, b.id ASC';
+        break;
+      case 'publish_year_desc':
+        orderBySql =
+          "CASE WHEN b.publish_year IS NULL OR TRIM(b.publish_year) = '' THEN 1 ELSE 0 END ASC, CAST(b.publish_year AS INTEGER) DESC, b.publish_year DESC, b.normalized_title ASC";
+        break;
+      case 'publish_year_asc':
+        orderBySql =
+          "CASE WHEN b.publish_year IS NULL OR TRIM(b.publish_year) = '' THEN 1 ELSE 0 END ASC, CAST(b.publish_year AS INTEGER) ASC, b.publish_year ASC, b.normalized_title ASC";
+        break;
+      case 'category_asc':
+        orderBySql = 'b.main_category ASC, b.normalized_title ASC, b.id ASC';
+        break;
+      case 'title_asc':
+        orderBySql = 'b.normalized_title ASC, b.id ASC';
+        break;
+      case 'title_desc':
+        orderBySql = 'b.normalized_title DESC, b.id DESC';
+        break;
+      case 'series_asc':
+        orderBySql =
+          "CASE WHEN s.canonical_name IS NULL OR TRIM(s.canonical_name) = '' THEN 1 ELSE 0 END ASC, lower(COALESCE(s.canonical_name, '')) ASC, CASE WHEN b.sort_order IS NULL THEN 1 ELSE 0 END ASC, b.sort_order ASC, b.volume_number ASC, b.normalized_title ASC";
+        break;
+      case 'households_desc':
+        orderBySql = 'households_count DESC, b.updated_at DESC, b.id DESC';
+        break;
+      case 'updated_desc':
+      default:
+        orderBySql = 'b.updated_at DESC, b.id DESC';
+        break;
+    }
+
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
     const totalRow = this.db.get<{ cnt: number }>(
       `SELECT COUNT(*) AS cnt FROM books b LEFT JOIN series s ON s.id = b.series_id ${whereSql}`,
@@ -395,11 +436,12 @@ export class AdminRepository {
               b.publisher, b.publish_year, b.main_category, b.subgenres_json,
               b.cover_key, b.locked_fields_json,
               (SELECT COUNT(*) FROM library_books lb WHERE lb.book_id = b.id AND lb.deleted_at IS NULL AND lb.status IN ('owned', 'wish')) AS households_count,
+              b.created_at,
               b.updated_at
        FROM books b
        LEFT JOIN series s ON s.id = b.series_id
        ${whereSql}
-       ORDER BY b.updated_at DESC
+       ORDER BY ${orderBySql}
        LIMIT ? OFFSET ?`,
       [...params, input.limit, input.offset]
     );

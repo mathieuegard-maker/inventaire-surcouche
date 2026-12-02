@@ -397,6 +397,7 @@ function handleCreateManualFromLookup(hints: BookLookupHints): void {
     volumeNumber: volRaw,
     authors,
     publisher,
+    publishYear: item.input.publishYear ?? null,
     oneShot: !seriesName,
     expandSeries: Boolean(seriesName),
     isIntegral: Boolean(item.input.isIntegral),

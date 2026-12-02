@@ -11,6 +11,10 @@ import {
   adminMaintenanceTaskSchema,
   adminResetCatalogSchema
 } from '../../shared/schemas';
+import {
+  ADMIN_CATALOG_SORT_KEYS,
+  type AdminCatalogSortKey
+} from '../../shared/types/domain.types';
 import type { ServerConfig } from '../config';
 import type { AppVariables } from '../middleware/auth.middleware';
 import type { AdminService } from '../services/admin.service';
@@ -39,10 +43,14 @@ export function createAdminRoutes(deps: {
     const filter =
       rawFilter === 'no_cover' || rawFilter === 'no_series' ? rawFilter : 'all';
     const category = c.req.query('category') || undefined;
+    const rawSort = c.req.query('sort') || 'updated_desc';
+    const sort: AdminCatalogSortKey = (ADMIN_CATALOG_SORT_KEYS as readonly string[]).includes(rawSort)
+      ? (rawSort as AdminCatalogSortKey)
+      : 'updated_desc';
     const page = Number(c.req.query('page') || 1) || 1;
     const pageSize = Number(c.req.query('pageSize') || 24) || 24;
 
-    const result = deps.adminService.listCatalog({ search, filter, category, page, pageSize });
+    const result = deps.adminService.listCatalog({ search, filter, category, sort, page, pageSize });
     return c.json({ ok: true, ...result });
   });
 

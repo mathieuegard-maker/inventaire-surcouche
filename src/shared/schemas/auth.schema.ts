@@ -71,6 +71,7 @@ export const importFieldKeySchema = z.enum([
   'illustrator',
   'colorist',
   'publisher',
+  'publishYear',
   'mainCategory',
   'genres',
   'ownershipStatus',

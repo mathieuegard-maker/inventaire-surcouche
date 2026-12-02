@@ -6,6 +6,7 @@ import {
   inspectMatrixForImport,
   parseCsvToMatrix,
   parseImportJson,
+  parseImportedPublishYear,
   parseImportRowsFromMatrix
 } from './collection-import.util';
 
@@ -223,5 +224,42 @@ describe('collection-import.util — Parseur pur CSV / JSON / matrice Excel', ()
       { columnMapping: { titre: 'title', isbn: 'isbn', etat: 'notes', remarque: 'notes' } }
     );
     expect(jsonRows[0].notes).toBe('etat : Neuf\nÉdition collector');
+  });
+
+  it('v1.3.0-dev.2 — détecte et normalise la Date de parution (année, MM/YYYY, ISO, DL, Date Excel) sans confondre Date achat', () => {
+    expect(parseImportedPublishYear('1984')).toBe('1984');
+    expect(parseImportedPublishYear('03/1984')).toBe('1984');
+    expect(parseImportedPublishYear('15/03/1984')).toBe('1984');
+    expect(parseImportedPublishYear('2021-09-10')).toBe('2021');
+    expect(parseImportedPublishYear('DL 05/1979')).toBe('1979');
+    expect(parseImportedPublishYear(new Date('1992-06-01T00:00:00Z'))).toBe('1992');
+    expect(parseImportedPublishYear(2005)).toBe('2005');
+    expect(parseImportedPublishYear('9782012101333')).toBeNull();
+    expect(parseImportedPublishYear('42')).toBeNull();
+
+    const csv = [
+      'Titre;Série;Tome;Date de parution;Date achat;Éditeur',
+      'La Marque jaune;Blake et Mortimer;6;04/1956;2024-01-12;Lombard',
+      'L’Énigme de l’Atlantide;Blake et Mortimer;7;1957-10-01;2024-02-05;Lombard'
+    ].join('\n');
+
+    const matrix = parseCsvToMatrix(csv);
+    const preview = inspectMatrixForImport(matrix, { format: 'csv' });
+    const byIdx = Object.fromEntries(preview.columns.map((c) => [c.columnKey, c]));
+    expect(byIdx['3'].suggestedField).toBe('publishYear');
+    expect(byIdx['4'].suggestedField).toBeNull();
+
+    const rows = parseImportRowsFromMatrix(matrix);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].publishYear).toBe('1956');
+    expect(rows[1].publishYear).toBe('1957');
+
+    // Inférence par contenu sans ligne d'en-tête sur une colonne d'années 4 chiffres
+    const headerless = [
+      'La Marque jaune;Edgar P. Jacobs;1956;9782870970805',
+      'S.O.S. Météores;Edgar P. Jacobs;1959;9782870970829'
+    ].join('\n');
+    const hlPreview = inspectMatrixForImport(parseCsvToMatrix(headerless), { format: 'csv' });
+    expect(hlPreview.columns[2].suggestedField).toBe('publishYear');
   });
 });

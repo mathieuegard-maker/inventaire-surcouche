@@ -30,6 +30,7 @@ import type {
   AdminBenchmarkLiveBookState,
   AdminBenchmarkLiveItem,
   AdminCatalogEvolutionPoint,
+  AdminCatalogSortKey,
   AdminOverviewView,
   AdminRecentActivityItem,
   AdminUserView,
@@ -84,6 +85,7 @@ export interface AdminCatalogBookItem {
   lockedFields: string[];
   primaryIsbn13: string | null;
   householdsCount: number;
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -284,6 +286,7 @@ export class AdminService {
     search?: string;
     filter?: 'all' | 'no_cover' | 'no_series';
     category?: string;
+    sort?: AdminCatalogSortKey;
     page?: number;
     pageSize?: number;
   }): { total: number; page: number; pageSize: number; items: AdminCatalogBookItem[] } {
@@ -299,6 +302,7 @@ export class AdminService {
       searchRaw,
       filter: input.filter,
       category: input.category?.trim() || undefined,
+      sort: input.sort ?? 'updated_desc',
       limit: pageSize,
       offset
     });
@@ -324,6 +328,7 @@ export class AdminService {
         lockedFields: parseJsonArray(r.locked_fields_json),
         primaryIsbn13: editions[0]?.isbn13 ?? null,
         householdsCount: Number(r.households_count ?? 0),
+        createdAt: r.created_at,
         updatedAt: r.updated_at
       };
     });

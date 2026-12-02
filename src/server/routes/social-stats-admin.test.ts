@@ -1043,4 +1043,61 @@ describe('Jalon 7 — Social anti-spoiler, Statistiques/Export & Administration 
     expect(bobRow?.wishedCount).toBe(0);
     expect(bobRow?.importsCount).toBe(0);
   });
+
+  it('v1.3.0-dev.2 — trie le Catalogue Maître (/api/admin/catalog?sort=...) par catégorie, date d’ajout, parution (NULL en dernier), titre et popularité', async () => {
+    const admin = await registerUser('adm_sort', 'admin@biblio.test');
+    const friend = await registerUser('fr_sort', 'friend.sort@biblio.test');
+
+    const bAlpha = await createManualBook(admin.cookie, {
+      title: 'Alpha Roman',
+      authors: ['Auteur A'],
+      mainCategory: 'Roman',
+      ownershipStatus: 'owned'
+    });
+    const bZeta = await createManualBook(admin.cookie, {
+      title: 'Zeta BD',
+      authors: ['Auteur Z'],
+      mainCategory: 'BD',
+      ownershipStatus: 'owned'
+    });
+    const bNoYear = await createManualBook(admin.cookie, {
+      title: 'Milieu Manga',
+      authors: ['Auteur M'],
+      mainCategory: 'Manga',
+      ownershipStatus: 'owned'
+    });
+
+    // Fixe des dates created_at / publish_year distinctes et ajoute bAlpha chez friend (2 foyers -> plus populaire)
+    db.run('UPDATE books SET created_at = ?, publish_year = ? WHERE id = ?', ['2026-01-01T10:00:00.000Z', '1990', bAlpha.id]);
+    db.run('UPDATE books SET created_at = ?, publish_year = ? WHERE id = ?', ['2026-06-01T10:00:00.000Z', '2024', bZeta.id]);
+    db.run('UPDATE books SET created_at = ?, publish_year = NULL WHERE id = ?', ['2026-03-01T10:00:00.000Z', bNoYear.id]);
+    ctx.repos.libraryRepo.upsertLibraryBookStatusLww({
+      libraryId: friend.profile.library.id,
+      bookId: bAlpha.id,
+      status: 'owned',
+      wishedByUserId: null,
+      timestamp: '2026-06-02T10:00:00.000Z'
+    });
+
+    const fetchSortedTitles = async (sort: string): Promise<string[]> => {
+      const r = await ctx.app.request(`/api/admin/catalog?sort=${encodeURIComponent(sort)}`, {
+        headers: { cookie: admin.cookie }
+      });
+      expect(r.status).toBe(200);
+      const body = (await r.json()) as { items: Array<{ title: string; createdAt: string }> };
+      expect(body.items.every((it) => Boolean(it.createdAt))).toBe(true);
+      return body.items.map((it) => it.title);
+    };
+
+    expect(await fetchSortedTitles('category_asc')).toEqual(['Zeta BD', 'Milieu Manga', 'Alpha Roman']);
+    expect(await fetchSortedTitles('created_desc')).toEqual(['Zeta BD', 'Milieu Manga', 'Alpha Roman']);
+    expect(await fetchSortedTitles('created_asc')).toEqual(['Alpha Roman', 'Milieu Manga', 'Zeta BD']);
+    // Sans date de parution toujours repoussé en fin de liste quel que soit le sens
+    expect(await fetchSortedTitles('publish_year_desc')).toEqual(['Zeta BD', 'Alpha Roman', 'Milieu Manga']);
+    expect(await fetchSortedTitles('publish_year_asc')).toEqual(['Alpha Roman', 'Zeta BD', 'Milieu Manga']);
+    expect(await fetchSortedTitles('title_asc')).toEqual(['Alpha Roman', 'Milieu Manga', 'Zeta BD']);
+    expect(await fetchSortedTitles('title_desc')).toEqual(['Zeta BD', 'Milieu Manga', 'Alpha Roman']);
+    const byPop = await fetchSortedTitles('households_desc');
+    expect(byPop[0]).toBe('Alpha Roman');
+  });
 });

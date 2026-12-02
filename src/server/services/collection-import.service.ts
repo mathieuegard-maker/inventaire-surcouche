@@ -479,6 +479,7 @@ export class CollectionImportService {
       volumeNumber: row.volumeNumber,
       author: row.author,
       publisher: row.publisher,
+      publishYear: row.publishYear ?? null,
       isIntegral: row.isIntegral,
       includedVolumes: row.includedVolumes,
       testCategory: row.testCategory ?? null,
@@ -662,6 +663,10 @@ export class CollectionImportService {
         if (parsedFallbackAuthors.length > 0) overridesPatch.authors = parsedFallbackAuthors;
       }
 
+      if (row.publishYear && !resolvedBook.publishYear) {
+        overridesPatch.publishYear = row.publishYear;
+      }
+
       const rowMainCat = row.mainCategory ?? null;
       const rowGenres = row.genres ?? [];
       if (rowMainCat) {
@@ -760,6 +765,7 @@ export class CollectionImportService {
         scriptwriters: overridesPatch.scriptwriters ?? resolvedBook.scriptwriters,
         illustrators: overridesPatch.illustrators ?? resolvedBook.illustrators,
         colorists: overridesPatch.colorists ?? resolvedBook.colorists,
+        publishYear: overridesPatch.publishYear ?? resolvedBook.publishYear,
         mainCategory: overridesPatch.mainCategory ?? resolvedBook.mainCategory,
         genres: overridesPatch.genres ?? resolvedBook.genres
       };
@@ -846,6 +852,7 @@ export class CollectionImportService {
       includedVolumes: effectiveBook.includedVolumes,
       authors: effectiveBook.authors,
       publisher: effectiveBook.publisher,
+      publishYear: effectiveBook.publishYear,
       mainCategory: effectiveBook.mainCategory,
       coverUrl: effectiveBook.coverUrl
     });
@@ -1245,6 +1252,7 @@ export class CollectionImportService {
           includedVolumes: merged.includedVolumes,
           authors: allCreators,
           publisher: merged.publisher,
+          publishYear: merged.publishYear,
           mainCategory: merged.mainCategory,
           coverUrl: merged.coverUrl
         };
@@ -1295,6 +1303,7 @@ export class CollectionImportService {
           volumeNumber: null,
           author: u.author,
           publisher: null,
+          publishYear: null,
           isIntegral: null,
           includedVolumes: [],
           testCategory: null,

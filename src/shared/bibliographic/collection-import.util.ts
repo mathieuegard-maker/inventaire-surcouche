@@ -18,6 +18,7 @@ export interface ImportedBookRow {
   illustrators: string[];
   colorists: string[];
   publisher: string | null;
+  publishYear?: string | null;
   mainCategory: BookMainCategory | null;
   genres: string[];
   ownershipStatus: OwnershipStatus | null;
@@ -39,6 +40,7 @@ export type ImportFieldKey =
   | 'illustrator'
   | 'colorist'
   | 'publisher'
+  | 'publishYear'
   | 'mainCategory'
   | 'genres'
   | 'ownershipStatus'
@@ -92,6 +94,7 @@ export const USER_MAPPABLE_IMPORT_FIELDS: readonly ImportFieldKey[] = [
   'illustrator',
   'colorist',
   'publisher',
+  'publishYear',
   'mainCategory',
   'genres',
   'ownershipStatus',
@@ -270,6 +273,28 @@ const HEADER_ALIASES: Record<string, ImportFieldKey> = {
   maisonedition: 'publisher',
   maisondedition: 'publisher',
   imprint: 'publisher',
+  // Date / Année de parution
+  dateparution: 'publishYear',
+  datedeparution: 'publishYear',
+  datepublication: 'publishYear',
+  datedepublication: 'publishYear',
+  parution: 'publishYear',
+  publication: 'publishYear',
+  annee: 'publishYear',
+  anneeparution: 'publishYear',
+  anneedeparution: 'publishYear',
+  anneepublication: 'publishYear',
+  anneedepublication: 'publishYear',
+  depotlegal: 'publishYear',
+  dl: 'publishYear',
+  publishyear: 'publishYear',
+  publicationyear: 'publishYear',
+  year: 'publishYear',
+  yearpublished: 'publishYear',
+  originalpublicationyear: 'publishYear',
+  releaseyear: 'publishYear',
+  releasedate: 'publishYear',
+  pubdate: 'publishYear',
   // Statut foyer
   statut: 'ownershipStatus',
   statutfoyer: 'ownershipStatus',
@@ -382,14 +407,6 @@ const KNOWN_NON_IMPORT_HEADER_KEYS = new Set<string>([
   'dateadded',
   'dateread',
   'datelecture',
-  'datepublication',
-  'dateparution',
-  'parution',
-  'publication',
-  'annee',
-  'year',
-  'yearpublished',
-  'originalpublicationyear',
   'pages',
   'nbpages',
   'nombredepages',
@@ -913,6 +930,20 @@ function matchHeaderToField(
   const has = (...words: string[]) => words.some((w) => tokens.includes(w));
   const hasPrefix = (...prefixes: string[]) => prefixes.some((p) => tokens.some((t) => t.startsWith(p)));
 
+  // Dates de parution / publication / dépôt légal (avant l'exclusion générale des dates d'achat/ajout/lecture)
+  if (
+    !has('ajout', 'achat', 'added', 'read', 'lecture') &&
+    (has('parution', 'publication', 'published', 'release', 'publishyear') ||
+      (has('depot') && has('legal')) ||
+      has('annee', 'year'))
+  ) {
+    return {
+      field: 'publishYear',
+      confidence: has('parution', 'publication', 'published', 'depot') ? 'high' : 'medium',
+      reason: 'header_fuzzy'
+    };
+  }
+
   // Exclusions explicites sur composites (ex. "Date de lecture", "Nombre de pages", "Note moyenne", "Prix achat", "Sous-titre")
   if (
     has('date', 'annee', 'year', 'prix', 'price', 'page', 'pages', 'url', 'lien', 'link', 'cover', 'couverture', 'image', 'langue', 'language', 'format', 'moyenne', 'average', 'traducteur', 'translator') ||
@@ -1091,6 +1122,15 @@ function inferFieldFromColumnSamples(
   }).length;
   if (volHits / total >= 0.7) {
     return { field: 'volumeNumber', confidence: 'medium' };
+  }
+
+  // 5b. Année de parution (ex. "1984", "2023", "03/1984", "1984-03-15" — 4 chiffres 1850..2099, hors ISBN)
+  const yearHits = cleaned.filter((v) => {
+    if (isbnUtil.normalizeToIsbn13(v)) return false;
+    return /^(?:18[5-9]\d|19\d{2}|20\d{2})$/.test(v) || /^(?:\d{1,2}[/-])?(?:18[5-9]\d|19\d{2}|20\d{2})(?:[/-]\d{1,2}(?:[/-]\d{1,2})?)?$/.test(v);
+  }).length;
+  if (yearHits / total >= 0.7) {
+    return { field: 'publishYear', confidence: 'medium' };
   }
 
   // 6. Notes personnelles longues (commentaires libres > 65 caractères en moyenne)
@@ -1321,6 +1361,25 @@ function mergeNotesValues(parts: Array<{ label: string; value: string }>): strin
     .join('\n');
 }
 
+export function parseImportedPublishYear(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (raw instanceof Date) {
+    const y = raw.getUTCFullYear();
+    return Number.isInteger(y) && y >= 1800 && y <= 2099 ? String(y) : null;
+  }
+  if (typeof raw === 'number') {
+    const rounded = Math.trunc(raw);
+    return Number.isFinite(raw) && rounded === raw && rounded >= 1800 && rounded <= 2099 ? String(rounded) : null;
+  }
+  const s = cleanString(raw);
+  if (!s) return null;
+  // Rejette les codes-barres / ISBN longs
+  const digitsOnly = s.replace(/\D/g, '');
+  if (digitsOnly.length >= 10) return null;
+  const m = s.match(/(?:^|\D)(1[89]\d{2}|20\d{2})(?:\D|$)/);
+  return m ? m[1] : null;
+}
+
 function buildRowFromRecord(record: Partial<Record<ImportFieldKey, unknown>>, rowNumber: number): ImportedBookRow | null {
   const isbn = cleanString(record.isbn);
   const title = cleanString(record.title);
@@ -1334,6 +1393,7 @@ function buildRowFromRecord(record: Partial<Record<ImportFieldKey, unknown>>, ro
   const derivedCreators = Array.from(new Set([...scriptwriters, ...illustrators]));
   const author = rawAuthor ?? (derivedCreators.length > 0 ? derivedCreators.join(', ') : null);
   const publisher = cleanString(record.publisher);
+  const publishYear = parseImportedPublishYear(record.publishYear);
   const parsedMainCat = parseImportedMainCategory(record.mainCategory);
   const explicitGenres = parseImportedGenres(record.genres);
   const mergedGenres: string[] = [];
@@ -1366,6 +1426,7 @@ function buildRowFromRecord(record: Partial<Record<ImportFieldKey, unknown>>, ro
     illustrators,
     colorists,
     publisher,
+    publishYear,
     mainCategory: parsedMainCat.mainCategory,
     genres: mergedGenres,
     ownershipStatus,

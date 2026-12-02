@@ -71,6 +71,8 @@ function fieldLabel(field: ImportFieldKey): string {
       return t('profile.importMapField_colorist');
     case 'publisher':
       return t('profile.importMapField_publisher');
+    case 'publishYear':
+      return t('profile.importMapField_publishYear');
     case 'mainCategory':
       return t('profile.importMapField_mainCategory');
     case 'genres':

@@ -33,7 +33,9 @@ import { useUiStore } from '../stores/ui.store';
 import { t } from '../../shared/locales';
 import { APP_VERSION, APP_VERSION_LABEL } from '../../shared/version';
 import {
+  ADMIN_CATALOG_SORT_KEYS,
   BOOK_MAIN_CATEGORIES,
+  type AdminCatalogSortKey,
   type AdminOverviewView,
   type AdminRecentActivityItem,
   type AdminUserView,
@@ -63,6 +65,7 @@ interface AdminCatalogItem {
   lockedFields: string[];
   primaryIsbn13: string | null;
   householdsCount: number;
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -317,8 +320,35 @@ const catalogPageSize = ref(20);
 const catalogSearch = ref('');
 const catalogFilter = ref<'all' | 'no_cover' | 'no_series'>('all');
 const catalogCategory = ref('');
+const catalogSort = ref<AdminCatalogSortKey>('updated_desc');
 const catalogLoading = ref(false);
 const selectedBookIds = ref<string[]>([]);
+
+function getCatalogSortLabel(sort: AdminCatalogSortKey): string {
+  switch (sort) {
+    case 'created_desc':
+      return t('admin.catalogSort_created_desc');
+    case 'created_asc':
+      return t('admin.catalogSort_created_asc');
+    case 'publish_year_desc':
+      return t('admin.catalogSort_publish_year_desc');
+    case 'publish_year_asc':
+      return t('admin.catalogSort_publish_year_asc');
+    case 'category_asc':
+      return t('admin.catalogSort_category_asc');
+    case 'title_asc':
+      return t('admin.catalogSort_title_asc');
+    case 'title_desc':
+      return t('admin.catalogSort_title_desc');
+    case 'series_asc':
+      return t('admin.catalogSort_series_asc');
+    case 'households_desc':
+      return t('admin.catalogSort_households_desc');
+    case 'updated_desc':
+    default:
+      return t('admin.catalogSort_updated_desc');
+  }
+}
 
 const catalogTotalPages = computed(() => Math.max(1, Math.ceil(catalogTotal.value / catalogPageSize.value)));
 
@@ -329,6 +359,7 @@ async function loadCatalog(): Promise<void> {
     params.set('page', String(catalogPage.value));
     params.set('pageSize', String(catalogPageSize.value));
     params.set('filter', catalogFilter.value);
+    params.set('sort', catalogSort.value);
     if (catalogSearch.value.trim()) params.set('search', catalogSearch.value.trim());
     if (catalogCategory.value) params.set('category', catalogCategory.value);
     const res = await apiRequest<{
@@ -1339,6 +1370,16 @@ onMounted(() => {
           <option value="">{{ t('social.allCategories') }}</option>
           <option v-for="cat in BOOK_MAIN_CATEGORIES" :key="cat" :value="cat">{{ cat }}</option>
         </select>
+        <select
+          v-model="catalogSort"
+          class="ds-input admin-select"
+          :aria-label="t('admin.catalogSortAriaLabel')"
+          @change="catalogPage = 1; loadCatalog()"
+        >
+          <option v-for="sortKey in ADMIN_CATALOG_SORT_KEYS" :key="sortKey" :value="sortKey">
+            {{ getCatalogSortLabel(sortKey) }}
+          </option>
+        </select>
         <button type="submit" class="ds-btn ds-btn--primary">
           <Search :size="15" aria-hidden="true" />
           {{ t('app.search') }}
@@ -1389,7 +1430,11 @@ onMounted(() => {
                 {{ item.authors.join(', ') || t('app.unknownAuthor') }}
                 <template v-if="item.seriesName"> · {{ item.seriesName }}</template>
                 <template v-if="item.volumeNumber !== null"> #{{ item.volumeNumber }}</template>
+                <template v-if="item.publishYear"> · {{ item.publishYear }}</template>
                 <template v-if="item.primaryIsbn13"> · {{ item.primaryIsbn13 }}</template>
+                <template v-if="item.createdAt">
+                  · {{ t('admin.catalogAddedDateLabel', { date: formatShortDate(item.createdAt) }) }}
+                </template>
               </span>
               <div class="ds-chips">
                 <span class="ds-chip">{{ item.mainCategory }}</span>
