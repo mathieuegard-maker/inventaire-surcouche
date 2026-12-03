@@ -1563,6 +1563,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
               :book="entry.book"
               selectable
               :selected="burstSelectedSet.has(entry.book.id)"
+              :selection-mode="burstSelectedSet.size > 0"
               @toggle-select="(id) => scanStore.toggleBurstBookSelection(id)"
               @open="openBurstBook"
             />

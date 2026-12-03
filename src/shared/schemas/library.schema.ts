@@ -39,11 +39,18 @@ export type BatchGenresMode = z.infer<typeof batchGenresModeSchema>;
 
 export const batchGenresSchema = z
   .object({
-    bookIds: z.array(z.string().trim().min(1)).min(1).max(200),
+    bookIds: z.array(z.string().trim().min(1)).max(200).optional(),
+    seriesIds: z.array(z.string().trim().min(1)).max(100).optional(),
     mainCategory: bookMainCategorySchema.optional(),
     genres: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
     genresMode: batchGenresModeSchema.default('add')
   })
+  .refine(
+    (data) => (data.bookIds?.length ?? 0) > 0 || (data.seriesIds?.length ?? 0) > 0,
+    {
+      message: 'Sélectionnez au moins un ouvrage ou une série.'
+    }
+  )
   .refine(
     (data) =>
       data.mainCategory !== undefined ||

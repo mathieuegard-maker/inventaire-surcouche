@@ -10,10 +10,12 @@ const props = withDefaults(
     series: SeriesView;
     selectable?: boolean;
     selected?: boolean;
+    selectionMode?: boolean;
   }>(),
   {
     selectable: false,
-    selected: false
+    selected: false,
+    selectionMode: false
   }
 );
 
@@ -21,6 +23,14 @@ const emit = defineEmits<{
   (e: 'toggle-select', seriesId: string): void;
   (e: 'open', seriesId: string): void;
 }>();
+
+function handleCardClick(): void {
+  if (props.selectable && props.selectionMode) {
+    emit('toggle-select', props.series.id);
+    return;
+  }
+  emit('open', props.series.id);
+}
 
 const progressPercent = computed(() => {
   const total = Math.max(1, props.series.knownVolumesCount);
@@ -34,7 +44,7 @@ const authorMeta = computed(() => formatCompactAuthors(props.series.primaryAutho
   <article
     class="series-card"
     :class="{ 'series-card--selected': selected }"
-    @click="emit('open', series.id)"
+    @click="handleCardClick"
   >
     <label v-if="selectable" class="series-card__select" @click.stop>
       <input

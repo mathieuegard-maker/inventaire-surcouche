@@ -23,7 +23,7 @@ const authStore = useAuthStore();
 const uiStore = useUiStore();
 
 const state = libraryStore.wishlistState;
-const selectedIds = ref<Set<string>>(new Set());
+const selectedIds = computed(() => new Set(state.selectedBookIds));
 const deleteModalOpen = ref(false);
 const genreModalOpen = ref(false);
 const modalBusy = ref(false);
@@ -111,26 +111,26 @@ const selectedBooks = computed(() =>
 );
 
 function toggleSelect(bookId: string): void {
-  const next = new Set(selectedIds.value);
+  const next = new Set(state.selectedBookIds);
   if (next.has(bookId)) next.delete(bookId);
   else next.add(bookId);
-  selectedIds.value = next;
+  state.selectedBookIds = Array.from(next);
 }
 
 function toggleSelectAllPage(): void {
   const pageIds = paginatedWished.value.map((b) => b.id);
   const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.value.has(id));
-  const next = new Set(selectedIds.value);
+  const next = new Set(state.selectedBookIds);
   if (allSelected) {
     for (const id of pageIds) next.delete(id);
   } else {
     for (const id of pageIds) next.add(id);
   }
-  selectedIds.value = next;
+  state.selectedBookIds = Array.from(next);
 }
 
 function clearSelection(): void {
-  selectedIds.value = new Set();
+  state.selectedBookIds = [];
 }
 
 async function handleBatchAction(action: BatchActionType): Promise<void> {
@@ -240,6 +240,7 @@ onBeforeUnmount(() => {
               selectable
               show-wished-by
               :selected="selectedIds.has(book.id)"
+              :selection-mode="selectedIds.size > 0"
               @toggle-select="toggleSelect"
               @open="openBook"
             />
@@ -257,6 +258,7 @@ onBeforeUnmount(() => {
             selectable
             show-wished-by
             :selected="selectedIds.has(book.id)"
+            :selection-mode="selectedIds.size > 0"
             @toggle-select="toggleSelect"
             @open="openBook"
           />

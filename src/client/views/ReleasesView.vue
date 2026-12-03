@@ -44,7 +44,7 @@ const filters = ref<CompositeListFilters>(createEmptyListFilters());
 const sortBy = ref<'dateDesc' | 'dateAsc' | 'alphaAsc' | 'alphaDesc'>('dateDesc');
 const page = ref(1);
 const pageSize = ref(20);
-const selectedBookIds = ref<Set<string>>(new Set());
+const selectedBookIds = computed(() => new Set(libraryStore.releasesSelectedBookIds));
 let fallbackPollTimer: ReturnType<typeof setInterval> | null = null;
 
 const activeCheckJob = computed(() => jobsStore.activeReleasesCheckJob);
@@ -195,7 +195,7 @@ async function dismissOne(alertId: string): Promise<void> {
 async function dismissAll(): Promise<void> {
   await apiRequest('/api/releases/dismiss', { method: 'POST', body: { all: true } });
   alerts.value = [];
-  selectedBookIds.value = new Set();
+  libraryStore.releasesSelectedBookIds = [];
   syncUnreadCount(0);
   uiStore.pushToast(t('releases.dismissedToast'), 'info');
 }
@@ -239,22 +239,22 @@ const selectedBooks = computed(() =>
 );
 
 function toggleSelect(bookId: string): void {
-  const next = new Set(selectedBookIds.value);
+  const next = new Set(libraryStore.releasesSelectedBookIds);
   if (next.has(bookId)) next.delete(bookId);
   else next.add(bookId);
-  selectedBookIds.value = next;
+  libraryStore.releasesSelectedBookIds = Array.from(next);
 }
 
 function toggleSelectAllPage(): void {
   const pageIds = paginatedAlerts.value.map((a) => a.book.id);
   const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedBookIds.value.has(id));
-  const next = new Set(selectedBookIds.value);
+  const next = new Set(libraryStore.releasesSelectedBookIds);
   if (allSelected) {
     for (const id of pageIds) next.delete(id);
   } else {
     for (const id of pageIds) next.add(id);
   }
-  selectedBookIds.value = next;
+  libraryStore.releasesSelectedBookIds = Array.from(next);
 }
 
 async function handleBatchAction(action: BatchActionType): Promise<void> {
@@ -265,7 +265,7 @@ async function handleBatchAction(action: BatchActionType): Promise<void> {
       bookIds: eligible.map((b) => b.id),
       status: action === 'ADD_OWNED' ? 'owned' : 'wish'
     });
-    selectedBookIds.value = new Set();
+    libraryStore.releasesSelectedBookIds = [];
     uiStore.pushToast(t('batch.statusUpdatedToast'), 'success');
     await loadAlerts();
   }
@@ -357,6 +357,7 @@ onBeforeUnmount(() => {
         :book="alert.book"
         selectable
         :selected="selectedBookIds.has(alert.book.id)"
+        :selection-mode="selectedBookIds.size > 0"
         @toggle-select="toggleSelect"
         @open="openBook"
       >
@@ -381,7 +382,7 @@ onBeforeUnmount(() => {
       :selected-books="selectedBooks"
       @action="handleBatchAction"
       @open-genres="() => undefined"
-      @clear="selectedBookIds = new Set()"
+      @clear="libraryStore.releasesSelectedBookIds = []"
     />
   </section>
 </template>

@@ -450,5 +450,40 @@ describe('Jalon 3 — Sync Offline (PUSH -> PULL LWW), Prêts & Actions par Lot'
     // 6. Étanchéité stricte Couche 3 ≠ Catalogue Central : books.main_category reste 'BD'
     const centralRow = db.get<{ main_category: string }>('SELECT main_category FROM books WHERE id = ?', [b1]);
     expect(centralRow?.main_category).toBe('BD');
+
+    // 7. Mise à jour de toute une série d'un seul coup via seriesIds (tomes catalogue + tome rattaché Couche 3)
+    const now = new Date().toISOString();
+    db.run(
+      `INSERT INTO series (id, canonical_name, normalized_key, created_at, updated_at)
+       VALUES ('ser_batch_1', 'Guide Nature', 'guide nature', ?, ?)`,
+      [now, now]
+    );
+    db.run('UPDATE books SET series_id = ? WHERE id IN (?, ?)', ['ser_batch_1', b1, b2]);
+
+    const seriesBatchRes = await appCtx.app.request('/api/library/books/batch-genres', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({
+        seriesIds: ['ser_batch_1'],
+        mainCategory: 'Essai',
+        genres: ['Nature'],
+        genresMode: 'add'
+      })
+    });
+    expect(seriesBatchRes.status).toBe(200);
+    const seriesBatchBody = (await seriesBatchRes.json()) as { updatedCount: number };
+    expect(seriesBatchBody.updatedCount).toBe(2);
+
+    const pull3 = await appCtx.app.request('/api/sync/pull', { headers: { cookie } });
+    const pull3Body = (await pull3.json()) as {
+      books: Array<{ id: string; mainCategory: string; genres: string[] }>;
+    };
+    const byId3 = new Map(pull3Body.books.map((b) => [b.id, b]));
+    expect(byId3.get(b1)?.mainCategory).toBe('Essai');
+    expect(byId3.get(b1)?.genres).toContain('Nature');
+    expect(byId3.get(b2)?.mainCategory).toBe('Essai');
+    expect(byId3.get(b2)?.genres).toContain('Nature');
+    // b3 (hors série) reste inchangé
+    expect(byId3.get(b3)?.mainCategory).toBe('Jeunesse');
   });
 });

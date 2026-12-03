@@ -11,11 +11,13 @@ const props = withDefaults(
     book: BookView;
     selectable?: boolean;
     selected?: boolean;
+    selectionMode?: boolean;
     showWishedBy?: boolean;
   }>(),
   {
     selectable: false,
     selected: false,
+    selectionMode: false,
     showWishedBy: false
   }
 );
@@ -24,6 +26,14 @@ const emit = defineEmits<{
   (e: 'toggle-select', bookId: string): void;
   (e: 'open', bookId: string): void;
 }>();
+
+function handleMainClick(): void {
+  if (props.selectable && props.selectionMode) {
+    emit('toggle-select', props.book.id);
+    return;
+  }
+  emit('open', props.book.id);
+}
 
 const authorMeta = computed(() =>
   formatCompactAuthors(props.book.authors, t('app.unknownAuthor'), 2)
@@ -54,7 +64,7 @@ const volumeBadge = computed(() => {
       />
     </label>
 
-    <div class="book-card__main" @click="emit('open', book.id)">
+    <div class="book-card__main" @click="handleMainClick">
       <div class="book-card__cover">
         <img
           v-if="book.coverUrl"
@@ -87,7 +97,7 @@ const volumeBadge = computed(() => {
 
         <h3 class="book-card__title">{{ book.title }}</h3>
         <router-link
-          v-if="book.seriesName && book.seriesId"
+          v-if="book.seriesName && book.seriesId && !(selectable && selectionMode)"
           :to="`/series/${encodeURIComponent(book.seriesId)}`"
           class="book-card__series book-card__series--link"
           @click.stop

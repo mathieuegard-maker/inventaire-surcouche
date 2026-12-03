@@ -10,7 +10,8 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
-  Split
+  Split,
+  Tags
 } from '@lucide/vue';
 import BookCard from '../components/books/BookCard.vue';
 import type { BookCreateFormInitial } from '../components/books/BookCreateForm.vue';
@@ -98,7 +99,26 @@ const filterMode = ref<'all' | 'owned' | 'unowned'>('all');
 const filters = ref<CompositeListFilters>(createEmptyListFilters());
 const page = ref(1);
 const pageSize = ref(20);
-const selectedIds = ref<Set<string>>(new Set());
+const selectedIds = computed(() => new Set(libraryStore.seriesSelectedBookIds[currentSeriesId.value] ?? []));
+
+function setSeriesSelection(next: Set<string>): void {
+  const sid = currentSeriesId.value;
+  if (!sid) return;
+  if (next.size === 0) {
+    const copy = { ...libraryStore.seriesSelectedBookIds };
+    delete copy[sid];
+    libraryStore.seriesSelectedBookIds = copy;
+  } else {
+    libraryStore.seriesSelectedBookIds = {
+      ...libraryStore.seriesSelectedBookIds,
+      [sid]: Array.from(next)
+    };
+  }
+}
+
+function clearSelection(): void {
+  setSeriesSelection(new Set());
+}
 
 const actionsMenuOpen = ref(false);
 const actionsMenuRef = ref<HTMLElement | null>(null);
@@ -108,6 +128,7 @@ const excludeConfirmOpen = ref(false);
 const deleteOpen = ref(false);
 const lendOpen = ref(false);
 const genreOpen = ref(false);
+const wholeSeriesGenreMode = ref(false);
 const attachOpen = ref(false);
 const mergeBooksModalOpen = ref(false);
 const mergeEntireMode = ref(false);
@@ -142,12 +163,24 @@ function openMergeWholeSeries(): void {
   attachOpen.value = true;
 }
 
+function openWholeSeriesGenres(): void {
+  actionsMenuOpen.value = false;
+  wholeSeriesGenreMode.value = true;
+  genreOpen.value = true;
+}
+
+function openSelectedGenres(): void {
+  wholeSeriesGenreMode.value = false;
+  genreOpen.value = true;
+}
+
 function openAttachSelected(): void {
   mergeEntireMode.value = false;
   attachOpen.value = true;
 }
 
 async function handleSeriesAttached(targetSeriesId: string): Promise<void> {
+  clearSelection();
   if (mergeEntireMode.value && targetSeriesId && targetSeriesId !== series.value?.id) {
     await router.replace(`/series/${encodeURIComponent(targetSeriesId)}`);
     return;
@@ -167,7 +200,6 @@ async function loadSeries(options?: { silent?: boolean }): Promise<void> {
     silentReloadInFlight = true;
   } else {
     loading.value = true;
-    selectedIds.value = new Set();
     page.value = 1;
   }
   try {
@@ -473,7 +505,7 @@ async function handleVolumeCreated(): Promise<void> {
 }
 
 async function handleBooksMerged(): Promise<void> {
-  selectedIds.value = new Set();
+  clearSelection();
   await loadSeries();
 }
 
@@ -519,7 +551,7 @@ function toggleSelect(bookId: string): void {
   const next = new Set(selectedIds.value);
   if (next.has(bookId)) next.delete(bookId);
   else next.add(bookId);
-  selectedIds.value = next;
+  setSeriesSelection(next);
 }
 
 function toggleSelectAllPage(): void {
@@ -531,7 +563,7 @@ function toggleSelectAllPage(): void {
   } else {
     for (const id of pageIds) next.add(id);
   }
-  selectedIds.value = next;
+  setSeriesSelection(next);
 }
 
 async function handleExpandNow(): Promise<void> {
@@ -575,6 +607,7 @@ async function confirmExcludeSelected(): Promise<void> {
       }
     );
     excludeConfirmOpen.value = false;
+    clearSelection();
     uiStore.pushToast(t('series.excludedSuccessToast', { count: res.excludedCount }), 'info');
     await loadSeries();
     await libraryStore.syncNow();
@@ -598,12 +631,14 @@ async function handleBatchAction(action: BatchActionType): Promise<void> {
   }
   if (action === 'RETURN') {
     await libraryStore.returnBooks(eligible.map((b) => b.id));
+    clearSelection();
     uiStore.pushToast(t('loans.returnedToast'), 'success');
     await loadSeries();
     return;
   }
   const targetStatus = action === 'ADD_OWNED' ? 'owned' : 'wish';
   await libraryStore.applyBatchStatus({ bookIds: eligible.map((b) => b.id), status: targetStatus });
+  clearSelection();
   uiStore.pushToast(t('batch.statusUpdatedToast'), 'success');
   await loadSeries();
 }
@@ -620,6 +655,7 @@ async function confirmDelete(payload: {
       lentDecisions: payload.lentDecisions
     });
     deleteOpen.value = false;
+    clearSelection();
     await loadSeries();
     uiStore.pushToast(t('batch.statusUpdatedToast'), 'success');
   } finally {
@@ -638,6 +674,7 @@ async function confirmLend(payload: { borrowerName: string; notes?: string }): P
       notes: payload.notes
     });
     lendOpen.value = false;
+    clearSelection();
     await loadSeries();
     uiStore.pushToast(t('loans.lentToast', { name: payload.borrowerName }), 'success');
   } finally {
@@ -656,12 +693,28 @@ function openIntegralBook(bookId: string): void {
 }
 
 async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
+  if (wholeSeriesGenreMode.value) {
+    if (!series.value) return;
+    modalBusy.value = true;
+    try {
+      const res = await libraryStore.applyBatchGenres({ seriesIds: [series.value.id], ...payload });
+      genreOpen.value = false;
+      wholeSeriesGenreMode.value = false;
+      await loadSeries();
+      uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
+    } finally {
+      modalBusy.value = false;
+    }
+    return;
+  }
+
   const ids = selectedBooks.value.map((b) => b.id);
   if (ids.length === 0) return;
   modalBusy.value = true;
   try {
     const res = await libraryStore.applyBatchGenres({ bookIds: ids, ...payload });
     genreOpen.value = false;
+    clearSelection();
     await loadSeries();
     uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
   } finally {
@@ -712,6 +765,16 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
               >
                 <span>{{ expanding ? t('app.loading') : series.isCompleteExpanded ? t('series.refreshSeriesBtn') : t('series.enrichNowBtn') }}</span>
                 <RefreshCw :size="15" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                class="ds-menu-item"
+                role="menuitem"
+                @click="openWholeSeriesGenres"
+              >
+                <span>{{ t('series.editGenresWholeSeriesBtn') }}</span>
+                <Tags :size="15" aria-hidden="true" />
               </button>
 
               <button
@@ -845,6 +908,7 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
           :book="book"
           selectable
           :selected="selectedIds.has(book.id)"
+          :selection-mode="selectedIds.size > 0"
           @toggle-select="toggleSelect"
           @open="openSeriesBook"
         />
@@ -897,6 +961,7 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
               :book="intBook"
               selectable
               :selected="selectedIds.has(intBook.id)"
+              :selection-mode="selectedIds.size > 0"
               @toggle-select="toggleSelect"
               @open="openIntegralBook"
             />
@@ -910,11 +975,11 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
         show-exclude-series
         show-merge-books
         @action="handleBatchAction"
-        @open-genres="genreOpen = true"
+        @open-genres="openSelectedGenres"
         @open-attach-series="openAttachSelected"
         @open-merge-books="mergeBooksModalOpen = true"
         @exclude-series="excludeConfirmOpen = true"
-        @clear="selectedIds = new Set()"
+        @clear="clearSelection"
       />
 
       <MergeBooksModal
@@ -989,10 +1054,15 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
 
       <BatchGenreModal
         :open="genreOpen"
-        :book-count="selectedBooks.length"
+        :book-count="wholeSeriesGenreMode ? books.length : selectedBooks.length"
+        :title-override="
+          wholeSeriesGenreMode && series
+            ? t('series.genresModalWholeSeriesTitle', { name: series.canonicalName, count: books.length })
+            : undefined
+        "
         :default-genres="authStore.profile?.defaultGenres ?? []"
         :busy="modalBusy"
-        @close="genreOpen = false"
+        @close="genreOpen = false; wholeSeriesGenreMode = false"
         @confirm="confirmGenres"
         @add-default-genre="(g) => authStore.updateDefaultGenres('add', g)"
       />

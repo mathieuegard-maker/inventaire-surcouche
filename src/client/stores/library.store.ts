@@ -50,6 +50,8 @@ export interface CollectionViewMemory {
   page: number;
   pageSize: number;
   scrollY: number;
+  selectedBookIds: string[];
+  selectedSeriesIds: string[];
 }
 
 export interface WishlistViewMemory {
@@ -58,6 +60,7 @@ export interface WishlistViewMemory {
   page: number;
   pageSize: number;
   scrollY: number;
+  selectedBookIds: string[];
 }
 
 export interface LoansViewMemory {
@@ -66,6 +69,7 @@ export interface LoansViewMemory {
   page: number;
   pageSize: number;
   scrollY: number;
+  selectedBookIds: string[];
 }
 
 function makeOpId(): string {
@@ -97,14 +101,16 @@ export const useLibraryStore = defineStore('library', () => {
     navBookIds.value = [];
   }
 
-  // Mémoire d'état par vue (filtres composites, tris, pagination 20/50/100, scroll)
+  // Mémoire d'état par vue (filtres composites, tris, pagination 20/50/100, scroll, sélections multiples)
   const collectionState = ref<CollectionViewMemory>({
     tab: 'books',
     filters: createEmptyListFilters(),
     sortBy: 'date',
     page: 1,
     pageSize: 20,
-    scrollY: 0
+    scrollY: 0,
+    selectedBookIds: [],
+    selectedSeriesIds: []
   });
 
   const wishlistState = ref<WishlistViewMemory>({
@@ -112,7 +118,8 @@ export const useLibraryStore = defineStore('library', () => {
     sortBy: 'alpha',
     page: 1,
     pageSize: 20,
-    scrollY: 0
+    scrollY: 0,
+    selectedBookIds: []
   });
 
   const loansState = ref<LoansViewMemory>({
@@ -120,8 +127,13 @@ export const useLibraryStore = defineStore('library', () => {
     filters: createEmptyListFilters(),
     page: 1,
     pageSize: 20,
-    scrollY: 0
+    scrollY: 0,
+    selectedBookIds: []
   });
+
+  const releasesSelectedBookIds = ref<string[]>([]);
+  const seriesSelectedBookIds = ref<Record<string, string[]>>({});
+  const authorSelectedBookIds = ref<Record<string, string[]>>({});
 
   // Getters dérivés
   const ownedBooks = computed(() => books.value.filter((b) => b.ownershipStatus === 'owned'));
@@ -270,7 +282,8 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   async function applyBatchGenres(input: {
-    bookIds: string[];
+    bookIds?: string[];
+    seriesIds?: string[];
     mainCategory?: BookMainCategory;
     genres?: string[];
     genresMode?: 'add' | 'replace' | 'remove';
@@ -278,7 +291,8 @@ export const useLibraryStore = defineStore('library', () => {
     const res = await apiRequest<{ ok: true; updatedCount: number }>('/api/library/books/batch-genres', {
       method: 'POST',
       body: {
-        bookIds: input.bookIds,
+        ...(input.bookIds && input.bookIds.length > 0 ? { bookIds: input.bookIds } : {}),
+        ...(input.seriesIds && input.seriesIds.length > 0 ? { seriesIds: input.seriesIds } : {}),
         ...(input.mainCategory ? { mainCategory: input.mainCategory } : {}),
         ...(input.genres !== undefined ? { genres: input.genres } : {}),
         ...(input.genresMode ? { genresMode: input.genresMode } : {})
@@ -392,6 +406,13 @@ export const useLibraryStore = defineStore('library', () => {
     pendingOfflineScans.value = [];
     outboxCount.value = 0;
     lastSyncAt.value = null;
+    collectionState.value.selectedBookIds = [];
+    collectionState.value.selectedSeriesIds = [];
+    wishlistState.value.selectedBookIds = [];
+    loansState.value.selectedBookIds = [];
+    releasesSelectedBookIds.value = [];
+    seriesSelectedBookIds.value = {};
+    authorSelectedBookIds.value = {};
   }
 
   // ==================== FICHE LIVRE, COUCHES 3, COUVERTURES, LECTURE & CRÉATION MANUELLE ====================
@@ -725,6 +746,9 @@ export const useLibraryStore = defineStore('library', () => {
     collectionState,
     wishlistState,
     loansState,
+    releasesSelectedBookIds,
+    seriesSelectedBookIds,
+    authorSelectedBookIds,
     ownedBooks,
     wishedBooks,
     lentBooks,

@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { GitMerge } from '@lucide/vue';
+import { GitMerge, Tags } from '@lucide/vue';
 import BookCard from '../components/books/BookCard.vue';
 import SeriesCard from '../components/books/SeriesCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
@@ -35,11 +35,12 @@ const authStore = useAuthStore();
 const uiStore = useUiStore();
 
 const state = libraryStore.collectionState;
-const selectedIds = ref<Set<string>>(new Set());
-const selectedSeriesIds = ref<Set<string>>(new Set());
+const selectedIds = computed(() => new Set(state.selectedBookIds));
+const selectedSeriesIds = computed(() => new Set(state.selectedSeriesIds));
 const deleteModalOpen = ref(false);
 const lendModalOpen = ref(false);
 const genreModalOpen = ref(false);
+const seriesGenreModalOpen = ref(false);
 const mergeSeriesModalOpen = ref(false);
 const mergeBooksModalOpen = ref(false);
 const modalBusy = ref(false);
@@ -202,37 +203,50 @@ const selectedSeries = computed(() =>
 );
 
 function toggleSelect(bookId: string): void {
-  const next = new Set(selectedIds.value);
+  const next = new Set(state.selectedBookIds);
   if (next.has(bookId)) next.delete(bookId);
   else next.add(bookId);
-  selectedIds.value = next;
+  state.selectedBookIds = Array.from(next);
 }
 
 function toggleSelectSeries(seriesId: string): void {
-  const next = new Set(selectedSeriesIds.value);
+  const next = new Set(state.selectedSeriesIds);
   if (next.has(seriesId)) next.delete(seriesId);
   else next.add(seriesId);
-  selectedSeriesIds.value = next;
+  state.selectedSeriesIds = Array.from(next);
 }
 
 function clearSeriesSelection(): void {
-  selectedSeriesIds.value = new Set();
+  state.selectedSeriesIds = [];
 }
 
 function toggleSelectAllPage(): void {
+  if (state.tab === 'series') {
+    const pageSeriesIds = paginatedSeries.value.map((s) => s.id);
+    const allSelected = pageSeriesIds.length > 0 && pageSeriesIds.every((id) => selectedSeriesIds.value.has(id));
+    const next = new Set(state.selectedSeriesIds);
+    if (allSelected) {
+      for (const id of pageSeriesIds) next.delete(id);
+    } else {
+      for (const id of pageSeriesIds) next.add(id);
+    }
+    state.selectedSeriesIds = Array.from(next);
+    return;
+  }
+
   const pageIds = paginatedBooks.value.map((b) => b.id);
   const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.value.has(id));
-  const next = new Set(selectedIds.value);
+  const next = new Set(state.selectedBookIds);
   if (allSelected) {
     for (const id of pageIds) next.delete(id);
   } else {
     for (const id of pageIds) next.add(id);
   }
-  selectedIds.value = next;
+  state.selectedBookIds = Array.from(next);
 }
 
 function clearSelection(): void {
-  selectedIds.value = new Set();
+  state.selectedBookIds = [];
 }
 
 async function handleBatchAction(action: BatchActionType): Promise<void> {
@@ -304,6 +318,21 @@ async function confirmLend(payload: { borrowerName: string; notes?: string }): P
 }
 
 async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
+  if (seriesGenreModalOpen.value) {
+    const sids = selectedSeries.value.map((s) => s.id);
+    if (sids.length === 0) return;
+    modalBusy.value = true;
+    try {
+      const res = await libraryStore.applyBatchGenres({ seriesIds: sids, ...payload });
+      seriesGenreModalOpen.value = false;
+      clearSeriesSelection();
+      uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
+    } finally {
+      modalBusy.value = false;
+    }
+    return;
+  }
+
   const ids = selectedBooks.value.map((b) => b.id);
   if (ids.length === 0) return;
   modalBusy.value = true;
@@ -389,7 +418,7 @@ onBeforeUnmount(() => {
       :enabled-facets="enabledFacets"
       :sort-value="state.sortBy"
       :sort-options="sortOptions"
-      :show-select-all="state.tab !== 'series' && paginatedBooks.length > 0"
+      :show-select-all="state.tab === 'series' ? paginatedSeries.length > 0 : paginatedBooks.length > 0"
       @update:filters="(next) => (state.filters = next)"
       @update:sort-value="(v) => (state.sortBy = v as 'date' | 'alpha' | 'author')"
       @select-all="toggleSelectAllPage"
@@ -407,6 +436,7 @@ onBeforeUnmount(() => {
           :series="ser"
           selectable
           :selected="selectedSeriesIds.has(ser.id)"
+          :selection-mode="selectedSeriesIds.size > 0"
           @toggle-select="toggleSelectSeries"
           @open="(id) => router.push(`/series/${encodeURIComponent(id)}`)"
         />
@@ -425,6 +455,7 @@ onBeforeUnmount(() => {
           :book="book"
           selectable
           :selected="selectedIds.has(book.id)"
+          :selection-mode="selectedIds.size > 0"
           @toggle-select="toggleSelect"
           @open="openBook"
         />
@@ -446,11 +477,17 @@ onBeforeUnmount(() => {
       @clear="clearSeriesSelection"
     >
       <template #actions>
-        <span v-if="selectedSeries.length < 2" class="ds-text-muted collection-merge-hint">
-          {{ t('series.mergeSelectMoreHint') }}
-        </span>
         <button
-          v-else
+          type="button"
+          class="ds-btn ds-btn--sm"
+          :class="{ 'ds-btn--primary': selectedSeries.length < 2 }"
+          @click="seriesGenreModalOpen = true"
+        >
+          <Tags :size="15" aria-hidden="true" />
+          <span>{{ `${t('batch.addGenre')} (${selectedSeries.length})` }}</span>
+        </button>
+        <button
+          v-if="selectedSeries.length >= 2"
           type="button"
           class="ds-btn ds-btn--primary ds-btn--sm"
           @click="mergeSeriesModalOpen = true"
@@ -503,11 +540,16 @@ onBeforeUnmount(() => {
     />
 
     <BatchGenreModal
-      :open="genreModalOpen"
+      :open="genreModalOpen || seriesGenreModalOpen"
       :book-count="selectedBooks.length"
+      :title-override="
+        seriesGenreModalOpen
+          ? t('series.genresModalSelectedSeriesTitle', { count: selectedSeries.length })
+          : undefined
+      "
       :default-genres="authStore.profile?.defaultGenres ?? []"
       :busy="modalBusy"
-      @close="genreModalOpen = false"
+      @close="genreModalOpen = false; seriesGenreModalOpen = false"
       @confirm="confirmGenres"
       @add-default-genre="handleAddDefaultGenre"
     />

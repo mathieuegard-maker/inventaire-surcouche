@@ -58,7 +58,29 @@ const books = ref<BookView[]>([]);
 const externalSeries = ref<AuthorExternalSeriesHit[]>([]);
 const externalBooks = ref<AuthorExternalBookHit[]>([]);
 const filters = ref<CompositeListFilters>(createEmptyListFilters());
-const selectedIds = ref<Set<string>>(new Set());
+const authorSelectionKey = computed(() =>
+  normalizeTextKey(typeof route.params.name === 'string' ? decodeURIComponent(route.params.name) : authorName.value)
+);
+const selectedIds = computed(() => new Set(libraryStore.authorSelectedBookIds[authorSelectionKey.value] ?? []));
+
+function setAuthorSelection(next: Set<string>): void {
+  const key = authorSelectionKey.value;
+  if (!key) return;
+  if (next.size === 0) {
+    const copy = { ...libraryStore.authorSelectedBookIds };
+    delete copy[key];
+    libraryStore.authorSelectedBookIds = copy;
+  } else {
+    libraryStore.authorSelectedBookIds = {
+      ...libraryStore.authorSelectedBookIds,
+      [key]: Array.from(next)
+    };
+  }
+}
+
+function clearSelection(): void {
+  setAuthorSelection(new Set());
+}
 
 const deleteOpen = ref(false);
 const lendOpen = ref(false);
@@ -72,7 +94,6 @@ async function loadAuthor(): Promise<void> {
   if (!raw) return;
   authorName.value = raw;
   loading.value = true;
-  selectedIds.value = new Set();
   try {
     const res = await apiRequest<{
       ok: true;
@@ -167,7 +188,7 @@ function toggleSelect(bookId: string): void {
   const next = new Set(selectedIds.value);
   if (next.has(bookId)) next.delete(bookId);
   else next.add(bookId);
-  selectedIds.value = next;
+  setAuthorSelection(next);
 }
 
 async function importExternalIsbn(isbn13: string, openSeriesIfAvailable: boolean): Promise<void> {
@@ -211,6 +232,7 @@ async function handleBatchAction(action: BatchActionType): Promise<void> {
   }
   if (action === 'RETURN') {
     await libraryStore.returnBooks(eligible.map((b) => b.id));
+    clearSelection();
     uiStore.pushToast(t('loans.returnedToast'), 'success');
     await loadAuthor();
     return;
@@ -219,6 +241,7 @@ async function handleBatchAction(action: BatchActionType): Promise<void> {
     bookIds: eligible.map((b) => b.id),
     status: action === 'ADD_OWNED' ? 'owned' : 'wish'
   });
+  clearSelection();
   uiStore.pushToast(t('batch.statusUpdatedToast'), 'success');
   await loadAuthor();
 }
@@ -235,6 +258,7 @@ async function confirmDelete(payload: {
       lentDecisions: payload.lentDecisions
     });
     deleteOpen.value = false;
+    clearSelection();
     await loadAuthor();
     uiStore.pushToast(t('batch.statusUpdatedToast'), 'success');
   } finally {
@@ -253,6 +277,7 @@ async function confirmLend(payload: { borrowerName: string; notes?: string }): P
       notes: payload.notes
     });
     lendOpen.value = false;
+    clearSelection();
     await loadAuthor();
     uiStore.pushToast(t('loans.lentToast', { name: payload.borrowerName }), 'success');
   } finally {
@@ -272,6 +297,7 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
   try {
     const res = await libraryStore.applyBatchGenres({ bookIds: ids, ...payload });
     genreOpen.value = false;
+    clearSelection();
     await loadAuthor();
     uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
   } finally {
@@ -322,6 +348,7 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
               :book="book"
               selectable
               :selected="selectedIds.has(book.id)"
+              :selection-mode="selectedIds.size > 0"
               @toggle-select="toggleSelect"
               @open="(id) => openAuthorBook(id, ownedStandaloneBooks)"
             />
@@ -378,6 +405,7 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
               :book="book"
               selectable
               :selected="selectedIds.has(book.id)"
+              :selection-mode="selectedIds.size > 0"
               @toggle-select="toggleSelect"
               @open="(id) => openAuthorBook(id, otherLocalStandaloneBooks)"
             />
@@ -412,7 +440,7 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
       :selected-books="selectedBooks"
       @action="handleBatchAction"
       @open-genres="genreOpen = true"
-      @clear="selectedIds = new Set()"
+      @clear="clearSelection"
     />
 
     <ConfirmDeleteModal

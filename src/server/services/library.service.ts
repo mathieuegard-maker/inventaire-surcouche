@@ -487,11 +487,13 @@ export class LibraryService {
 
   /**
    * Modifie par lot en Couche 3 (`overrides_json`) le Genre principal (`mainCategory`)
-   * et/ou les genres secondaires (`genres`, modes 'add' | 'replace' | 'remove') sur la sélection.
+   * et/ou les genres secondaires (`genres`, modes 'add' | 'replace' | 'remove') sur une sélection
+   * de livres (`bookIds`) et/ou de séries entières (`seriesIds`).
    */
   applyBatchGenres(input: {
     libraryId: string;
-    bookIds: string[];
+    bookIds?: string[];
+    seriesIds?: string[];
     mainCategory?: BookMainCategory;
     genres?: string[];
     genresMode?: 'add' | 'replace' | 'remove';
@@ -507,10 +509,41 @@ export class LibraryService {
       return { updatedCount: 0 };
     }
 
+    const targetBookIds = new Set<string>(input.bookIds ?? []);
+    const targetSeriesSet = new Set<string>((input.seriesIds ?? []).map((s) => s.trim()).filter(Boolean));
+
+    if (targetSeriesSet.size > 0) {
+      // 1. Tous les tomes rattachés à ces séries dans le Catalogue Central (hors exclusions/réaffectations Couche 3)
+      for (const sid of targetSeriesSet) {
+        const seriesBooks = this.catalogRepo.listBooksBySeriesId(sid);
+        for (const b of seriesBooks) {
+          const libRow = this.libraryRepo.findLibraryBook(input.libraryId, b.id);
+          const ov = parseOverrides(libRow?.overrides_json);
+          if (ov.oneShotForced) continue;
+          if (ov.hiddenSeriesIds?.includes(sid)) continue;
+          if (ov.seriesId !== undefined && ov.seriesId !== sid) continue;
+          targetBookIds.add(b.id);
+        }
+      }
+      // 2. Tous les tomes rattachés manuellement en Couche 3 à l'une de ces séries dans ce foyer
+      const allLibRows = this.libraryRepo.listLibraryBooks(input.libraryId);
+      for (const lr of allLibRows) {
+        const ov = parseOverrides(lr.overrides_json);
+        if (ov.oneShotForced) continue;
+        if (ov.seriesId && targetSeriesSet.has(ov.seriesId)) {
+          targetBookIds.add(lr.book_id);
+        }
+      }
+    }
+
+    if (targetBookIds.size === 0) {
+      return { updatedCount: 0 };
+    }
+
     let updatedCount = 0;
 
     this.db.transaction(() => {
-      for (const bookId of input.bookIds) {
+      for (const bookId of targetBookIds) {
         const bookRow = this.catalogRepo.findAccessibleBookById(bookId, input.libraryId);
         if (!bookRow) continue;
 

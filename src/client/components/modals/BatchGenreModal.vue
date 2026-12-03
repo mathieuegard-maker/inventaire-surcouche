@@ -16,6 +16,7 @@ export interface BatchGenresSubmitPayload {
 const props = defineProps<{
   open: boolean;
   bookCount: number;
+  titleOverride?: string;
   defaultGenres: string[];
   busy?: boolean;
 }>();
@@ -71,7 +72,7 @@ function handleConfirm(): void {
 <template>
   <BaseModal
     :open="open"
-    :title="t('batch.genresModalTitle', { count: bookCount })"
+    :title="titleOverride || t('batch.genresModalTitle', { count: bookCount })"
     max-width="580px"
     @close="emit('close')"
   >
