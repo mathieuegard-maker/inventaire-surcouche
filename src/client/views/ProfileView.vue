@@ -27,6 +27,7 @@ import SupportConversationCard from '../components/contact/SupportConversationCa
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
 import { apiDownloadFile, apiRequest, ApiClientError } from '../api/client';
+import { isExclusiveMainCategoryLabel } from '../../shared/bibliographic/category-classifier';
 import { t } from '../../shared/locales';
 import type {
   ContactThreadStatus,
@@ -220,6 +221,10 @@ onBeforeUnmount(() => {
 async function handleAddGenre(): Promise<void> {
   const clean = newGenreInput.value.trim();
   if (!clean) return;
+  if (isExclusiveMainCategoryLabel(clean)) {
+    uiStore.pushToast(t('profile.genresExclusiveMainCatHint', { genre: clean }), 'warning');
+    return;
+  }
   genresBusy.value = true;
   try {
     await authStore.updateDefaultGenres('add', clean);
@@ -334,6 +339,7 @@ interface LibraryStatsData {
     averageRating: number | null;
   };
   tops: {
+    mainCategories?: RankedStatItem[];
     genres: RankedStatItem[];
     authors: RankedStatItem[];
     series: RankedStatItem[];
@@ -381,6 +387,10 @@ async function triggerExport(format: 'csv' | 'json'): Promise<void> {
 
 function navigateToCollectionFilter(q: string): void {
   void router.push({ path: '/collection', query: { q } });
+}
+
+function navigateToCollectionMainCategory(category: string): void {
+  void router.push({ path: '/collection', query: { category } });
 }
 
 function navigateToCollectionGenre(genre: string): void {
@@ -1023,6 +1033,23 @@ onMounted(() => {
         </div>
 
         <div class="ds-grid-2">
+          <div class="ds-card ds-stack">
+            <h3>{{ t('profile.statsTopMainCategories') }}</h3>
+            <p v-if="!statsData.tops.mainCategories?.length" class="ds-text-muted">{{ t('profile.statsEmptySection') }}</p>
+            <div v-else class="ds-stack--sm">
+              <button
+                v-for="item in statsData.tops.mainCategories"
+                :key="item.label"
+                type="button"
+                class="ds-panel ds-row ds-row--between stats-rank-btn"
+                @click="navigateToCollectionMainCategory(item.label)"
+              >
+                <span>{{ item.label }}</span>
+                <span class="ds-badge">{{ item.count }}</span>
+              </button>
+            </div>
+          </div>
+
           <div class="ds-card ds-stack">
             <h3>{{ t('profile.statsTopGenres') }}</h3>
             <p v-if="statsData.tops.genres.length === 0" class="ds-text-muted">{{ t('profile.statsEmptySection') }}</p>

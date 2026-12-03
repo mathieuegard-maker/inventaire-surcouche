@@ -17,6 +17,7 @@ import {
   type ImportedBookRow
 } from '../../shared/bibliographic/collection-import.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
+import { sanitizeSecondaryGenres } from '../../shared/bibliographic/category-classifier';
 import {
   extractAuthorComparisonParts,
   hasStrongBidirectionalTitleMatchForVolumeShift,
@@ -756,26 +757,12 @@ export class CollectionImportService {
       if (rowMainCat) {
         overridesPatch.mainCategory = rowMainCat;
       }
-      if (rowMainCat || rowGenres.length > 0) {
+      if (rowGenres.length > 0) {
         const effectiveCat = rowMainCat ?? resolvedBook.mainCategory;
-        const oldMainCatKey = rowMainCat ? normalizeTextKey(resolvedBook.mainCategory) : '';
-        const mergedGenres: string[] = [];
-        const seenGenreKeys = new Set<string>();
-        const pushGenre = (g: string) => {
-          const k = normalizeTextKey(g);
-          if (!k || seenGenreKeys.has(k)) return;
-          seenGenreKeys.add(k);
-          mergedGenres.push(g);
-        };
-        pushGenre(effectiveCat);
-        for (const g of resolvedBook.genres) {
-          if (oldMainCatKey && normalizeTextKey(g) === oldMainCatKey && normalizeTextKey(effectiveCat) !== oldMainCatKey) {
-            continue;
-          }
-          pushGenre(g);
-        }
-        for (const g of rowGenres) pushGenre(g);
-        overridesPatch.genres = mergedGenres;
+        overridesPatch.genres = sanitizeSecondaryGenres(
+          [...resolvedBook.genres, ...rowGenres],
+          effectiveCat
+        );
       }
 
       // Préservation Couche 3 Foyer du titre réel du fichier quand la notice catalogue n'a qu'un titre générique

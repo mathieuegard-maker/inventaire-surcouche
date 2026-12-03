@@ -447,6 +447,14 @@ export class AdminService {
 
         const mergedLocked = Array.from(new Set([...parseJsonArray(existing.locked_fields_json), ...lockedToAdd]));
 
+        const effectiveMain = patch.mainCategory ?? existing.main_category;
+        const nextSubgenresJson =
+          patch.subgenres !== undefined
+            ? JSON.stringify(sanitizeSecondaryGenres(patch.subgenres, effectiveMain))
+            : patch.mainCategory !== undefined
+              ? JSON.stringify(sanitizeSecondaryGenres(parseJsonArray(existing.subgenres_json), effectiveMain))
+              : undefined;
+
         this.adminRepo.updateCatalogBookLocked(bookId, {
           title: patch.title !== undefined ? patch.title.trim() : undefined,
           normalizedTitle: patch.title !== undefined ? normalizeTextKey(patch.title) : undefined,
@@ -461,7 +469,7 @@ export class AdminService {
           publisher: patch.publisher,
           publishYear: patch.publishYear,
           mainCategory: patch.mainCategory,
-          subgenresJson: patch.subgenres !== undefined ? JSON.stringify(patch.subgenres) : undefined,
+          subgenresJson: nextSubgenresJson,
           coverKey: patch.coverKey,
           lockedFieldsJson: JSON.stringify(mergedLocked),
           updatedAt: now

@@ -29,6 +29,7 @@ export interface LibraryStatsPayload {
     averageRating: number | null;
   };
   tops: {
+    mainCategories: RankedStatItem[];
     genres: RankedStatItem[];
     authors: RankedStatItem[];
     series: RankedStatItem[];
@@ -72,6 +73,7 @@ export class StatsExportService {
       : owned.length;
 
     let totalPages = 0;
+    const mainCategoryCounts = new Map<string, number>();
     const genreCounts = new Map<string, number>();
     const authorCounts = new Map<string, number>();
     const seriesCounts = new Map<string, number>();
@@ -87,6 +89,9 @@ export class StatsExportService {
     for (const book of owned) {
       if (book.pageCount && book.pageCount > 0) totalPages += book.pageCount;
 
+      if (book.mainCategory) {
+        mainCategoryCounts.set(book.mainCategory, (mainCategoryCounts.get(book.mainCategory) ?? 0) + 1);
+      }
       for (const g of book.genres) {
         genreCounts.set(g, (genreCounts.get(g) ?? 0) + 1);
       }
@@ -143,6 +148,7 @@ export class StatsExportService {
         averageRating: ratedCount > 0 ? Math.round((ratingSum / ratedCount) * 10) / 10 : null
       },
       tops: {
+        mainCategories: topN(mainCategoryCounts, 10),
         genres: topN(genreCounts, 10),
         authors: topN(authorCounts, 10),
         series: topN(seriesCounts, 10),

@@ -1272,9 +1272,7 @@ export class LibraryService {
       });
 
       const effectiveCategory = input.mainCategory ?? classification.mainCategory;
-      const effectiveSubgenres = Array.from(
-        new Set(input.genres.filter((g) => g.toLowerCase() !== effectiveCategory.toLowerCase()))
-      );
+      const effectiveSubgenres = sanitizeSecondaryGenres(input.genres, effectiveCategory);
 
       const bookRow = existingByIsbn
         ? existingByIsbn

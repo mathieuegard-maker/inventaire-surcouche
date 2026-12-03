@@ -281,7 +281,11 @@ describe('Jalon 7 — Social anti-spoiler, Statistiques/Export & Administration 
       stats: {
         kpis: { ownedCount: number; wishedCount: number; totalPages: number };
         reading: { readCount: number; averageRating: number | null };
-        tops: { authors: Array<{ label: string; count: number }> };
+        tops: {
+          mainCategories: Array<{ label: string; count: number }>;
+          genres: Array<{ label: string; count: number }>;
+          authors: Array<{ label: string; count: number }>;
+        };
       };
     };
     expect(stats.kpis.ownedCount).toBe(1);
@@ -289,6 +293,8 @@ describe('Jalon 7 — Social anti-spoiler, Statistiques/Export & Administration 
     expect(stats.kpis.totalPages).toBe(540);
     expect(stats.reading.readCount).toBe(1);
     expect(stats.reading.averageRating).toBe(5);
+    expect(stats.tops.mainCategories.length).toBe(1);
+    expect(stats.tops.mainCategories[0]?.count).toBe(1);
     expect(stats.tops.authors[0]).toEqual({ label: 'Frank Herbert', count: 1 });
 
     // Export CSV (octets bruts commencent bien par le BOM UTF-8 EF BB BF pour Excel)

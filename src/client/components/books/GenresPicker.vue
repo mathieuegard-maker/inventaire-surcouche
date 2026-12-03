@@ -36,6 +36,7 @@ const emit = defineEmits<{
 }>();
 
 const customInput = ref('');
+const customWarning = ref('');
 
 const allChoices = computed(() => {
   const seen = new Set<string>();
@@ -68,6 +69,11 @@ function toggleGenre(genre: string): void {
 function addCustomGenre(alsoToDefaults: boolean): void {
   const clean = customInput.value.trim();
   if (!clean) return;
+  if (isExclusiveMainCategoryLabel(clean)) {
+    customWarning.value = t('profile.genresExclusiveMainCatHint', { genre: clean });
+    return;
+  }
+  customWarning.value = '';
   if (!isSelected(clean)) {
     emit('update:modelValue', [...props.modelValue, clean]);
   }
@@ -102,6 +108,7 @@ function addCustomGenre(alsoToDefaults: boolean): void {
         type="text"
         class="ds-input genres-picker__input"
         :placeholder="placeholder || t('batch.genresCustomPlaceholder')"
+        @input="customWarning = ''"
         @keydown.enter.prevent="addCustomGenre(false)"
       />
       <button
@@ -123,6 +130,10 @@ function addCustomGenre(alsoToDefaults: boolean): void {
         {{ t('book.addGenreToDefaults') }}
       </button>
     </div>
+
+    <p v-if="customWarning" class="genres-picker__warning" role="alert">
+      {{ customWarning }}
+    </p>
 
     <slot name="footer" />
   </div>
@@ -146,5 +157,11 @@ function addCustomGenre(alsoToDefaults: boolean): void {
 .genres-picker__input {
   flex: 1;
   min-width: 170px;
+}
+
+.genres-picker__warning {
+  margin: 0;
+  font-size: 0.82rem;
+  color: var(--danger);
 }
 </style>

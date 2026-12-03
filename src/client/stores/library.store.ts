@@ -7,6 +7,7 @@ import { apiRequest } from '../api/client';
 import { clearAllLocalCache, localDb, type CachedLoanContact, type PendingOfflineScan } from '../cache/indexeddb';
 import { enqueueOutboxOp, runSyncCycle } from '../cache/sync-engine';
 import { annotateIntegralCoverage } from '../../shared/bibliographic/integral.util';
+import { sanitizeSecondaryGenres } from '../../shared/bibliographic/category-classifier';
 import { createEmptyListFilters, type CompositeListFilters } from '../../shared/bibliographic/list-filter.util';
 import type {
   ActiveLoanView,
@@ -147,7 +148,11 @@ export const useLibraryStore = defineStore('library', () => {
         localDb.meta.get('last_sync_at')
       ]);
 
-    books.value = annotateIntegralCoverage(cachedBooks, cachedBooks);
+    const sanitizedBooks = cachedBooks.map((b) => ({
+      ...b,
+      genres: sanitizeSecondaryGenres(b.genres ?? [], b.mainCategory)
+    }));
+    books.value = annotateIntegralCoverage(sanitizedBooks, sanitizedBooks);
     series.value = cachedSeries;
     loans.value = cachedLoans;
     contacts.value = cachedContacts;
@@ -405,7 +410,12 @@ export const useLibraryStore = defineStore('library', () => {
         (await localDb.mirror_books.get(bookId)) ??
         books.value.find((b) => b.id === bookId) ??
         null;
-      return cached ? { book: cached, seriesContext: null } : null;
+      return cached
+        ? {
+            book: { ...cached, genres: sanitizeSecondaryGenres(cached.genres ?? [], cached.mainCategory) },
+            seriesContext: null
+          }
+        : null;
     }
   }
 
