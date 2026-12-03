@@ -1,9 +1,10 @@
 <!-- src/client/App.vue -->
 <script setup lang="ts">
-import { onBeforeUnmount, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import AppHeader from './components/base/AppHeader.vue';
 import ActivityBanner from './components/base/ActivityBanner.vue';
 import PwaReloadPrompt from './components/base/PwaReloadPrompt.vue';
+import AppTutorialModal from './components/modals/AppTutorialModal.vue';
 import NotificationOnboardingModal from './components/modals/NotificationOnboardingModal.vue';
 import ManualBookMatchModal from './components/modals/ManualBookMatchModal.vue';
 import { useAuthStore } from './stores/auth.store';
@@ -19,16 +20,69 @@ const jobsStore = useJobsStore();
 const libraryStore = useLibraryStore();
 const isDevEnv = isDevEnvironment();
 
+const tutorialDismissedLocally = ref(false);
+const tutorialSaving = ref(false);
+
+const isAutoTutorialOpen = computed(() =>
+  Boolean(
+    authStore.isAuthenticated &&
+      authStore.profile &&
+      !authStore.profile.user.tutorialSeen &&
+      !tutorialDismissedLocally.value
+  )
+);
+
+const isTutorialOpen = computed(() => uiStore.tutorialManualOpen || isAutoTutorialOpen.value);
+
+const isTutorialReplay = computed(() =>
+  Boolean(uiStore.tutorialManualOpen && authStore.profile?.user.tutorialSeen)
+);
+
+const isNotifOnboardingOpen = computed(() =>
+  Boolean(
+    authStore.isAuthenticated &&
+      authStore.profile &&
+      !authStore.profile.user.onboardingNotifSeen &&
+      !isTutorialOpen.value
+  )
+);
+
+async function handleCloseTutorial(skipped: boolean): Promise<void> {
+  const wasReplay = isTutorialReplay.value;
+  uiStore.closeTutorial();
+  if (wasReplay) return;
+
+  tutorialDismissedLocally.value = true;
+  if (skipped) {
+    uiStore.pushToast(t('tutorial.skippedToast'), 'info', 4500);
+  }
+  if (authStore.profile && !authStore.profile.user.tutorialSeen) {
+    tutorialSaving.value = true;
+    try {
+      await authStore.updateProfile({ tutorialSeen: true });
+    } catch {
+      // Fermé pour cette session même en cas d'erreur réseau/hors-ligne
+    } finally {
+      tutorialSaving.value = false;
+    }
+  }
+}
+
 watch(
   () => authStore.isAuthenticated,
   async (loggedIn) => {
     if (loggedIn) {
       await libraryStore.hydrateFromLocalCache();
       void libraryStore.syncNow();
-      const onboardingOpen = Boolean(authStore.profile && !authStore.profile.user.onboardingNotifSeen);
+      const onboardingOpen = Boolean(
+        authStore.profile &&
+          (!authStore.profile.user.tutorialSeen || !authStore.profile.user.onboardingNotifSeen)
+      );
       void libraryStore.fetchManualMatches({ autoOpenIfPending: !onboardingOpen });
       jobsStore.connectStream();
     } else {
+      tutorialDismissedLocally.value = false;
+      uiStore.closeTutorial();
       jobsStore.disconnectStream();
     }
   },
@@ -64,9 +118,14 @@ onBeforeUnmount(() => {
     </main>
 
     <PwaReloadPrompt />
-    <NotificationOnboardingModal
-      :open="Boolean(authStore.isAuthenticated && authStore.profile && !authStore.profile.user.onboardingNotifSeen)"
+    <AppTutorialModal
+      :open="isTutorialOpen"
+      :is-replay="isTutorialReplay"
+      :busy="tutorialSaving"
+      @skip="handleCloseTutorial(true)"
+      @finish="handleCloseTutorial(false)"
     />
+    <NotificationOnboardingModal :open="isNotifOnboardingOpen" />
     <ManualBookMatchModal v-if="authStore.isAuthenticated" />
   </div>
 </template>

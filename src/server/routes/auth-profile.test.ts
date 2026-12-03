@@ -99,7 +99,7 @@ describe('Jalon 1 — Routes Auth & Profil (Hono + SQLite :memory:)', () => {
     const body = (await regRes.json()) as {
       ok: boolean;
       profile: {
-        user: { username: string; email: string; isAdmin: boolean; theme: string };
+        user: { username: string; email: string; isAdmin: boolean; theme: string; tutorialSeen: boolean };
         library: { id: string; role: string; familyInviteCode: string; friendShareToken: string };
         defaultGenres: string[];
       };
@@ -108,6 +108,7 @@ describe('Jalon 1 — Routes Auth & Profil (Hono + SQLite :memory:)', () => {
     expect(body.ok).toBe(true);
     expect(body.profile.user.isAdmin).toBe(true);
     expect(body.profile.user.email).toBe('admin@biblio.test');
+    expect(body.profile.user.tutorialSeen).toBe(false);
     expect(body.profile.library.role).toBe('owner');
     expect(body.profile.defaultGenres.length).toBeGreaterThan(0);
 
@@ -115,6 +116,16 @@ describe('Jalon 1 — Routes Auth & Profil (Hono + SQLite :memory:)', () => {
     const cookie = extractSessionCookie(regRes);
     const meRes = await app.request('/api/me', { headers: { cookie } });
     expect(meRes.status).toBe(200);
+
+    // Marquage tutorialSeen via PATCH /api/me sans mot de passe
+    const tutRes = await app.request('/api/me', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ tutorialSeen: true })
+    });
+    expect(tutRes.status).toBe(200);
+    const tutBody = (await tutRes.json()) as { profile: { user: { tutorialSeen: boolean } } };
+    expect(tutBody.profile.user.tutorialSeen).toBe(true);
   });
 
   it('gère le changement de thème sans mot de passe, la mise à jour d’identité avec mot de passe, et les genres par défaut', async () => {

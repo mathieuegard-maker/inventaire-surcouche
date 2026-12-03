@@ -15,6 +15,7 @@ export interface UserRow {
   locale: LocaleId;
   gdpr_accepted_at: string;
   onboarding_notif_seen: number;
+  tutorial_seen: number;
   created_at: string;
   updated_at: string;
 }
@@ -89,8 +90,8 @@ export class UserRepository {
     now: string;
   }): void {
     this.db.run(
-      `INSERT INTO users (id, username, email, password_hash, is_admin, theme, locale, gdpr_accepted_at, onboarding_notif_seen, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'editorial-light', 'fr', ?, 0, ?, ?)`,
+      `INSERT INTO users (id, username, email, password_hash, is_admin, theme, locale, gdpr_accepted_at, onboarding_notif_seen, tutorial_seen, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'editorial-light', 'fr', ?, 0, 0, ?, ?)`,
       [
         params.id,
         params.username,
@@ -113,6 +114,7 @@ export class UserRepository {
       theme: ThemeId;
       locale: LocaleId;
       onboardingNotifSeen: boolean;
+      tutorialSeen: boolean;
       bannedAt: string | null;
       updatedAt: string;
     }>
@@ -143,6 +145,10 @@ export class UserRepository {
     if (patch.onboardingNotifSeen !== undefined) {
       sets.push('onboarding_notif_seen = ?');
       values.push(patch.onboardingNotifSeen ? 1 : 0);
+    }
+    if (patch.tutorialSeen !== undefined) {
+      sets.push('tutorial_seen = ?');
+      values.push(patch.tutorialSeen ? 1 : 0);
     }
     if (patch.bannedAt !== undefined) {
       sets.push('banned_at = ?');

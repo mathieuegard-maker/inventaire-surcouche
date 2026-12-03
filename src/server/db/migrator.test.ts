@@ -59,6 +59,7 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(firstRun.applied).toContain('0011_contact_threads.sql');
       expect(firstRun.applied).toContain('0012_merge_contact_threads.sql');
       expect(firstRun.applied).toContain('0013_dedupe_main_category_subgenres.sql');
+      expect(firstRun.applied).toContain('0014_user_tutorial_seen.sql');
       expect(firstRun.skipped).toBe(0);
 
       // Vérifie les colonnes ajoutées par les migrations 0002 à 0011
@@ -76,6 +77,7 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(genreCols).toContain('sort_order');
       const userCols = db.all<{ name: string }>('PRAGMA table_info(users)').map((c) => c.name);
       expect(userCols).toContain('banned_at');
+      expect(userCols).toContain('tutorial_seen');
       const jobCols = db.all<{ name: string }>('PRAGMA table_info(background_jobs)').map((c) => c.name);
       expect(jobCols).toContain('archived_at');
       const friendCols = db.all<{ name: string }>('PRAGMA table_info(friend_connections)').map((c) => c.name);

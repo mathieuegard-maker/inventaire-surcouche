@@ -38,6 +38,7 @@ export interface ProfilePayload {
     theme: ThemeId;
     locale: LocaleId;
     onboardingNotifSeen: boolean;
+    tutorialSeen: boolean;
     createdAt: string;
   };
   library: {
@@ -191,6 +192,7 @@ export class AuthService {
         theme: user.theme,
         locale: user.locale,
         onboardingNotifSeen: user.onboarding_notif_seen === 1,
+        tutorialSeen: user.tutorial_seen === 1,
         createdAt: user.created_at
       },
       library: {
@@ -444,6 +446,7 @@ export class AuthService {
       theme?: ThemeId;
       locale?: LocaleId;
       onboardingNotifSeen?: boolean;
+      tutorialSeen?: boolean;
     },
     currentSessionTokenHash?: string
   ): ProfilePayload {
@@ -481,7 +484,8 @@ export class AuthService {
         passwordHash: patch.newPassword ? hashPassword(patch.newPassword) : undefined,
         theme: patch.theme,
         locale: patch.locale,
-        onboardingNotifSeen: patch.onboardingNotifSeen
+        onboardingNotifSeen: patch.onboardingNotifSeen,
+        tutorialSeen: patch.tutorialSeen
       });
       // SEC-08 : révoque immédiatement toutes les autres sessions actives lors d'un changement de mot de passe
       if (patch.newPassword) {

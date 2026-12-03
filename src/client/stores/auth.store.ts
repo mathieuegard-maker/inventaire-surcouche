@@ -17,6 +17,7 @@ export interface AuthProfile {
     theme: ThemeId;
     locale: LocaleId;
     onboardingNotifSeen: boolean;
+    tutorialSeen: boolean;
     createdAt: string;
   };
   library: {
@@ -159,6 +160,7 @@ export const useAuthStore = defineStore('auth', () => {
     theme?: ThemeId;
     locale?: LocaleId;
     onboardingNotifSeen?: boolean;
+    tutorialSeen?: boolean;
   }): Promise<AuthProfile> {
     const res = await apiRequest<{ ok: true; profile: AuthProfile }>('/api/me', {
       method: 'PATCH',

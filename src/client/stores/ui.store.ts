@@ -22,6 +22,7 @@ export const useUiStore = defineStore('ui', () => {
   const isOffline = ref<boolean>(typeof navigator !== 'undefined' ? !navigator.onLine : false);
   const canInstallPwa = ref(false);
   const isIosStandaloneNeeded = ref(false);
+  const tutorialManualOpen = ref(false);
 
   let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
   let nextToastId = 1;
@@ -129,6 +130,14 @@ export const useUiStore = defineStore('ui', () => {
     batchBarActiveCount.value = Math.max(0, batchBarActiveCount.value + (active ? 1 : -1));
   }
 
+  function openTutorial(): void {
+    tutorialManualOpen.value = true;
+  }
+
+  function closeTutorial(): void {
+    tutorialManualOpen.value = false;
+  }
+
   return {
     toasts,
     modalStack,
@@ -136,12 +145,15 @@ export const useUiStore = defineStore('ui', () => {
     isOffline,
     canInstallPwa,
     isIosStandaloneNeeded,
+    tutorialManualOpen,
     pushToast,
     dismissToast,
     registerModal,
     unregisterModal,
     isTopModal,
     setBatchBarActive,
+    openTutorial,
+    closeTutorial,
     checkServerReachable,
     initGlobalListeners,
     triggerPwaInstall

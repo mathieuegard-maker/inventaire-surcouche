@@ -8,6 +8,7 @@ import Sortable from 'sortablejs';
 import {
   BarChart3,
   Bell,
+  BookOpen,
   Copy,
   Download,
   GripVertical,
@@ -1220,6 +1221,19 @@ onMounted(() => {
 
     <!-- ==================== ONGLET 6 : AIDE & CONTACT ==================== -->
     <div v-else-if="activeTab === 'help'" class="ds-stack">
+      <div class="ds-card ds-stack--sm">
+        <div class="ds-row ds-row--between profile-support-head">
+          <div class="ds-row">
+            <BookOpen :size="18" aria-hidden="true" />
+            <h2>{{ t('tutorial.profileCardTitle') }}</h2>
+          </div>
+          <button type="button" class="ds-btn ds-btn--soft ds-btn--sm" @click="uiStore.openTutorial()">
+            {{ t('tutorial.profileOpenBtn') }}
+          </button>
+        </div>
+        <p class="ds-text-muted">{{ t('tutorial.profileCardDesc') }}</p>
+      </div>
+
       <div v-if="mySupportThreadLoading && !mySupportThread" class="ds-card ds-text-muted">
         {{ t('app.loading') }}
       </div>

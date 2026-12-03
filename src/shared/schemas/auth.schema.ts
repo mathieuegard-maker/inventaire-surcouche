@@ -45,7 +45,8 @@ export const updateProfileSchema = z.object({
   newPassword: z.string().min(8).max(128).optional(),
   theme: themeIdSchema.optional(),
   locale: localeIdSchema.optional(),
-  onboardingNotifSeen: z.boolean().optional()
+  onboardingNotifSeen: z.boolean().optional(),
+  tutorialSeen: z.boolean().optional()
 });
 
 export const deleteAccountSchema = z.object({
