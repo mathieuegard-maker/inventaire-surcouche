@@ -62,9 +62,16 @@ describe('POST /api/contact & connecteur mail unifié (v2.8.0)', () => {
     });
 
     expect(res.status).toBe(200);
-    const json = (await res.json()) as { ok: boolean; delivered: boolean };
+    const json = (await res.json()) as {
+      ok: boolean;
+      delivered: boolean;
+      threadId: string | null;
+      publicToken: string | null;
+    };
     expect(json.ok).toBe(true);
     expect(json.delivered).toBe(true);
+    expect(json.threadId).toMatch(/^cth_[a-f0-9]+$/);
+    expect(json.publicToken).toMatch(/^[a-f0-9]{32}$/);
     expect(sentEmails).toHaveLength(1);
 
     const mail = sentEmails[0];
@@ -76,6 +83,8 @@ describe('POST /api/contact & connecteur mail unifié (v2.8.0)', () => {
     expect(mail.html).not.toContain('<img src=x');
     expect(mail.html).toContain('&lt;script&gt;');
     expect(mail.html).toContain('/login');
+    expect(mail.html).toContain(`https://mabibliocloud.fr/admin?tab=messages&amp;thread=${json.threadId}`);
+    expect(mail.text).toContain(`https://mabibliocloud.fr/admin?tab=messages&thread=${json.threadId}`);
   });
 
   it('enrichit automatiquement le contexte avec le compte connecté', async () => {
@@ -161,5 +170,205 @@ describe('POST /api/contact & connecteur mail unifié (v2.8.0)', () => {
       html: '<p>Test</p>'
     });
     expect(result.sent).toBe(false);
+  });
+
+  it('gère le cycle complet bidirectionnel Admin <-> Utilisateur (fil, réponse SMTP, /support/:token, compose, statut, suppression)', async () => {
+    // 1. Inscription admin + utilisateur standard
+    const adminReg = await ctx.app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'mathieu',
+        email: 'admin@mabibliocloud.fr',
+        password: 'Password123!',
+        gdprAccepted: true
+      })
+    });
+    expect(adminReg.status).toBe(201);
+    const adminCookie = extractCookie(adminReg);
+
+    const userReg = await ctx.app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'alice',
+        email: 'alice@exemple.fr',
+        password: 'Password123!',
+        gdprAccepted: true
+      })
+    });
+    expect(userReg.status).toBe(201);
+    const userCookie = extractCookie(userReg);
+
+    // 2. Utilisateur envoie un message de contact
+    const sendRes = await ctx.app.request('/api/contact', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: userCookie },
+      body: JSON.stringify({
+        email: 'alice@exemple.fr',
+        category: 'question',
+        subject: 'Question import Excel',
+        message: 'Bonjour, comment importer mon fichier Excel avec mes notes ?',
+        pageUrl: '/scan?tab=import'
+      })
+    });
+    expect(sendRes.status).toBe(200);
+    const sentPayload = (await sendRes.json()) as {
+      ok: boolean;
+      delivered: boolean;
+      threadId: string;
+      publicToken: string;
+    };
+    expect(sentPayload.threadId).toMatch(/^cth_/);
+    expect(sentPayload.publicToken).toMatch(/^[a-f0-9]{32}$/);
+
+    // 3. Un utilisateur non-admin est bloqué (403) sur /api/admin/messages
+    const forbiddenRes = await ctx.app.request('/api/admin/messages', {
+      headers: { cookie: userCookie }
+    });
+    expect(forbiddenRes.status).toBe(403);
+
+    // 4. L'admin voit le compteur non lu dans /overview et la conversation dans /messages
+    const overviewRes = await ctx.app.request('/api/admin/overview', {
+      headers: { cookie: adminCookie }
+    });
+    expect(overviewRes.status).toBe(200);
+    const overviewJson = (await overviewRes.json()) as {
+      overview: { openMessagesCount: number; unreadMessagesCount: number };
+    };
+    expect(overviewJson.overview.openMessagesCount).toBe(1);
+    expect(overviewJson.overview.unreadMessagesCount).toBe(1);
+
+    const listRes = await ctx.app.request('/api/admin/messages?status=open', {
+      headers: { cookie: adminCookie }
+    });
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      threads: Array<{ id: string; unreadByAdmin: boolean; username: string | null }>;
+      counts: { openCount: number; unreadCount: number; totalCount: number };
+    };
+    expect(listJson.threads).toHaveLength(1);
+    expect(listJson.threads[0].id).toBe(sentPayload.threadId);
+    expect(listJson.threads[0].unreadByAdmin).toBe(true);
+    expect(listJson.threads[0].username).toBe('alice');
+
+    // 5. Ouverture du fil par l'admin -> passe unreadByAdmin à false
+    const detailRes = await ctx.app.request(`/api/admin/messages/${sentPayload.threadId}`, {
+      headers: { cookie: adminCookie }
+    });
+    expect(detailRes.status).toBe(200);
+    const detailJson = (await detailRes.json()) as {
+      thread: { id: string; unreadByAdmin: boolean; messages: Array<{ body: string }> };
+    };
+    expect(detailJson.thread.unreadByAdmin).toBe(false);
+    expect(detailJson.thread.messages).toHaveLength(1);
+
+    // 6. L'admin répond -> e-mail envoyé à alice@exemple.fr avec le lien /support/:token
+    const replyRes = await ctx.app.request(`/api/admin/messages/${sentPayload.threadId}/reply`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        message: 'Bonjour Alice, allez dans Ajouter → Importer un fichier puis sélectionnez votre .xlsx !'
+      })
+    });
+    expect(replyRes.status).toBe(200);
+    const replyJson = (await replyRes.json()) as {
+      delivered: boolean;
+      thread: { status: string; unreadByUser: boolean; messages: Array<{ authorRole: string; emailSent: boolean }> };
+    };
+    expect(replyJson.delivered).toBe(true);
+    expect(replyJson.thread.status).toBe('replied');
+    expect(replyJson.thread.unreadByUser).toBe(true);
+    expect(replyJson.thread.messages).toHaveLength(2);
+    expect(replyJson.thread.messages[1].authorRole).toBe('admin');
+    expect(replyJson.thread.messages[1].emailSent).toBe(true);
+
+    expect(sentEmails).toHaveLength(2);
+    const replyMail = sentEmails[1];
+    expect(replyMail.to).toBe('alice@exemple.fr');
+    expect(replyMail.replyTo).toBe('contact@mabibliocloud.fr');
+    expect(replyMail.subject).toContain('Re: [Ma Bibliothèque Cloud]');
+    expect(replyMail.html).toContain(`https://mabibliocloud.fr/support/${sentPayload.publicToken}`);
+    expect(replyMail.text).toContain(`https://mabibliocloud.fr/support/${sentPayload.publicToken}`);
+
+    // 7. L'utilisateur voit le fil avec badge non lu dans /api/contact/my-threads
+    const myThreadsRes = await ctx.app.request('/api/contact/my-threads', {
+      headers: { cookie: userCookie }
+    });
+    expect(myThreadsRes.status).toBe(200);
+    const myThreadsJson = (await myThreadsRes.json()) as {
+      threads: Array<{ id: string; unreadByUser: boolean; messageCount: number }>;
+    };
+    expect(myThreadsJson.threads).toHaveLength(1);
+    expect(myThreadsJson.threads[0].unreadByUser).toBe(true);
+    expect(myThreadsJson.threads[0].messageCount).toBe(2);
+
+    // 8. L'utilisateur ouvre le lien public /api/contact/threads/:token (sans cookie) -> pas de fuite d'e-mail & marque lu
+    const publicRes = await ctx.app.request(`/api/contact/threads/${sentPayload.publicToken}`);
+    expect(publicRes.status).toBe(200);
+    const publicJson = (await publicRes.json()) as {
+      thread: Record<string, unknown> & { messages: Array<{ body: string }> };
+    };
+    expect(publicJson.thread.messages).toHaveLength(2);
+    expect('senderEmail' in publicJson.thread).toBe(false);
+
+    // 9. L'admin clôture puis l'utilisateur répond via /support/:token -> rouvre le fil & renvoie un e-mail admin
+    const closeRes = await ctx.app.request(`/api/admin/messages/${sentPayload.threadId}/status`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({ status: 'closed' })
+    });
+    expect(closeRes.status).toBe(200);
+
+    const userFollowupRes = await ctx.app.request(
+      `/api/contact/threads/${sentPayload.publicToken}/reply`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.55' },
+        body: JSON.stringify({ message: 'Merci beaucoup, tout a bien fonctionné !' })
+      }
+    );
+    expect(userFollowupRes.status).toBe(200);
+    const followupJson = (await userFollowupRes.json()) as {
+      delivered: boolean;
+      thread: { status: string; messages: Array<{ body: string }> };
+    };
+    expect(followupJson.delivered).toBe(true);
+    expect(followupJson.thread.status).toBe('open');
+    expect(followupJson.thread.messages).toHaveLength(3);
+    expect(sentEmails).toHaveLength(3);
+    expect(sentEmails[2].to).toBe('contact@mabibliocloud.fr');
+    expect(sentEmails[2].html).toContain(
+      `https://mabibliocloud.fr/admin?tab=messages&amp;thread=${sentPayload.threadId}`
+    );
+
+    // 10. L'admin initie un nouveau message sortant (compose) puis supprime le 1er fil
+    const composeRes = await ctx.app.request('/api/admin/messages/compose', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        recipientEmail: 'alice@exemple.fr',
+        subject: 'Information importante',
+        message: 'Bonjour Alice, nous avons corrigé le souci sur votre import.'
+      })
+    });
+    expect(composeRes.status).toBe(201);
+    const composeJson = (await composeRes.json()) as {
+      delivered: boolean;
+      thread: { id: string; publicToken: string; username: string | null };
+    };
+    expect(composeJson.delivered).toBe(true);
+    expect(composeJson.thread.username).toBe('alice');
+    expect(sentEmails).toHaveLength(4);
+    expect(sentEmails[3].html).toContain(`/support/${composeJson.thread.publicToken}`);
+
+    const delRes = await ctx.app.request(`/api/admin/messages/${sentPayload.threadId}`, {
+      method: 'DELETE',
+      headers: { cookie: adminCookie }
+    });
+    expect(delRes.status).toBe(200);
+
+    const afterDelPublicRes = await ctx.app.request(`/api/contact/threads/${sentPayload.publicToken}`);
+    expect(afterDelPublicRes.status).toBe(404);
   });
 });

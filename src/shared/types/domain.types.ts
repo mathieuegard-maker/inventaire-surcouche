@@ -958,6 +958,8 @@ export interface AdminOverviewView {
   jobsCount: number;
   logsCount: number;
   activeImportsCount: number;
+  openMessagesCount?: number;
+  unreadMessagesCount?: number;
   cronRuns: Array<{
     job_name: string;
     last_run_key: string;
@@ -970,6 +972,71 @@ export interface AdminOverviewView {
   catalogEvolution: AdminCatalogEvolution;
   recentActivities: AdminRecentActivityItem[];
   aiGlobalBudget?: AdminAiGlobalBudgetView;
+}
+
+// ==================== MESSAGERIE SUPPORT BIDIRECTIONNELLE ADMIN <-> UTILISATEUR ====================
+
+export type ContactThreadStatus = 'open' | 'replied' | 'closed';
+
+export interface ContactMessageItemView {
+  id: string;
+  authorRole: 'user' | 'admin';
+  authorName: string;
+  body: string;
+  emailSent: boolean;
+  createdAt: string;
+}
+
+export interface ContactThreadSummaryView {
+  id: string;
+  publicToken: string;
+  userId: string | null;
+  username: string | null;
+  senderName: string;
+  senderEmail: string;
+  category: 'question' | 'bug' | 'suggestion' | 'other';
+  subject: string;
+  pageUrl: string;
+  status: ContactThreadStatus;
+  unreadByAdmin: boolean;
+  unreadByUser: boolean;
+  messageCount: number;
+  lastMessagePreview: string;
+  lastAuthorRole: 'user' | 'admin';
+  lastMessageAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ContactThreadDetailView {
+  id: string;
+  publicToken: string;
+  userId: string | null;
+  username: string | null;
+  senderName: string;
+  senderEmail: string;
+  category: 'question' | 'bug' | 'suggestion' | 'other';
+  subject: string;
+  pageUrl: string;
+  status: ContactThreadStatus;
+  unreadByAdmin: boolean;
+  unreadByUser: boolean;
+  lastMessageAt: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: ContactMessageItemView[];
+}
+
+export interface PublicSupportThreadView {
+  id: string;
+  publicToken: string;
+  senderName: string;
+  category: 'question' | 'bug' | 'suggestion' | 'other';
+  subject: string;
+  status: ContactThreadStatus;
+  createdAt: string;
+  lastMessageAt: string;
+  messages: ContactMessageItemView[];
 }
 
 export interface AdminUserView {

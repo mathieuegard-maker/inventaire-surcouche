@@ -50,6 +50,7 @@ import { AppError } from '../middleware/error.middleware';
 import type { AdminRepository } from '../repositories/admin.repo';
 import type { AiBudgetRepository } from '../repositories/ai-budget.repo';
 import type { CatalogRepository } from '../repositories/catalog.repo';
+import type { ContactRepository } from '../repositories/contact.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import type { LogRepository } from '../repositories/log.repo';
 import type { ReadingRepository } from '../repositories/reading.repo';
@@ -145,6 +146,7 @@ export class AdminService {
   private readonly config?: ServerConfig;
   private readonly adminRepo: AdminRepository;
   private readonly aiBudgetRepo?: AiBudgetRepository;
+  private readonly contactRepo?: ContactRepository;
   private readonly catalogRepo: CatalogRepository;
   private readonly libraryRepo?: LibraryRepository;
   private readonly readingRepo?: ReadingRepository;
@@ -163,6 +165,7 @@ export class AdminService {
     config?: ServerConfig;
     adminRepo: AdminRepository;
     aiBudgetRepo?: AiBudgetRepository;
+    contactRepo?: ContactRepository;
     catalogRepo: CatalogRepository;
     libraryRepo?: LibraryRepository;
     readingRepo?: ReadingRepository;
@@ -180,6 +183,7 @@ export class AdminService {
     this.config = deps.config;
     this.adminRepo = deps.adminRepo;
     this.aiBudgetRepo = deps.aiBudgetRepo;
+    this.contactRepo = deps.contactRepo;
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
     this.readingRepo = deps.readingRepo;
@@ -280,10 +284,13 @@ export class AdminService {
     const searchQueriesCap = this.config?.monthlyGlobalSearchCap ?? 4500;
     const dailyUserQuota = this.config?.dailyAiQuota ?? this.config?.monthlyAiQuota ?? 5;
     const aiBudgetSnap = this.aiBudgetRepo?.getMonthlySnapshot(monthKey, aiCallsCap, searchQueriesCap);
+    const contactCounts = this.contactRepo?.getAdminBadgeCounts();
 
     return {
       ...base,
       activeImportsCount: this.adminRepo.countActiveCollectionImports(),
+      openMessagesCount: contactCounts?.openCount ?? 0,
+      unreadMessagesCount: contactCounts?.unreadCount ?? 0,
       rollingActivity,
       catalogHealth,
       categoryBreakdown,

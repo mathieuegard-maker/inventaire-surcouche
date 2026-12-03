@@ -115,6 +115,11 @@ export const router = createRouter({
       component: () => import('../views/PublicShareView.vue')
     },
     {
+      path: '/support/:token',
+      name: 'support-thread',
+      component: () => import('../views/SupportThreadView.vue')
+    },
+    {
       path: '/admin',
       name: 'admin',
       component: () => import('../views/AdminView.vue'),

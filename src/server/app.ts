@@ -28,6 +28,7 @@ import { ReadingRepository } from './repositories/reading.repo';
 import { NotificationRepository } from './repositories/notification.repo';
 import { SocialRepository } from './repositories/social.repo';
 import { AdminRepository } from './repositories/admin.repo';
+import { ContactRepository } from './repositories/contact.repo';
 import { SecurityRepository } from './repositories/security.repo';
 import { ManualBookMatchRepository } from './repositories/manual-match.repo';
 import { AuthService } from './services/auth.service';
@@ -135,6 +136,7 @@ export function createApp(options: CreateAppOptions) {
   const notifRepo = new NotificationRepository(options.db);
   const socialRepo = new SocialRepository(options.db);
   const adminRepo = new AdminRepository(options.db);
+  const contactRepo = new ContactRepository(options.db);
   const securityRepo = new SecurityRepository(options.db);
   const manualMatchRepo = new ManualBookMatchRepository(options.db);
 
@@ -525,6 +527,7 @@ export function createApp(options: CreateAppOptions) {
     config: options.config,
     adminRepo,
     aiBudgetRepo,
+    contactRepo,
     catalogRepo,
     libraryRepo,
     readingRepo,
@@ -541,7 +544,19 @@ export function createApp(options: CreateAppOptions) {
 
   const contactService = new ContactService({
     config: options.config,
-    mailSender
+    mailSender,
+    contactRepo,
+    userRepo,
+    onNotifyAdmins: async (payload) => {
+      const admins = userRepo.listAdminUsers();
+      for (const admin of admins) {
+        if (admin.banned_at) continue;
+        await notificationService.sendDirectPushToUser(admin.id, payload);
+      }
+    },
+    onNotifyUser: async ({ userId, title, body, url }) => {
+      await notificationService.sendDirectPushToUser(userId, { title, body, url });
+    }
   });
 
   // Enregistrement des handlers du worker continu
@@ -758,7 +773,7 @@ export function createApp(options: CreateAppOptions) {
 
   return {
     app,
-    repos: { userRepo, libraryRepo, catalogRepo, jobRepo, logRepo, loanRepo, readingRepo, notifRepo, socialRepo, adminRepo, securityRepo },
+    repos: { userRepo, libraryRepo, catalogRepo, jobRepo, logRepo, loanRepo, readingRepo, notifRepo, socialRepo, adminRepo, contactRepo, securityRepo },
     services: {
       authService,
       coverService,

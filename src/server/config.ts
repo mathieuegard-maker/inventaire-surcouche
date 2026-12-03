@@ -25,6 +25,7 @@ const envSchema = z.object({
   SMTP_PASS: z.string().default(''),
   CONTACT_EMAIL: z.string().trim().email().or(z.literal('')).default(''),
   MAIL_FROM: z.string().default('Ma Bibliothèque Cloud <contact@mabibliocloud.fr>'),
+  PUBLIC_BASE_URL: z.string().trim().default(''),
   VAPID_PUBLIC_KEY: z.string().default(''),
   VAPID_PRIVATE_JWK: z.string().default(''),
   VAPID_SUBJECT: z.string().default('mailto:contact@mabibliocloud.fr'),
@@ -57,6 +58,7 @@ export interface ServerConfig {
   smtpPass: string;
   contactEmail: string;
   mailFrom: string;
+  publicBaseUrl: string;
   vapidPublicKey: string;
   vapidPrivateJwk: string;
   vapidSubject: string;
@@ -77,6 +79,9 @@ export function loadServerConfig(rawEnv: Record<string, string | undefined> = pr
   const monthlyAiQuota = parsed.MONTHLY_AI_QUOTA ?? 30;
   const monthlyGlobalAiCap = parsed.MONTHLY_GLOBAL_AI_CAP ?? 1500;
   const monthlyGlobalSearchCap = parsed.MONTHLY_GLOBAL_SEARCH_CAP ?? 4500;
+  const defaultPublicBaseUrl =
+    parsed.APP_ENV === 'dev' ? 'https://dev.mabibliocloud.fr' : 'https://mabibliocloud.fr';
+  const publicBaseUrl = (parsed.PUBLIC_BASE_URL || defaultPublicBaseUrl).replace(/\/+$/, '');
   return {
     nodeEnv: parsed.NODE_ENV,
     appEnv: parsed.APP_ENV,
@@ -98,6 +103,7 @@ export function loadServerConfig(rawEnv: Record<string, string | undefined> = pr
     smtpPass: parsed.SMTP_PASS,
     contactEmail: parsed.CONTACT_EMAIL.toLowerCase(),
     mailFrom: parsed.MAIL_FROM,
+    publicBaseUrl,
     vapidPublicKey: parsed.VAPID_PUBLIC_KEY,
     vapidPrivateJwk: parsed.VAPID_PRIVATE_JWK,
     vapidSubject: parsed.VAPID_SUBJECT,

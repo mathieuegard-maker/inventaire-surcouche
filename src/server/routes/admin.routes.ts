@@ -7,21 +7,27 @@ import {
   adminBenchmarkGradeSchema,
   adminCatalogDeleteSchema,
   adminCatalogPatchSchema,
+  adminContactComposeSchema,
+  adminContactReplySchema,
+  adminContactStatusSchema,
   adminDefaultGenresSchema,
   adminMaintenanceTaskSchema,
   adminResetCatalogSchema
 } from '../../shared/schemas';
 import {
   ADMIN_CATALOG_SORT_KEYS,
-  type AdminCatalogSortKey
+  type AdminCatalogSortKey,
+  type ContactThreadStatus
 } from '../../shared/types/domain.types';
 import type { ServerConfig } from '../config';
 import type { AppVariables } from '../middleware/auth.middleware';
 import type { AdminService } from '../services/admin.service';
+import type { ContactService } from '../services/contact.service';
 import { AppError } from '../middleware/error.middleware';
 
 export function createAdminRoutes(deps: {
   adminService: AdminService;
+  contactService?: ContactService;
   config?: ServerConfig;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
   requireAdmin: MiddlewareHandler<{ Variables: AppVariables }>;
@@ -226,6 +232,66 @@ export function createAdminRoutes(deps: {
     }
     const result = await deps.adminService.resetBookCatalogForTests();
     return c.json({ ok: true, ...result });
+  });
+
+  // ==================== MESSAGERIE SUPPORT ADMIN ====================
+
+  const requireContactService = (): ContactService => {
+    if (!deps.contactService) {
+      throw new AppError(503, 'CONTACT_STORE_UNAVAILABLE', 'Messagerie admin indisponible.');
+    }
+    return deps.contactService;
+  };
+
+  router.get('/messages', (c) => {
+    const rawStatus = c.req.query('status') || 'all';
+    const status: ContactThreadStatus | 'all' =
+      rawStatus === 'open' || rawStatus === 'replied' || rawStatus === 'closed' ? rawStatus : 'all';
+    const search = c.req.query('search') || undefined;
+    const limit = Number(c.req.query('limit') || 100) || 100;
+    const data = requireContactService().listThreadsForAdmin({ status, search, limit });
+    return c.json({ ok: true, ...data });
+  });
+
+  router.post('/messages/compose', zValidator('json', adminContactComposeSchema), async (c) => {
+    const auth = c.get('auth')!;
+    const body = c.req.valid('json');
+    const result = await requireContactService().composeAsAdmin({
+      adminAuth: auth,
+      input: body
+    });
+    return c.json({ ok: true, ...result }, 201);
+  });
+
+  router.get('/messages/:threadId', (c) => {
+    const threadId = c.req.param('threadId');
+    const thread = requireContactService().getThreadDetailForAdmin(threadId);
+    return c.json({ ok: true, thread });
+  });
+
+  router.post('/messages/:threadId/reply', zValidator('json', adminContactReplySchema), async (c) => {
+    const auth = c.get('auth')!;
+    const threadId = c.req.param('threadId');
+    const { message } = c.req.valid('json');
+    const result = await requireContactService().replyAsAdmin({
+      threadId,
+      adminAuth: auth,
+      message
+    });
+    return c.json({ ok: true, ...result });
+  });
+
+  router.patch('/messages/:threadId/status', zValidator('json', adminContactStatusSchema), (c) => {
+    const threadId = c.req.param('threadId');
+    const { status } = c.req.valid('json');
+    const thread = requireContactService().updateThreadStatusForAdmin(threadId, status);
+    return c.json({ ok: true, thread });
+  });
+
+  router.delete('/messages/:threadId', (c) => {
+    const threadId = c.req.param('threadId');
+    requireContactService().deleteThreadForAdmin(threadId);
+    return c.json({ ok: true, deleted: true });
   });
 
   return router;

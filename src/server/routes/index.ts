@@ -210,6 +210,7 @@ export function createApiRouter(deps: ApiRouterDeps) {
     '/admin',
     createAdminRoutes({
       adminService: deps.adminService,
+      contactService: deps.contactService,
       config: deps.config,
       requireAuth,
       requireAdmin

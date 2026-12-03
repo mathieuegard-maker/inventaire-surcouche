@@ -17,6 +17,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void;
+  (e: 'submitted', payload: { threadId: string | null; publicToken: string | null }): void;
 }>();
 
 const route = useRoute();
@@ -35,6 +36,7 @@ const messageTouched = ref(false);
 const submitting = ref(false);
 const serverError = ref('');
 const sentSuccess = ref(false);
+const createdPublicToken = ref<string | null>(null);
 
 const emailInputRef = ref<HTMLInputElement | null>(null);
 const messageInputRef = ref<HTMLTextAreaElement | null>(null);
@@ -66,6 +68,7 @@ watch(
     messageTouched.value = false;
     serverError.value = '';
     sentSuccess.value = false;
+    createdPublicToken.value = null;
   }
 );
 
@@ -90,7 +93,12 @@ async function handleSubmit(): Promise<void> {
 
   submitting.value = true;
   try {
-    await apiRequest('/api/contact', {
+    const res = await apiRequest<{
+      ok: true;
+      delivered: boolean;
+      threadId?: string | null;
+      publicToken?: string | null;
+    }>('/api/contact', {
       method: 'POST',
       body: {
         email: email.value.trim(),
@@ -102,7 +110,9 @@ async function handleSubmit(): Promise<void> {
         website: websiteHoneypot.value
       }
     });
+    createdPublicToken.value = res.publicToken ?? null;
     sentSuccess.value = true;
+    emit('submitted', { threadId: res.threadId ?? null, publicToken: res.publicToken ?? null });
     uiStore.pushToast(t('contact.successToast'), 'success');
   } catch (err) {
     serverError.value = err instanceof ApiClientError ? err.message : t('app.retry');
@@ -262,6 +272,14 @@ async function handleSubmit(): Promise<void> {
 
     <template #footer>
       <template v-if="sentSuccess">
+        <router-link
+          v-if="createdPublicToken"
+          :to="`/support/${createdPublicToken}`"
+          class="ds-btn"
+          @click="handleClose"
+        >
+          {{ t('contact.openThreadLinkBtn') }}
+        </router-link>
         <button type="button" class="ds-btn ds-btn--primary" @click="handleClose">
           {{ t('contact.closeAfterSuccessBtn') }}
         </button>

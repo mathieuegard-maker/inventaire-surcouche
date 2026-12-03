@@ -3,6 +3,7 @@
      infobulles ? sur la maintenance, bannissement réversible (soft delete) et suppression de l'onglet temporaire Labo CSV. -->
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import Sortable from 'sortablejs';
 import {
   Activity,
@@ -23,6 +24,7 @@ import {
 import BaseModal from '../components/base/BaseModal.vue';
 import HelpTooltip from '../components/base/HelpTooltip.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
+import AdminMessagesPanel from '../components/admin/AdminMessagesPanel.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
 import CreatorsFields, { mergeCreatorFields } from '../components/books/CreatorsFields.vue';
 import GenresPicker from '../components/books/GenresPicker.vue';
@@ -42,7 +44,7 @@ import {
   type BookMainCategory
 } from '../../shared/types/domain.types';
 
-type AdminTab = 'stats' | 'catalog' | 'users' | 'logs';
+type AdminTab = 'stats' | 'messages' | 'catalog' | 'users' | 'logs';
 type AdminOverview = AdminOverviewView;
 type AdminUserItem = AdminUserView;
 
@@ -82,10 +84,68 @@ interface AdminLogItem {
   created_at: string;
 }
 
+const route = useRoute();
+const router = useRouter();
 const authStore = useAuthStore();
 const libraryStore = useLibraryStore();
 const uiStore = useUiStore();
 const activeTab = ref<AdminTab>('stats');
+const selectedMessageThreadId = ref<string | null>(null);
+const liveMessageCounts = ref<{ openCount: number; unreadCount: number } | null>(null);
+
+const messagesBadgeCount = computed(() => {
+  if (liveMessageCounts.value) {
+    return liveMessageCounts.value.unreadCount > 0
+      ? liveMessageCounts.value.unreadCount
+      : liveMessageCounts.value.openCount;
+  }
+  const unread = overview.value?.unreadMessagesCount ?? 0;
+  return unread > 0 ? unread : (overview.value?.openMessagesCount ?? 0);
+});
+
+const hasUnreadMessages = computed(() => {
+  if (liveMessageCounts.value) return liveMessageCounts.value.unreadCount > 0;
+  return (overview.value?.unreadMessagesCount ?? 0) > 0;
+});
+
+function parseAdminTab(raw: unknown): AdminTab | null {
+  if (raw === 'stats' || raw === 'messages' || raw === 'catalog' || raw === 'users' || raw === 'logs') {
+    return raw;
+  }
+  return null;
+}
+
+function selectTab(tab: AdminTab): void {
+  activeTab.value = tab;
+  if (tab !== 'messages') {
+    selectedMessageThreadId.value = null;
+  }
+  const nextQuery: Record<string, string> = {};
+  if (tab !== 'stats') nextQuery.tab = tab;
+  if (tab === 'messages' && selectedMessageThreadId.value) {
+    nextQuery.thread = selectedMessageThreadId.value;
+  }
+  void router.replace({ path: '/admin', query: nextQuery });
+}
+
+function handleMessageThreadSelected(threadId: string | null): void {
+  selectedMessageThreadId.value = threadId;
+  if (activeTab.value !== 'messages') return;
+  const nextQuery: Record<string, string> = { tab: 'messages' };
+  if (threadId) nextQuery.thread = threadId;
+  void router.replace({ path: '/admin', query: nextQuery });
+}
+
+function handleMessageCountsChanged(counts: { openCount: number; unreadCount: number; totalCount: number }): void {
+  liveMessageCounts.value = { openCount: counts.openCount, unreadCount: counts.unreadCount };
+  if (overview.value) {
+    overview.value = {
+      ...overview.value,
+      openMessagesCount: counts.openCount,
+      unreadMessagesCount: counts.unreadCount
+    };
+  }
+}
 
 // Version client vs serveur & mise à jour manuelle PWA
 const serverVersion = ref<string | null>(null);
@@ -296,19 +356,21 @@ const evolutionChart = computed(() => {
   };
 });
 
-function jumpFromKpi(target: 'users' | 'catalog_all' | 'catalog_no_cover' | 'logs'): void {
+function jumpFromKpi(target: 'users' | 'messages' | 'catalog_all' | 'catalog_no_cover' | 'logs'): void {
   if (target === 'users') {
-    activeTab.value = 'users';
+    selectTab('users');
+  } else if (target === 'messages') {
+    selectTab('messages');
   } else if (target === 'logs') {
-    activeTab.value = 'logs';
+    selectTab('logs');
   } else if (target === 'catalog_no_cover') {
     catalogFilter.value = 'no_cover';
     catalogPage.value = 1;
-    activeTab.value = 'catalog';
+    selectTab('catalog');
   } else {
     catalogFilter.value = 'all';
     catalogPage.value = 1;
-    activeTab.value = 'catalog';
+    selectTab('catalog');
   }
 }
 
@@ -797,6 +859,26 @@ async function handlePurgeLogs(): Promise<void> {
   }
 }
 
+function syncTabFromRouteQuery(): void {
+  const queryTab = parseAdminTab(route.query.tab);
+  const queryThread = typeof route.query.thread === 'string' && route.query.thread.trim() ? route.query.thread.trim() : null;
+  if (queryThread) {
+    selectedMessageThreadId.value = queryThread;
+    activeTab.value = 'messages';
+    return;
+  }
+  if (queryTab) {
+    activeTab.value = queryTab;
+  }
+}
+
+watch(
+  () => [route.query.tab, route.query.thread],
+  () => {
+    syncTabFromRouteQuery();
+  }
+);
+
 watch(activeTab, (tab) => {
   if (tab === 'stats') void loadOverview();
   else if (tab === 'catalog') {
@@ -812,6 +894,7 @@ onBeforeUnmount(() => {
 });
 
 onMounted(() => {
+  syncTabFromRouteQuery();
   void loadOverview();
   void loadServerHealth();
 });
@@ -858,7 +941,7 @@ onMounted(() => {
         class="admin-tab-btn"
         :class="{ 'admin-tab-btn--active': activeTab === 'stats' }"
         :aria-selected="activeTab === 'stats'"
-        @click="activeTab = 'stats'"
+        @click="selectTab('stats')"
       >
         {{ t('admin.tabStats') }}
       </button>
@@ -866,9 +949,26 @@ onMounted(() => {
         type="button"
         role="tab"
         class="admin-tab-btn"
+        :class="{ 'admin-tab-btn--active': activeTab === 'messages' }"
+        :aria-selected="activeTab === 'messages'"
+        @click="selectTab('messages')"
+      >
+        <span>{{ t('admin.tabMessages') }}</span>
+        <span
+          v-if="messagesBadgeCount > 0"
+          class="admin-tab-badge"
+          :class="{ 'admin-tab-badge--unread': hasUnreadMessages }"
+        >
+          {{ messagesBadgeCount }}
+        </span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="admin-tab-btn"
         :class="{ 'admin-tab-btn--active': activeTab === 'catalog' }"
         :aria-selected="activeTab === 'catalog'"
-        @click="activeTab = 'catalog'"
+        @click="selectTab('catalog')"
       >
         {{ t('admin.tabCatalog') }}
       </button>
@@ -878,7 +978,7 @@ onMounted(() => {
         class="admin-tab-btn"
         :class="{ 'admin-tab-btn--active': activeTab === 'users' }"
         :aria-selected="activeTab === 'users'"
-        @click="activeTab = 'users'"
+        @click="selectTab('users')"
       >
         {{ t('admin.tabUsers') }}
       </button>
@@ -888,11 +988,19 @@ onMounted(() => {
         class="admin-tab-btn"
         :class="{ 'admin-tab-btn--active': activeTab === 'logs' }"
         :aria-selected="activeTab === 'logs'"
-        @click="activeTab = 'logs'"
+        @click="selectTab('logs')"
       >
         {{ t('admin.tabLogs') }}
       </button>
     </div>
+
+    <!-- ==================== ONGLET MESSAGES SUPPORT ==================== -->
+    <AdminMessagesPanel
+      v-if="activeTab === 'messages'"
+      :initial-thread-id="selectedMessageThreadId"
+      @counts-changed="handleMessageCountsChanged"
+      @thread-selected="handleMessageThreadSelected"
+    />
 
     <!-- ==================== ONGLET 1 : STATISTIQUES, ACTIVITÉ & CRON ==================== -->
     <div v-if="activeTab === 'stats'" class="ds-stack">
@@ -983,6 +1091,21 @@ onMounted(() => {
                   mb: formatCoversMb(overview.coversTotalBytes),
                   pct: overview.catalogHealth.coverCoveragePct
                 })
+              }}
+            </span>
+          </button>
+
+          <button type="button" class="ds-card admin-kpi admin-kpi--clickable" @click="jumpFromKpi('messages')">
+            <span class="admin-kpi__head">
+              <span class="ds-text-muted">{{ t('admin.overviewMessages') }}</span>
+              <ChevronRight :size="15" class="admin-kpi__arrow" aria-hidden="true" />
+            </span>
+            <strong>{{ overview.openMessagesCount ?? 0 }}</strong>
+            <span class="admin-kpi__sub">
+              {{
+                (overview.unreadMessagesCount ?? 0) > 0
+                  ? t('admin.overviewMessagesUnreadSub', { count: overview.unreadMessagesCount ?? 0 })
+                  : t('admin.overviewMessagesOpenSub', { count: overview.openMessagesCount ?? 0 })
               }}
             </span>
           </button>
@@ -1931,6 +2054,7 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: var(--space-2);
   text-align: center;
   min-block-size: 40px;
   padding: 0.45rem 0.75rem;
@@ -1944,6 +2068,29 @@ onMounted(() => {
   cursor: pointer;
   box-shadow: var(--shadow-sm);
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.admin-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 20px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.admin-tab-badge--unread {
+  background: var(--danger);
+  color: var(--danger-contrast);
+}
+
+.admin-tab-btn--active .admin-tab-badge {
+  background: var(--bg-surface);
+  color: var(--accent);
 }
 
 .admin-tab-btn:hover {

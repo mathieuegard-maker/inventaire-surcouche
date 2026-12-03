@@ -2,7 +2,7 @@
 <!-- Mon Profil (V2.6 mobile-first) : Déconnexion en haut à côté du titre, onglets séparés
      (Identité & Sécurité, Apparence, Mes genres avec tri tactile SortableJS, Statistiques, Notifications). -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import Sortable from 'sortablejs';
 import {
@@ -28,6 +28,8 @@ import { useUiStore } from '../stores/ui.store';
 import { apiDownloadFile, apiRequest, ApiClientError } from '../api/client';
 import { t } from '../../shared/locales';
 import type {
+  ContactThreadStatus,
+  ContactThreadSummaryView,
   NotificationChannel,
   NotificationFrequency,
   ThemeId
@@ -553,6 +555,56 @@ async function disableWebPush(): Promise<void> {
     notifBusy.value = false;
   }
 }
+
+// ==================== AIDE & CONTACT — MES ÉCHANGES ====================
+const mySupportThreads = ref<ContactThreadSummaryView[]>([]);
+const mySupportThreadsLoading = ref(false);
+const unreadSupportCount = computed(
+  () => mySupportThreads.value.filter((th) => th.unreadByUser).length
+);
+
+async function loadMySupportThreads(): Promise<void> {
+  if (!authStore.isAuthenticated) return;
+  mySupportThreadsLoading.value = true;
+  try {
+    const res = await apiRequest<{ ok: true; threads: ContactThreadSummaryView[] }>(
+      '/api/contact/my-threads'
+    );
+    mySupportThreads.value = res.threads;
+  } catch {
+    // non bloquant hors-ligne
+  } finally {
+    mySupportThreadsLoading.value = false;
+  }
+}
+
+function getSupportStatusLabel(status: ContactThreadStatus): string {
+  if (status === 'open') return t('admin.messagesStatus_open');
+  if (status === 'replied') return t('admin.messagesStatus_replied');
+  return t('admin.messagesStatus_closed');
+}
+
+function formatSupportDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return new Intl.DateTimeFormat('fr-FR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  }).format(d);
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'help') {
+    void loadMySupportThreads();
+  }
+});
+
+onMounted(() => {
+  void loadMySupportThreads();
+});
 </script>
 
 <template>
@@ -636,6 +688,9 @@ async function disableWebPush(): Promise<void> {
       >
         <Mail :size="16" aria-hidden="true" />
         <span>{{ t('profile.tabHelp') }}</span>
+        <span v-if="unreadSupportCount > 0" class="profile-tab-badge">
+          {{ unreadSupportCount }}
+        </span>
       </button>
     </div>
 
@@ -1143,6 +1198,41 @@ async function disableWebPush(): Promise<void> {
           </button>
         </div>
       </div>
+
+      <div v-if="mySupportThreadsLoading && mySupportThreads.length === 0" class="ds-card ds-text-muted">
+        {{ t('app.loading') }}
+      </div>
+
+      <div v-else-if="mySupportThreads.length > 0" class="ds-card ds-stack">
+        <h3>{{ t('contact.myThreadsTitle', { count: mySupportThreads.length }) }}</h3>
+        <div class="ds-stack--sm">
+          <router-link
+            v-for="th in mySupportThreads"
+            :key="th.id"
+            :to="`/support/${th.publicToken}`"
+            class="ds-panel profile-support-row"
+            :class="{ 'profile-support-row--unread': th.unreadByUser }"
+          >
+            <div class="ds-row ds-row--between profile-support-row__top">
+              <strong>{{ th.subject }}</strong>
+              <span class="ds-text-muted profile-support-row__date">{{ formatSupportDate(th.lastMessageAt) }}</span>
+            </div>
+            <p class="ds-text-muted profile-support-row__preview">{{ th.lastMessagePreview }}</p>
+            <div class="ds-row ds-row--between profile-support-row__foot">
+              <div class="ds-chips">
+                <span v-if="th.unreadByUser" class="ds-badge ds-badge--accent">
+                  {{ t('contact.myThreadsUnreadBadge') }}
+                </span>
+                <span class="ds-badge">{{ getSupportStatusLabel(th.status) }}</span>
+                <span class="ds-text-muted profile-support-row__date">
+                  {{ t('contact.myThreadsCount', { count: th.messageCount }) }}
+                </span>
+              </div>
+              <span class="ds-btn ds-btn--sm">{{ t('contact.myThreadsOpenBtn') }}</span>
+            </div>
+          </router-link>
+        </div>
+      </div>
     </div>
 
     <!-- Modale de confirmation de suppression définitive -->
@@ -1185,7 +1275,11 @@ async function disableWebPush(): Promise<void> {
       </template>
     </BaseModal>
 
-    <ContactModal :open="contactModalOpen" @close="contactModalOpen = false" />
+    <ContactModal
+      :open="contactModalOpen"
+      @close="contactModalOpen = false"
+      @submitted="loadMySupportThreads"
+    />
   </section>
 </template>
 
@@ -1241,6 +1335,57 @@ async function disableWebPush(): Promise<void> {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
   color: var(--text-on-accent);
+}
+
+.profile-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 20px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: var(--danger);
+  color: var(--danger-contrast);
+}
+
+.profile-tab-btn--active .profile-tab-badge {
+  background: var(--bg-surface);
+  color: var(--accent);
+}
+
+.profile-support-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  text-decoration: none;
+  color: var(--text-primary);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.profile-support-row:hover {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.profile-support-row--unread {
+  border-inline-start: 3px solid var(--accent);
+}
+
+.profile-support-row__top,
+.profile-support-row__foot {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.profile-support-row__preview {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.profile-support-row__date {
+  font-size: 0.76rem;
 }
 
 .profile-section-title {

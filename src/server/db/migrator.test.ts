@@ -34,6 +34,8 @@ const EXPECTED_TABLES = [
   'pipeline_logs',
   'security_events',
   'manual_book_matches',
+  'contact_threads',
+  'contact_messages',
   'schema_migrations'
 ];
 
@@ -54,9 +56,14 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(firstRun.applied).toContain('0008_manual_book_matches.sql');
       expect(firstRun.applied).toContain('0009_daily_ai_quota.sql');
       expect(firstRun.applied).toContain('0010_global_ai_budget.sql');
+      expect(firstRun.applied).toContain('0011_contact_threads.sql');
       expect(firstRun.skipped).toBe(0);
 
-      // Vérifie les colonnes ajoutées par les migrations 0002 à 0010
+      // Vérifie les colonnes ajoutées par les migrations 0002 à 0011
+      const contactThreadCols = db.all<{ name: string }>('PRAGMA table_info(contact_threads)').map((c) => c.name);
+      expect(contactThreadCols).toContain('public_token');
+      expect(contactThreadCols).toContain('unread_by_admin');
+      expect(contactThreadCols).toContain('unread_by_user');
       const globalAiCols = db.all<{ name: string }>('PRAGMA table_info(ai_global_monthly_usage)').map((c) => c.name);
       expect(globalAiCols).toContain('ai_calls_used');
       expect(globalAiCols).toContain('search_queries_used');
