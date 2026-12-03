@@ -90,7 +90,8 @@ export const INTERACTIVE_LANE_TYPES: BackgroundJobType[] = [
 ];
 
 export const IMPORT_LANE_TYPES: BackgroundJobType[] = [
-  'collection_import'
+  'collection_import',
+  'collection_import_ai_rescue'
 ];
 
 export const CATALOG_LANE_TYPES: BackgroundJobType[] = [

@@ -1449,4 +1449,212 @@ describe('POST /api/me/import — Import CSV / JSON / Excel (.xlsx) à pivot ISB
       fs.rmSync(tmp2, { recursive: true, force: true });
     }
   });
+
+  it('rattrape les échecs d import via Gemini Search Grounding avec triple verrou serveur et quota IA journalier (v1.4.0-dev.1)', async () => {
+    const db3 = new SqliteDatabaseAdapter(':memory:');
+    applySqlMigrations(db3, path.resolve(process.cwd(), 'migrations'));
+    const tmp3 = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-import-ai-rescue-'));
+    try {
+      const connectors: BibliographicConnectors = {
+        bnf: {
+          async lookupByIsbn(isbn) {
+            if (isbn === '9782878811728') {
+              return {
+                source: 'bnf',
+                isbn13: '9782878811728',
+                title: 'Mais est donc Astérix ?',
+                seriesName: 'Astérix',
+                authors: ['Albert Uderzo'],
+                scriptwriters: [],
+                illustrators: ['Albert Uderzo'],
+                publisher: 'Les Livres du dragon d’or',
+                publishYear: '1998',
+                rawSubjects: ['Bandes dessinées']
+              };
+            }
+            if (isbn === '9782205051230') {
+              return {
+                source: 'bnf',
+                isbn13: '9782205051230',
+                title: 'Quelque part entre les ombres',
+                seriesName: 'Blacksad',
+                volumeNumber: '1',
+                authors: ['Juan Díaz Canales', 'Juanjo Guarnido'],
+                scriptwriters: ['Juan Díaz Canales'],
+                illustrators: ['Juanjo Guarnido'],
+                publisher: 'Dargaud',
+                rawSubjects: ['Bandes dessinées']
+              };
+            }
+            return null;
+          },
+          async searchByEnsembleId() { return []; },
+          async searchBySeriesName() { return { discoveredEnsembleIds: [], works: [] }; },
+          async sampleByCollectionName() { return []; },
+          async searchByTitleAndAuthor() { return []; }
+        },
+        sudoc: { async lookupByIsbn() { return null; } },
+        inventaire: { async lookupByIsbn() { return null; }, async fetchSeriesWorks() { return []; } },
+        wikidata: { async lookupWorkByQid() { return null; }, async fetchSeriesWorksByQid() { return []; } },
+        googleBooks: { async lookupByIsbn() { return null; } },
+        openLibrary: { async lookupByIsbn() { return null; } }
+      };
+
+      const mockGemini = {
+        isConfigured: () => true,
+        async extractBooksFromImage() { return []; },
+        async lookupMissingIsbnsWithWebSearch(input: { items: Array<{ rowNumber: number }> }) {
+          return input.items.map((it) => {
+            if (it.rowNumber === 2) {
+              // Bon ISBN réel vérifiable
+              return { rowNumber: 2, isbn13: '9782878811728', foundTitle: 'Mais où est donc Astérix ?', confidence: 'high' as const };
+            }
+            if (it.rowNumber === 3) {
+              // ISBN valide mais livre totalement incohérent (Blacksad au lieu de B. Clavel) -> doit être rejeté par Verrou 3 !
+              return { rowNumber: 3, isbn13: '9782205051230', foundTitle: 'Blacksad', confidence: 'medium' as const };
+            }
+            if (it.rowNumber === 4) {
+              // Clé EAN-13 invalide -> rejeté par Verrou 1 !
+              return { rowNumber: 4, isbn13: '9782800000000', confidence: 'low' as const };
+            }
+            return { rowNumber: it.rowNumber, isbn13: null, confidence: 'low' as const };
+          });
+        }
+      };
+
+      const ctx3 = createApp({
+        db: db3,
+        config: loadServerConfig({
+          NODE_ENV: 'test',
+          DATA_DIR: tmp3,
+          COVERS_DIR: tmp3,
+          ADMIN_EMAIL: 'admin@biblio.test',
+          GEMINI_API_KEY: 'test-gemini-key',
+          DAILY_AI_QUOTA: '1'
+        }),
+        connectors,
+        geminiConnector: mockGemini,
+        coverFetchImpl: (async () => new Response('', { status: 404 })) as typeof fetch
+      });
+
+      // Inscrit d'abord un admin pour que notre testeur soit un utilisateur standard soumis au quota journalier 1/jour
+      await ctx3.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'AdminChef',
+          email: 'admin@biblio.test',
+          password: 'Password123',
+          gdprAccepted: true
+        })
+      });
+
+      const reg = await ctx3.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'RolandTest',
+          email: 'roland-ai@biblio.test',
+          password: 'Password123',
+          gdprAccepted: true
+        })
+      });
+      const cookie = extractCookie(reg);
+
+      const csv = [
+        'Série;Titre;Auteur',
+        'Astérix;Mais où est donc Astérix?;Uderzo',
+        'B.Clavel;La lumière du lac;Malik',
+        'Godefroy de Bouillon;Le 7ème éclair;Rappé, Cayman',
+        'Costa;Tusk connection;Jarry'
+      ].join('\n');
+
+      const impRes = await ctx3.app.request('/api/me/import', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({
+          filename: 'roland-4-echecs.csv',
+          contentBase64: Buffer.from(csv, 'utf8').toString('base64'),
+          defaultStatus: 'owned'
+        })
+      });
+      expect(impRes.status).toBe(202);
+      const { job: importJob } = (await impRes.json()) as { job: { id: string } };
+      while (await ctx3.worker.processNextJob()) {
+        // import initial -> 4 échecs
+      }
+
+      const beforeReport = (await (
+        await ctx3.app.request(`/api/me/imports/${importJob.id}/report?bucket=failed`, { headers: { cookie } })
+      ).json()) as {
+        report: {
+          summary: { failedCount: number };
+          aiRescue?: { configured: boolean; eligibleCount: number; batchSize: number };
+        };
+      };
+      expect(beforeReport.report.summary.failedCount).toBe(4);
+      expect(beforeReport.report.aiRescue).toMatchObject({ configured: true, eligibleCount: 4, batchSize: 5 });
+
+      // Lancement du rattrapage IA Web (1 paquet de 4 livres -> consomme 1 crédit journalier sur 1)
+      const rescueStartRes = await ctx3.app.request(`/api/me/imports/${importJob.id}/ai-rescue`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({})
+      });
+      expect(rescueStartRes.status).toBe(201);
+      const { job: rescueJob } = (await rescueStartRes.json()) as { job: { id: string } };
+
+      while (await ctx3.worker.processNextJob()) {
+        // exécute collection_import_ai_rescue + éventuel series_expand
+      }
+
+      // Vérifie le rapport mis à jour : 1 seul livre rattrapé (Mais est donc Astérix ?), 3 restés en échec (Blacksad rejeté + EAN invalide + null)
+      const afterReport = (await (
+        await ctx3.app.request(`/api/me/imports/${importJob.id}/report?bucket=all`, { headers: { cookie } })
+      ).json()) as {
+        report: {
+          summary: { certainCount: number; doubtCount: number; failedCount: number };
+          aiRescue?: { eligibleCount: number; triedCount: number };
+        };
+      };
+      expect(afterReport.report.summary.certainCount + afterReport.report.summary.doubtCount).toBe(1);
+      expect(afterReport.report.summary.failedCount).toBe(3);
+      expect(afterReport.report.aiRescue).toMatchObject({ eligibleCount: 0, triedCount: 3 });
+
+      // Vérifie la bibliothèque : Astérix ajouté, Blacksad JAMAIS ajouté !
+      const pullBody = (await (
+        await ctx3.app.request('/api/sync/pull', { headers: { cookie } })
+      ).json()) as { books: Array<{ title: string; ownershipStatus: string }> };
+      const ownedTitles = pullBody.books.filter((b) => b.ownershipStatus === 'owned').map((b) => b.title);
+      expect(ownedTitles).toContain('Mais est donc Astérix ?');
+      expect(ownedTitles).not.toContain('Quelque part entre les ombres');
+
+      // Vérifie le quota IA journalier épuisé (1/1 utilisé -> 0 restant -> 429 si on relance)
+      const meBody = (await (await ctx3.app.request('/api/me', { headers: { cookie } })).json()) as {
+        profile: { aiQuota: { used: number; limit: number; remaining: number; dayKey?: string } };
+      };
+      expect(meBody.profile.aiQuota).toMatchObject({ used: 1, limit: 1, remaining: 0 });
+      expect(meBody.profile.aiQuota.dayKey).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+      const secondRescueRes = await ctx3.app.request(`/api/me/imports/${importJob.id}/ai-rescue`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify({ retryAlreadyTried: true })
+      });
+      expect(secondRescueRes.status).toBe(429);
+
+      // Vérifie le log pipeline_logs du rattrapage IA Web
+      const rescueLogs = db3.all<{ step: string; status: string }>(
+        `SELECT step, status FROM pipeline_logs WHERE stage = 'import_ai_rescue' AND trace_id = ?`,
+        [rescueJob.id]
+      );
+      expect(rescueLogs.some((l) => l.step === 'gemini_search_batch' && l.status === 'ok')).toBe(true);
+      expect(rescueLogs.some((l) => l.step === 'verify_coherence' && l.status === 'warn')).toBe(true);
+
+      ctx3.worker.stop();
+    } finally {
+      db3.close();
+      fs.rmSync(tmp3, { recursive: true, force: true });
+    }
+  });
 });

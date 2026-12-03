@@ -105,3 +105,8 @@ export const importReportActionSchema = z.object({
   resolvedBookId: z.string().trim().min(1).max(80).optional(),
   resolvedIsbn13: z.string().trim().min(10).max(20).optional()
 });
+
+export const importAiRescueSchema = z.object({
+  retryAlreadyTried: z.boolean().optional().default(false),
+  maxItems: z.number().int().min(1).max(150).optional()
+});

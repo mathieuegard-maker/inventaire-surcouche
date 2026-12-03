@@ -30,7 +30,8 @@ const envSchema = z.object({
   VAPID_SUBJECT: z.string().default('mailto:contact@mabibliocloud.fr'),
   CRON_ENABLED: z.string().default('true'),
   CRON_NIGHTLY_HOUR: z.coerce.number().int().min(0).max(23).default(2),
-  MONTHLY_AI_QUOTA: z.coerce.number().int().positive().default(30)
+  DAILY_AI_QUOTA: z.coerce.number().int().positive().optional(),
+  MONTHLY_AI_QUOTA: z.coerce.number().int().positive().optional()
 });
 
 export interface ServerConfig {
@@ -59,12 +60,15 @@ export interface ServerConfig {
   vapidSubject: string;
   cronEnabled: boolean;
   cronNightlyHour: number;
+  dailyAiQuota: number;
   monthlyAiQuota: number;
 }
 
 export function loadServerConfig(rawEnv: Record<string, string | undefined> = process.env): ServerConfig {
   const parsed = envSchema.parse(rawEnv);
   const dataDir = path.resolve(parsed.DATA_DIR);
+  const dailyAiQuota = parsed.DAILY_AI_QUOTA ?? parsed.MONTHLY_AI_QUOTA ?? 5;
+  const monthlyAiQuota = parsed.MONTHLY_AI_QUOTA ?? 30;
   return {
     nodeEnv: parsed.NODE_ENV,
     appEnv: parsed.APP_ENV,
@@ -91,6 +95,7 @@ export function loadServerConfig(rawEnv: Record<string, string | undefined> = pr
     vapidSubject: parsed.VAPID_SUBJECT,
     cronEnabled: parsed.CRON_ENABLED !== 'false',
     cronNightlyHour: parsed.CRON_NIGHTLY_HOUR,
-    monthlyAiQuota: parsed.MONTHLY_AI_QUOTA
+    dailyAiQuota,
+    monthlyAiQuota
   };
 }

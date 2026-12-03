@@ -101,6 +101,8 @@ export interface AdminUserRow {
   library_name: string | null;
   month_key: string | null;
   month_used: number | null;
+  day_key: string | null;
+  day_used: number | null;
   total_used: number | null;
   owned_count: number;
   wished_count: number;
@@ -595,7 +597,7 @@ export class AdminRepository {
       `SELECT u.id, u.username, u.email, u.is_admin, u.banned_at, u.created_at,
               l.id AS library_id,
               l.name AS library_name,
-              ai.month_key, ai.month_used, ai.total_used,
+              ai.month_key, ai.month_used, ai.day_key, ai.day_used, ai.total_used,
               COALESCE((SELECT COUNT(*) FROM library_books lb WHERE lb.library_id = l.id AND lb.deleted_at IS NULL AND lb.status = 'owned'), 0) AS owned_count,
               COALESCE((SELECT COUNT(*) FROM library_books lb WHERE lb.library_id = l.id AND lb.deleted_at IS NULL AND lb.status = 'wish'), 0) AS wished_count,
               COALESCE((SELECT COUNT(*) FROM background_jobs j WHERE j.user_id = u.id AND j.type = 'collection_import'), 0) AS imports_count,

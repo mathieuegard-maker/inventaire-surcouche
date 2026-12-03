@@ -494,6 +494,7 @@ export class AdminService {
       });
     }
 
+    const todayKey = new Date().toISOString().slice(0, 10);
     return this.adminRepo.listUsersWithLibraryAndAi().map((u) => {
       const latestImp = latestImportByUser.get(u.id);
       return {
@@ -505,6 +506,7 @@ export class AdminService {
         isBanned: Boolean(u.banned_at),
         createdAt: u.created_at,
         libraryName: u.library_name,
+        aiDayUsed: u.day_key === todayKey ? Number(u.day_used ?? 0) : 0,
         aiMonthUsed: u.month_key === monthKey ? Number(u.month_used ?? 0) : 0,
         aiTotalUsed: Number(u.total_used ?? 0),
         ownedCount: Number(u.owned_count ?? 0),

@@ -119,7 +119,7 @@ export const fr = {
     title: 'Tableau de bord',
     welcome: 'Bonjour {name}',
     librarySummary: '{library} — {count} membre(s)',
-    aiQuotaSummary: 'Quota Photo IA : {remaining} / {limit} restantes ce mois-ci',
+    aiQuotaSummary: 'Quota IA du jour : {remaining} / {limit} restant(s) aujourd’hui',
     v2ReadyHint:
       'Votre bibliothèque est synchronisée avec le serveur et consultable hors-ligne.',
     recentAddedTitle: 'Derniers ajouts',
@@ -429,10 +429,10 @@ export const fr = {
     tabSimple: 'Scan simple',
     tabSearch: 'Par texte',
     tabImport: 'Importer',
-    quotaBanner: 'Quota IA ce mois-ci : {remaining} / {limit} restants',
-    quotaHelpTitle: 'Quota IA mensuel (Photo & Dictée)',
+    quotaBanner: 'Quota IA aujourd’hui : {remaining} / {limit} crédit(s) restant(s)',
+    quotaHelpTitle: 'Quota IA journalier (Photo, Dictée & Rattrapage Web)',
     quotaHelpText:
-      'Chaque photo analysée ou session de dictée vocale consomme 1 crédit de votre quota mensuel. Une dictée continue (jusqu’à 4 min avec Pause/Reprendre) + sa relecture et son analyse ne consomment qu’un seul crédit. Le compteur est remis à zéro automatiquement le 1er de chaque mois.',
+      'Chaque photo analysée, session de dictée vocale ou paquet de 5 échecs rattrapés par recherche web consomme 1 crédit de votre quota journalier. Une dictée continue (jusqu’à 4 min avec Pause/Reprendre) + sa relecture et son analyse ne consomment qu’un seul crédit. Le compteur est remis à zéro automatiquement chaque jour.',
     voice: {
       helpToggleBtn: 'Explications',
       tipTitle: 'Privilégiez une seule grande dictée',
@@ -1160,6 +1160,22 @@ export const fr = {
       'Complétez librement tous les champs (auteurs, rôles, couverture, genres…) : ce livre sera créé dans votre foyer et résoudra automatiquement cette ligne d’import.',
     importReportEmptyBucket: 'Aucune ligne dans cette catégorie.',
     importReportEmptySearch: 'Aucune ligne ne correspond à votre filtre.',
+    importReportAiRescueTitle: 'Rattrapage IA Web (recherche Google vérifiée)',
+    importReportAiRescueDesc:
+      'Recherche les ISBN manquants sur internet par paquets de {batchSize} livres (regroupés par série), puis vérifie chaque ISBN dans nos catalogues avant ajout.',
+    importReportAiRescueBtn: 'Rattraper par IA Web ({count} échec(s))',
+    importReportAiRescueRetryBtn: 'Relancer IA Web ({count} échec(s))',
+    importReportAiRescueQuotaHint:
+      'Jusqu’à {maxBooks} livre(s) traités maintenant ({credits} crédit(s) IA max · {remaining}/{limit} restant(s) aujourd’hui).',
+    importReportAiRescueAdminHint:
+      'Mode admin : jusqu’à {maxBooks} livre(s) par lancement (par paquets de {batchSize}).',
+    importReportAiRescueRunning: 'Recherche web IA en cours : {done} / {total} traité(s)… ({rescued} retrouvé(s))',
+    importReportAiRescueStopBtn: 'Arrêter',
+    importReportAiRescueStartedToast: 'Rattrapage IA Web lancé sur {count} échec(s)…',
+    importReportAiRescueDoneSummary:
+      'Dernier rattrapage IA : {rescued} retrouvé(s) ({certain} succès certain(s), {doubt} doute(s) à vérifier) · {rejected} rejeté(s) · {notFound} introuvable(s).',
+    importReportAiRescueStoppedQuota: 'Rattrapage interrompu : quota IA du jour atteint (les livres déjà retrouvés sont conservés).',
+    importReportAiRescueQuotaExhausted: 'Quota IA journalier atteint ({limit}/{limit}). Revenez demain pour poursuivre le rattrapage.',
     importUnmatchedTitle: 'Lignes non importées ({count}) — aucun ISBN trouvé',
     importUnmatchedRow: 'Ligne {row} : {label}',
     importStartedToast: 'Import de {count} ligne(s) lancé en arrière-plan...',
@@ -1525,9 +1541,9 @@ export const fr = {
     defaultGenresResetToast: 'Genres par défaut standard restaurés.',
     catalogEmpty: 'Aucune fiche trouvée.',
     usersTableTitle: 'Comptes enregistrés ({count})',
-    usersAiUsage: 'IA : {month} ce mois / {total} total',
+    usersAiUsage: 'IA : {day} auj. · {month} ce mois / {total} total',
     resetAiQuotaBtn: 'RAZ quota IA',
-    quotaResetToast: 'Quota Photo IA réinitialisé.',
+    quotaResetToast: 'Quota IA journalier et mensuel réinitialisé.',
     userBannedBadge: 'Suspendu',
     banUserBtn: 'Bannir',
     unbanUserBtn: 'Réactiver',

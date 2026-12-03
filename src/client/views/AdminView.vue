@@ -1617,7 +1617,7 @@ onMounted(() => {
                     ? t('admin.usersLastActivityLabel', { date: formatDateTime(u.lastActivityAt) })
                     : t('admin.usersNoActivityYet')
                 }}
-                · {{ t('admin.usersAiUsage', { month: u.aiMonthUsed, total: u.aiTotalUsed }) }}
+                · {{ t('admin.usersAiUsage', { day: u.aiDayUsed ?? 0, month: u.aiMonthUsed, total: u.aiTotalUsed }) }}
               </div>
             </div>
 

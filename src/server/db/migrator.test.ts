@@ -51,9 +51,13 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(firstRun.applied).toContain('0006_security_hardening.sql');
       expect(firstRun.applied).toContain('0007_private_manual_books.sql');
       expect(firstRun.applied).toContain('0008_manual_book_matches.sql');
+      expect(firstRun.applied).toContain('0009_daily_ai_quota.sql');
       expect(firstRun.skipped).toBe(0);
 
-      // Vérifie les colonnes ajoutées par les migrations 0002 à 0007
+      // Vérifie les colonnes ajoutées par les migrations 0002 à 0009
+      const aiUsageCols = db.all<{ name: string }>('PRAGMA table_info(user_ai_usage)').map((c) => c.name);
+      expect(aiUsageCols).toContain('day_key');
+      expect(aiUsageCols).toContain('day_used');
       const genreCols = db.all<{ name: string }>('PRAGMA table_info(user_default_genres)').map((c) => c.name);
       expect(genreCols).toContain('sort_order');
       const userCols = db.all<{ name: string }>('PRAGMA table_info(users)').map((c) => c.name);

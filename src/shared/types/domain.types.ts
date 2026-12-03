@@ -55,6 +55,7 @@ export type BackgroundJobType =
   | 'series_apply_edition_covers'
   | 'book_enrich'
   | 'collection_import'
+  | 'collection_import_ai_rescue'
   | 'releases_check';
 export type BackgroundJobStatus = 'pending' | 'running' | 'done' | 'error' | 'cancelled';
 export type JobCancelMode = 'discard' | 'keep_processed';
@@ -295,7 +296,12 @@ export type ImportInputProfileCode =
   | 'title_only'
   | 'other';
 
-export type CollectionImportResolutionChannel = 'isbn_direct' | 'search_to_isbn' | 'cache' | 'unmatched';
+export type CollectionImportResolutionChannel =
+  | 'isbn_direct'
+  | 'search_to_isbn'
+  | 'cache'
+  | 'ai_web_search'
+  | 'unmatched';
 
 export type BenchmarkWarningCode =
   | 'missing_cover'
@@ -379,6 +385,29 @@ export interface ImportReportSummary {
   missingCoverCount: number;
 }
 
+export interface ImportReportAiRescueMeta {
+  configured: boolean;
+  eligibleCount: number;
+  triedCount: number;
+  batchSize: number;
+  activeJobId: string | null;
+}
+
+export interface ImportAiRescueJobResultPayload {
+  parentJobId: string;
+  filename: string;
+  attemptedCount: number;
+  rescuedCount: number;
+  certainRescuedCount: number;
+  doubtRescuedCount: number;
+  rejectedCount: number;
+  notFoundCount: number;
+  batchesExecuted: number;
+  stoppedByQuota?: boolean;
+  stoppedEarly?: boolean;
+  errorMessage?: string | null;
+}
+
 export interface ImportReportPayload {
   jobId: string;
   filename: string;
@@ -387,6 +416,7 @@ export interface ImportReportPayload {
   createdAt: string;
   updatedAt: string;
   summary: ImportReportSummary;
+  aiRescue?: ImportReportAiRescueMeta;
   bucket: ImportReportBucket | 'all';
   totalFiltered: number;
   page: number;
@@ -924,6 +954,7 @@ export interface AdminUserView {
   isBanned: boolean;
   createdAt: string;
   libraryName: string | null;
+  aiDayUsed: number;
   aiMonthUsed: number;
   aiTotalUsed: number;
   ownedCount: number;

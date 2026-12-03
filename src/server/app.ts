@@ -493,9 +493,13 @@ export function createApp(options: CreateAppOptions) {
 
   const collectionImportService = new CollectionImportService({
     db: options.db,
+    config: options.config,
     jobRepo,
+    userRepo,
     catalogRepo,
     libraryRepo,
+    logRepo,
+    gemini,
     ingestionService,
     textBookResolver,
     libraryService,
@@ -551,6 +555,9 @@ export function createApp(options: CreateAppOptions) {
   });
   worker.registerHandler('collection_import', async (ctx) => {
     return collectionImportService.executeCollectionImportJob(ctx);
+  });
+  worker.registerHandler('collection_import_ai_rescue', async (ctx) => {
+    return collectionImportService.executeImportAiRescueJob(ctx);
   });
   worker.registerAfterComplete('collection_import', async (completedJob) => {
     await adminService.autoGradeWithPendingGroundTruth(completedJob.id);

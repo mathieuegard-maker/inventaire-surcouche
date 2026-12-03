@@ -311,17 +311,12 @@ export class VoiceAiService {
     return { transcript: '', items: [], committedAt: null };
   }
 
-  private currentQuotaSnapshot(userId: string): { monthKey: string; used: number; limit: number; remaining: number } {
-    const monthKey = currentMonthKey();
-    const limit = this.config.monthlyAiQuota;
-    const usage = this.userRepo.getAiUsage(userId);
-    const used = usage && usage.month_key === monthKey ? usage.month_used : 0;
-    return {
-      monthKey,
-      used,
-      limit,
-      remaining: Math.max(0, limit - used)
-    };
+  private currentQuotaSnapshot(
+    userId: string,
+    nowIso = new Date().toISOString()
+  ): { dayKey: string; monthKey: string; used: number; limit: number; remaining: number; monthUsed: number } {
+    const limit = this.config.dailyAiQuota ?? this.config.monthlyAiQuota ?? 5;
+    return this.userRepo.getDailyAiQuotaSnapshot(userId, limit, nowIso);
   }
 
   // ==================== ÉTAPE 1 : TRANSCRIPTION AUDIO (STREAMING) ====================
@@ -337,19 +332,19 @@ export class VoiceAiService {
   }): Promise<{
     transcript: string;
     sessionToken: string;
-    quota: { monthKey: string; used: number; limit: number; remaining: number };
+    quota: { dayKey: string; monthKey: string; used: number; limit: number; remaining: number; monthUsed: number };
   }> {
     if (!this.gemini.isConfigured() || !this.gemini.transcribeVoiceAudio) {
       throw new AppError(503, 'GEMINI_NOT_CONFIGURED', 'Le service de dictée vocale IA n’est pas configuré sur le serveur.');
     }
 
     const monthKey = currentMonthKey();
-    const limit = this.config.monthlyAiQuota;
+    const limit = this.config.dailyAiQuota ?? this.config.monthlyAiQuota ?? 5;
     const nowIso = new Date().toISOString();
 
     let existingSession = this.getValidSession(input.sessionToken, input.userId, input.libraryId);
     let consumedCredit = false;
-    let updatedQuota = this.currentQuotaSnapshot(input.userId);
+    let updatedQuota = this.currentQuotaSnapshot(input.userId, nowIso);
 
     if (existingSession && existingSession.transcribeCount < MAX_TRANSCRIBE_SEGMENTS_PER_SESSION) {
       // Suite vocale rattachée à une session active : incluse dans le même crédit IA
@@ -364,15 +359,14 @@ export class VoiceAiService {
         nowIso
       );
       if (!reservation.allowed) {
-        throw new AppError(429, 'AI_QUOTA_EXCEEDED', `Quota mensuel IA atteint (${limit}/${limit}).`);
+        throw new AppError(
+          429,
+          'AI_QUOTA_EXCEEDED',
+          `Quota journalier IA atteint (${limit}/${limit} aujourd’hui). Revenez demain.`
+        );
       }
       consumedCredit = true;
-      updatedQuota = {
-        monthKey,
-        used: reservation.usage.month_used,
-        limit,
-        remaining: Math.max(0, limit - reservation.usage.month_used)
-      };
+      updatedQuota = this.currentQuotaSnapshot(input.userId, nowIso);
       existingSession = {
         token: generateId('vsess'),
         userId: input.userId,
@@ -464,7 +458,7 @@ export class VoiceAiService {
   }): {
     job: BackgroundJobView;
     sessionToken: string;
-    quota: { monthKey: string; used: number; limit: number; remaining: number };
+    quota: { dayKey: string; monthKey: string; used: number; limit: number; remaining: number; monthUsed: number };
   } {
     if (!this.gemini.isConfigured() || !this.gemini.extractVoiceIntentsFromText) {
       throw new AppError(503, 'GEMINI_NOT_CONFIGURED', 'Le service d’analyse vocale IA n’est pas configuré sur le serveur.');
@@ -476,11 +470,11 @@ export class VoiceAiService {
     }
 
     const monthKey = currentMonthKey();
-    const limit = this.config.monthlyAiQuota;
+    const limit = this.config.dailyAiQuota ?? this.config.monthlyAiQuota ?? 5;
     const now = new Date().toISOString();
 
     let session = this.getValidSession(input.sessionToken, input.userId, input.libraryId);
-    let quota = this.currentQuotaSnapshot(input.userId);
+    let quota = this.currentQuotaSnapshot(input.userId, now);
     let consumedNewCredit = false;
 
     if (session && session.analyzeCount < MAX_ANALYZE_CALLS_PER_SESSION) {
@@ -495,15 +489,14 @@ export class VoiceAiService {
         now
       );
       if (!reservation.allowed) {
-        throw new AppError(429, 'AI_QUOTA_EXCEEDED', `Quota mensuel IA atteint (${limit}/${limit}).`);
+        throw new AppError(
+          429,
+          'AI_QUOTA_EXCEEDED',
+          `Quota journalier IA atteint (${limit}/${limit} aujourd’hui). Revenez demain.`
+        );
       }
       consumedNewCredit = true;
-      quota = {
-        monthKey,
-        used: reservation.usage.month_used,
-        limit,
-        remaining: Math.max(0, limit - reservation.usage.month_used)
-      };
+      quota = this.currentQuotaSnapshot(input.userId, now);
       session = {
         token: generateId('vsess'),
         userId: input.userId,

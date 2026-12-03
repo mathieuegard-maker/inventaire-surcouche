@@ -12,6 +12,8 @@ import {
   RefreshCw,
   Search,
   SlidersHorizontal,
+  Sparkles,
+  Square,
   XCircle
 } from '@lucide/vue';
 import BookLookupModal, { type BookLookupHints } from '../modals/BookLookupModal.vue';
@@ -20,12 +22,16 @@ import type { BookCreateFormInitial } from '../books/BookCreateForm.vue';
 import ImportCompareModal from './ImportCompareModal.vue';
 import PaginationBar from '../base/PaginationBar.vue';
 import { apiDownloadFile, apiRequest, ApiClientError } from '../../api/client';
+import { useAuthStore } from '../../stores/auth.store';
+import { useJobsStore } from '../../stores/jobs.store';
 import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
 import type { PhotoCandidateOption } from '../../stores/scan.store';
 import type {
   BackgroundJobStatus,
+  BackgroundJobView,
   BookView,
+  ImportAiRescueJobResultPayload,
   ImportDoubtReason,
   ImportHistoryEntry,
   ImportReportBucket,
@@ -40,6 +46,8 @@ const props = defineProps<{
   latestJobStatus?: BackgroundJobStatus | null;
 }>();
 
+const authStore = useAuthStore();
+const jobsStore = useJobsStore();
 const libraryStore = useLibraryStore();
 const uiStore = useUiStore();
 
@@ -454,6 +462,113 @@ async function handleManualBookCreated(book: BookView): Promise<void> {
   }
 }
 
+const aiRescueStarting = ref(false);
+const aiRescueStopping = ref(false);
+
+const activeRescueJobForSelected = computed<BackgroundJobView | null>(() => {
+  const job = jobsStore.activeImportAiRescueJob;
+  if (!job) return null;
+  const res = job.result as Partial<ImportAiRescueJobResultPayload> | null;
+  if (res?.parentJobId && selectedJobId.value && res.parentJobId !== selectedJobId.value) return null;
+  return job;
+});
+
+const latestRescueResultForSelected = computed<ImportAiRescueJobResultPayload | null>(() => {
+  const job = jobsStore.latestImportAiRescueJob;
+  if (!job || job.status === 'pending' || job.status === 'running') return null;
+  const res = job.result as ImportAiRescueJobResultPayload | null;
+  if (!res || res.parentJobId !== selectedJobId.value) return null;
+  return res;
+});
+
+const aiRescueQuotaInfo = computed(() => {
+  const meta = report.value?.aiRescue;
+  const batchSize = meta?.batchSize ?? 5;
+  const failedCount = report.value?.summary.failedCount ?? 0;
+  const targetPoolCount = meta && meta.eligibleCount > 0 ? meta.eligibleCount : failedCount;
+  const isRetryAll = Boolean(meta && meta.eligibleCount === 0 && failedCount > 0);
+  const remaining = authStore.profile?.aiQuota.remaining ?? 0;
+  const limit = authStore.profile?.aiQuota.limit ?? 5;
+  const isAdmin = authStore.isAdmin;
+  const maxBatches = isAdmin ? 30 : Math.max(0, remaining);
+  const maxBooks = Math.min(targetPoolCount, maxBatches * batchSize);
+  const credits = Math.ceil(maxBooks / batchSize);
+  return {
+    configured: Boolean(meta?.configured),
+    batchSize,
+    targetPoolCount,
+    isRetryAll,
+    remaining,
+    limit,
+    isAdmin,
+    maxBooks,
+    credits,
+    quotaExhausted: !isAdmin && remaining <= 0
+  };
+});
+
+async function handleStartAiRescue(): Promise<void> {
+  if (!selectedJobId.value || aiRescueStarting.value || activeRescueJobForSelected.value) return;
+  if (aiRescueQuotaInfo.value.quotaExhausted) {
+    uiStore.pushToast(
+      t('profile.importReportAiRescueQuotaExhausted', { limit: aiRescueQuotaInfo.value.limit }),
+      'danger'
+    );
+    return;
+  }
+  aiRescueStarting.value = true;
+  try {
+    const res = await apiRequest<{
+      ok: true;
+      job: BackgroundJobView;
+      targetCount: number;
+      estimatedBatches: number;
+    }>(`/api/me/imports/${encodeURIComponent(selectedJobId.value)}/ai-rescue`, {
+      method: 'POST',
+      body: { retryAlreadyTried: aiRescueQuotaInfo.value.isRetryAll }
+    });
+    jobsStore.upsertJob(res.job);
+    uiStore.pushToast(t('profile.importReportAiRescueStartedToast', { count: res.targetCount }), 'info');
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    aiRescueStarting.value = false;
+  }
+}
+
+async function handleStopAiRescue(): Promise<void> {
+  const job = activeRescueJobForSelected.value;
+  if (!job || aiRescueStopping.value) return;
+  aiRescueStopping.value = true;
+  try {
+    await jobsStore.cancelJob(job.id, 'keep_processed');
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  } finally {
+    aiRescueStopping.value = false;
+  }
+}
+
+watch(
+  () => {
+    const j = jobsStore.latestImportAiRescueJob;
+    return j ? `${j.id}:${j.status}:${j.progressDone}` : '';
+  },
+  (sig, prevSig) => {
+    if (!sig || sig === prevSig) return;
+    const j = jobsStore.latestImportAiRescueJob;
+    if (!j) return;
+    const res = j.result as Partial<ImportAiRescueJobResultPayload> | null;
+    if (res?.parentJobId && res.parentJobId !== selectedJobId.value) return;
+    if (j.status === 'done' || j.status === 'cancelled' || j.status === 'error') {
+      void fetchReport(false);
+      void authStore.fetchMe();
+    } else if (j.status === 'running' && j.progressDone > 0) {
+      void fetchReport(false);
+    }
+  }
+);
+
 watch(
   () => [props.latestJobId, props.latestJobStatus] as const,
   ([jobId, status]) => {
@@ -568,6 +683,119 @@ onMounted(() => {
           <span>{{ t('profile.importReportExportAllBtn') }}</span>
         </button>
       </div>
+    </div>
+
+    <!-- Rattrapage IA Web (onglet Échecs ou job actif) -->
+    <div
+      v-if="
+        aiRescueQuotaInfo.configured &&
+        (activeBucket === 'failed' || activeRescueJobForSelected) &&
+        (report.summary.failedCount > 0 || activeRescueJobForSelected || latestRescueResultForSelected)
+      "
+      class="ds-panel import-report__ai-rescue"
+    >
+      <div class="ds-row ds-row--between import-report__ai-rescue-head">
+        <div class="ds-row import-report__ai-rescue-title-row">
+          <Sparkles :size="17" aria-hidden="true" />
+          <strong>{{ t('profile.importReportAiRescueTitle') }}</strong>
+        </div>
+
+        <button
+          v-if="activeRescueJobForSelected"
+          type="button"
+          class="ds-btn ds-btn--danger ds-btn--sm"
+          :disabled="aiRescueStopping"
+          @click="handleStopAiRescue"
+        >
+          <Square :size="13" aria-hidden="true" />
+          <span>{{ t('profile.importReportAiRescueStopBtn') }}</span>
+        </button>
+
+        <button
+          v-else-if="report.summary.failedCount > 0"
+          type="button"
+          class="ds-btn ds-btn--primary ds-btn--sm"
+          :disabled="aiRescueStarting || aiRescueQuotaInfo.quotaExhausted"
+          @click="handleStartAiRescue"
+        >
+          <Sparkles :size="14" aria-hidden="true" />
+          <span>
+            {{
+              aiRescueQuotaInfo.isRetryAll
+                ? t('profile.importReportAiRescueRetryBtn', { count: aiRescueQuotaInfo.targetPoolCount })
+                : t('profile.importReportAiRescueBtn', { count: aiRescueQuotaInfo.targetPoolCount })
+            }}
+          </span>
+        </button>
+      </div>
+
+      <p class="ds-text-muted import-report__ai-rescue-desc">
+        {{ t('profile.importReportAiRescueDesc', { batchSize: aiRescueQuotaInfo.batchSize }) }}
+      </p>
+
+      <div v-if="activeRescueJobForSelected" class="ds-stack--sm">
+        <p class="import-report__ai-rescue-progress-text">
+          {{
+            t('profile.importReportAiRescueRunning', {
+              done: activeRescueJobForSelected.progressDone,
+              total: activeRescueJobForSelected.progressTotal,
+              rescued: (activeRescueJobForSelected.result as Partial<ImportAiRescueJobResultPayload> | null)?.rescuedCount ?? 0
+            })
+          }}
+        </p>
+        <div class="import-report__ai-rescue-bar" role="progressbar"
+          :aria-valuenow="activeRescueJobForSelected.progressDone"
+          :aria-valuemax="Math.max(1, activeRescueJobForSelected.progressTotal)"
+        >
+          <div
+            class="import-report__ai-rescue-bar-fill"
+            :style="{
+              width: `${Math.min(100, Math.round((activeRescueJobForSelected.progressDone / Math.max(1, activeRescueJobForSelected.progressTotal)) * 100))}%`
+            }"
+          />
+        </div>
+      </div>
+
+      <template v-else>
+        <p v-if="report.summary.failedCount > 0" class="ds-text-muted import-report__ai-rescue-hint">
+          <template v-if="aiRescueQuotaInfo.quotaExhausted">
+            {{ t('profile.importReportAiRescueQuotaExhausted', { limit: aiRescueQuotaInfo.limit }) }}
+          </template>
+          <template v-else-if="aiRescueQuotaInfo.isAdmin">
+            {{
+              t('profile.importReportAiRescueAdminHint', {
+                maxBooks: aiRescueQuotaInfo.maxBooks,
+                batchSize: aiRescueQuotaInfo.batchSize
+              })
+            }}
+          </template>
+          <template v-else>
+            {{
+              t('profile.importReportAiRescueQuotaHint', {
+                maxBooks: aiRescueQuotaInfo.maxBooks,
+                credits: aiRescueQuotaInfo.credits,
+                remaining: aiRescueQuotaInfo.remaining,
+                limit: aiRescueQuotaInfo.limit
+              })
+            }}
+          </template>
+        </p>
+
+        <p v-if="latestRescueResultForSelected" class="import-report__ai-rescue-summary">
+          {{
+            t('profile.importReportAiRescueDoneSummary', {
+              rescued: latestRescueResultForSelected.rescuedCount,
+              certain: latestRescueResultForSelected.certainRescuedCount,
+              doubt: latestRescueResultForSelected.doubtRescuedCount,
+              rejected: latestRescueResultForSelected.rejectedCount,
+              notFound: latestRescueResultForSelected.notFoundCount
+            })
+          }}
+          <template v-if="latestRescueResultForSelected.stoppedByQuota">
+            — {{ t('profile.importReportAiRescueStoppedQuota') }}
+          </template>
+        </p>
+      </template>
     </div>
 
     <!-- Liste paginée des lignes -->
@@ -938,5 +1166,51 @@ onMounted(() => {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   flex-shrink: 0;
+}
+
+.import-report__ai-rescue {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  border-color: var(--accent-border);
+  background: var(--bg-elevated);
+}
+
+.import-report__ai-rescue-head {
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.import-report__ai-rescue-title-row {
+  gap: var(--space-2);
+  color: var(--accent);
+}
+
+.import-report__ai-rescue-desc,
+.import-report__ai-rescue-hint,
+.import-report__ai-rescue-progress-text,
+.import-report__ai-rescue-summary {
+  margin: 0;
+  font-size: 0.86rem;
+}
+
+.import-report__ai-rescue-summary {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.import-report__ai-rescue-bar {
+  width: 100%;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.import-report__ai-rescue-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transition: width 0.25s ease;
 }
 </style>

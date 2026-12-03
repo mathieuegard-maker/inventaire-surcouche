@@ -54,9 +54,11 @@ export interface ProfilePayload {
   defaultGenres: string[];
   aiQuota: {
     monthKey: string;
+    dayKey?: string;
     used: number;
     limit: number;
     remaining: number;
+    monthUsed?: number;
   };
   unreadAlertsCount: number;
 }
@@ -88,10 +90,6 @@ function generateId(prefix: string): string {
 function generateShareCode(prefix: 'FAM' | 'PUB'): string {
   // 96 bits d'entropie (24 caractères hex) pour prévenir toute énumération des codes Foyer / Amis
   return `${prefix}-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
-}
-
-function currentMonthKey(): string {
-  return new Date().toISOString().slice(0, 7);
 }
 
 export class AuthService {
@@ -178,10 +176,8 @@ export class AuthService {
     const members = this.libraryRepo.listMembers(lib.id);
     const meMember = members.find((m) => m.user_id === user.id);
 
-    const monthKey = currentMonthKey();
-    const aiRow = this.userRepo.getAiUsage(user.id);
-    const used = aiRow && aiRow.month_key === monthKey ? aiRow.month_used : 0;
-    const limit = this.config.monthlyAiQuota;
+    const limit = this.config.dailyAiQuota ?? this.config.monthlyAiQuota ?? 5;
+    const quota = this.userRepo.getDailyAiQuotaSnapshot(user.id, limit);
 
     return {
       user: {
@@ -209,12 +205,7 @@ export class AuthService {
         }))
       },
       defaultGenres: this.userRepo.listDefaultGenres(user.id),
-      aiQuota: {
-        monthKey,
-        used,
-        limit,
-        remaining: Math.max(0, limit - used)
-      },
+      aiQuota: quota,
       unreadAlertsCount: this.libraryRepo.countActiveAlerts(lib.id)
     };
   }

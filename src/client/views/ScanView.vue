@@ -1056,7 +1056,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
             {{
               t('scan.quotaBanner', {
                 remaining: authStore.profile?.aiQuota.remaining ?? 0,
-                limit: authStore.profile?.aiQuota.limit ?? 30
+                limit: authStore.profile?.aiQuota.limit ?? 5
               })
             }}
           </span>

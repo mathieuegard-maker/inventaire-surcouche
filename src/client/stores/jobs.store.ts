@@ -67,6 +67,16 @@ export const useJobsStore = defineStore('jobs', () => {
     jobs.value.find((j) => j.type === 'collection_import' && (j.status === 'pending' || j.status === 'running')) ?? null
   );
 
+  const activeImportAiRescueJob = computed(() =>
+    jobs.value.find(
+      (j) => j.type === 'collection_import_ai_rescue' && (j.status === 'pending' || j.status === 'running')
+    ) ?? null
+  );
+
+  const latestImportAiRescueJob = computed(() =>
+    jobs.value.find((j) => j.type === 'collection_import_ai_rescue') ?? null
+  );
+
   const latestReleasesCheckJob = computed(() =>
     jobs.value.find((j) => j.type === 'releases_check') ?? null
   );
@@ -143,7 +153,8 @@ export const useJobsStore = defineStore('jobs', () => {
       (incoming.type === 'photo_commit' ||
         incoming.type === 'voice_commit' ||
         incoming.type === 'series_batch_commit' ||
-        incoming.type === 'collection_import') &&
+        incoming.type === 'collection_import' ||
+        incoming.type === 'collection_import_ai_rescue') &&
       incoming.status === 'done' &&
       prevStatus !== 'done'
     ) {
@@ -236,6 +247,7 @@ export const useJobsStore = defineStore('jobs', () => {
                     j.type === 'series_enrich_volumes' ||
                     j.type === 'series_apply_edition_covers' ||
                     j.type === 'collection_import' ||
+                    j.type === 'collection_import_ai_rescue' ||
                     j.type === 'releases_check')
               )
               .map((j) => j.id)
@@ -304,6 +316,8 @@ export const useJobsStore = defineStore('jobs', () => {
     activeSeriesBatchCommitJob,
     latestCollectionImportJob,
     activeCollectionImportJob,
+    activeImportAiRescueJob,
+    latestImportAiRescueJob,
     latestReleasesCheckJob,
     activeReleasesCheckJob,
     activeSeriesEnrichJob,

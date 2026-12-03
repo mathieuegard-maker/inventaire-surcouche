@@ -42,6 +42,7 @@ import type {
   CollectionImportComparisonItem,
   CollectionImportComparisonSnapshot,
   CollectionImportResolutionChannel,
+  ImportAiRescueJobResultPayload,
   ImportHistoryEntry,
   ImportReportBucket,
   ImportReportItemView,
@@ -51,11 +52,15 @@ import type {
   LibraryBookOverrides,
   ReadingStatus
 } from '../../shared/types/domain.types';
+import type { ServerConfig } from '../config';
+import type { GeminiConnector, GeminiWebIsbnQueryItem, GeminiWebSearchDiagnostics } from '../connectors/gemini.connector';
 import type { DatabaseAdapter } from '../db/database.adapter';
 import { AppError } from '../middleware/error.middleware';
 import type { BookRow, CatalogRepository } from '../repositories/catalog.repo';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
+import type { LogRepository } from '../repositories/log.repo';
+import type { DailyAiQuotaSnapshot, UserRepository } from '../repositories/user.repo';
 import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { TextBookResolverService } from './acquisition/text-book-resolver.service';
@@ -156,10 +161,24 @@ export interface CollectionImportResultPayload {
   stoppedEarly?: boolean;
   cancelMode?: JobCancelMode;
   verifiedRowNumbers?: number[];
+  aiRescueTriedRowNumbers?: number[];
   unmatched: CollectionImportUnmatchedItem[];
   items?: CollectionImportComparisonItem[];
   stagedEntries?: StagedImportBookEntry[];
 }
+
+interface CollectionImportAiRescueJobPayload {
+  parentJobId: string;
+  userId: string;
+  libraryId: string;
+  isAdmin: boolean;
+  filename: string;
+  defaultStatus: 'owned' | 'wish';
+  rowNumbers: number[];
+}
+
+const AI_RESCUE_BATCH_SIZE = 5;
+const AI_RESCUE_MAX_BATCHES_ADMIN = 30;
 
 interface CollectionImportJobPayload {
   userId: string;
@@ -184,9 +203,13 @@ function excelCellToString(cell: unknown): string {
 
 export class CollectionImportService {
   private readonly db?: DatabaseAdapter;
+  private readonly config?: ServerConfig;
   private readonly jobRepo: JobRepository;
+  private readonly userRepo?: UserRepository;
   private readonly catalogRepo?: CatalogRepository;
   private readonly libraryRepo?: LibraryRepository;
+  private readonly logRepo?: LogRepository;
+  private readonly gemini?: GeminiConnector;
   private readonly ingestionService: IngestionService;
   private readonly textBookResolver: TextBookResolverService;
   private readonly libraryService: LibraryService;
@@ -205,9 +228,13 @@ export class CollectionImportService {
 
   constructor(deps: {
     db?: DatabaseAdapter;
+    config?: ServerConfig;
     jobRepo: JobRepository;
+    userRepo?: UserRepository;
     catalogRepo?: CatalogRepository;
     libraryRepo?: LibraryRepository;
+    logRepo?: LogRepository;
+    gemini?: GeminiConnector;
     ingestionService: IngestionService;
     textBookResolver: TextBookResolverService;
     libraryService: LibraryService;
@@ -225,9 +252,13 @@ export class CollectionImportService {
     }) => Promise<void> | void;
   }) {
     this.db = deps.db;
+    this.config = deps.config;
     this.jobRepo = deps.jobRepo;
+    this.userRepo = deps.userRepo;
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
+    this.logRepo = deps.logRepo;
+    this.gemini = deps.gemini;
     this.ingestionService = deps.ingestionService;
     this.textBookResolver = deps.textBookResolver;
     this.libraryService = deps.libraryService;
@@ -1514,6 +1545,21 @@ export class CollectionImportService {
     const page = Math.min(totalPages, Math.max(1, input.page ?? 1));
     const start = (page - 1) * pageSize;
 
+    let triedSet = new Set<number>();
+    try {
+      if (job.result_json) {
+        const parsed = JSON.parse(job.result_json) as CollectionImportResultPayload;
+        if (Array.isArray(parsed.aiRescueTriedRowNumbers)) {
+          triedSet = new Set(parsed.aiRescueTriedRowNumbers);
+        }
+      }
+    } catch {
+      triedSet = new Set<number>();
+    }
+    const failedItems = items.filter((it) => it.bucket === 'failed');
+    const eligibleCount = failedItems.filter((it) => !triedSet.has(it.rowNumber)).length;
+    const activeRescue = this.jobRepo.findActiveJobByTypeAndPayloadKey('collection_import_ai_rescue', job.id);
+
     return {
       jobId: job.id,
       filename,
@@ -1522,6 +1568,13 @@ export class CollectionImportService {
       createdAt: job.created_at,
       updatedAt: job.updated_at,
       summary,
+      aiRescue: {
+        configured: Boolean(this.gemini?.isConfigured() && this.gemini.lookupMissingIsbnsWithWebSearch),
+        eligibleCount,
+        triedCount: failedItems.length - eligibleCount,
+        batchSize: AI_RESCUE_BATCH_SIZE,
+        activeJobId: activeRescue?.id ?? null
+      },
       bucket,
       totalFiltered,
       page,
@@ -1621,5 +1674,577 @@ export class CollectionImportService {
     }
 
     return { summary };
+  }
+
+  // ==================== RATTRAPAGE IA WEB (GEMINI + GOOGLE SEARCH GROUNDING) ====================
+
+  private appendRescueLog(entry: {
+    traceId: string;
+    userId?: string | null;
+    step: string;
+    status: 'ok' | 'warn' | 'error' | 'skip';
+    durationMs?: number | null;
+    summary: string;
+    payload?: unknown;
+  }): void {
+    try {
+      this.logRepo?.append({
+        traceId: entry.traceId,
+        userId: entry.userId ?? null,
+        channel: 'import',
+        stage: 'import_ai_rescue',
+        step: entry.step,
+        status: entry.status,
+        durationMs: entry.durationMs ?? null,
+        summary: entry.summary,
+        payload: entry.payload
+      });
+    } catch {
+      // ne jamais faire échouer le rattrapage pour un log
+    }
+  }
+
+  /**
+   * Verrou 3 strict : vérifie que le livre réel résolu en Étage 2 depuis l'ISBN proposé par Gemini
+   * correspond bien à la ligne du fichier Excel (empêche toute hallucination ou substitution de tome).
+   */
+  private isAiRescuedBookCoherentWithRow(
+    input: CollectionImportComparisonItem['input'],
+    book: ReturnType<IngestionService['buildMergedBookView']>
+  ): { ok: boolean; reason: string } {
+    const rowTitle = (input.title ?? '').trim();
+    const rowSeries = (input.series ?? '').trim();
+    const rowAuthor = (input.author ?? '').trim();
+    const rowVolNorm = normalizeSeriesNumber(input.volumeNumber ?? '');
+    const rowVolNum = rowVolNorm && /^\d+$/.test(rowVolNorm) ? parseInt(rowVolNorm, 10) : null;
+
+    const bookTitle = (book.title ?? '').trim();
+    const bookSeries = (book.seriesName ?? '').trim();
+    const bookFullTitle = `${bookSeries} ${bookTitle}`.trim();
+
+    const rowAuthors = parseCreatorNames(rowAuthor);
+    const hasAuthorComparison = rowAuthors.length > 0 && book.authors.length > 0;
+    const authorMatch =
+      !hasAuthorComparison ||
+      rowAuthors.some((ra) => book.authors.some((ba) => matchesAuthorName(ba, ra)));
+
+    const seriesMatch =
+      Boolean(rowSeries && bookSeries) &&
+      (isCompatibleSeriesName(rowSeries, bookSeries) || tokenOverlapRatio(rowSeries, bookSeries) >= 0.45);
+    const seriesMatchesBookTitle =
+      Boolean(rowSeries && bookTitle) &&
+      (isCompatibleSeriesName(rowSeries, bookTitle) || tokenOverlapRatio(rowSeries, bookTitle) >= 0.5);
+
+    const hasDistinctiveTitle = Boolean(rowTitle && !isGenericVolumeTitle(rowTitle, rowSeries));
+    const normRowTitle = normalizeTextKey(rowTitle);
+    const normBookTitle = normalizeTextKey(bookTitle);
+    const strongTitleMatch =
+      hasDistinctiveTitle &&
+      (titlesCompatibleForMatch(rowTitle, rowSeries, bookTitle) ||
+        tokenOverlapRatio(rowTitle, bookTitle) >= 0.45 ||
+        (normRowTitle.length >= 6 && normBookTitle.includes(normRowTitle)) ||
+        (normBookTitle.length >= 6 && normRowTitle.includes(normBookTitle)) ||
+        tokenOverlapRatio(rowTitle, bookFullTitle) >= 0.55);
+
+    // 1. Si un titre distinctif est fourni dans le fichier, il DOIT concorder avec le livre réel
+    if (hasDistinctiveTitle && !strongTitleMatch) {
+      return { ok: false, reason: 'title_incoherent' };
+    }
+
+    // 2. Si aucun titre distinctif (seulement série + tome), la série DOIT concorder
+    if (!hasDistinctiveTitle && rowSeries && !seriesMatch && !seriesMatchesBookTitle) {
+      return { ok: false, reason: 'series_incoherent' };
+    }
+
+    // 3. Rejet des substitutions de tome quand les numéros se contredisent sans titre exact commun
+    if (
+      rowVolNum !== null &&
+      book.volumeNumber !== null &&
+      rowVolNum !== book.volumeNumber &&
+      !(hasDistinctiveTitle && (normRowTitle === normBookTitle || tokenOverlapRatio(rowTitle, bookTitle) >= 0.65))
+    ) {
+      return { ok: false, reason: `volume_mismatch_${rowVolNum}_vs_${book.volumeNumber}` };
+    }
+
+    // 4. Contrôle auteur : si auteurs connus des deux côtés et totalement disjoints, exige une correspondance titre+série quasi exacte
+    if (hasAuthorComparison && !authorMatch) {
+      const exactTitleAndSeries =
+        hasDistinctiveTitle &&
+        normRowTitle.length >= 8 &&
+        (normRowTitle === normBookTitle || tokenOverlapRatio(rowTitle, bookTitle) >= 0.75) &&
+        (!rowSeries || seriesMatch || seriesMatchesBookTitle);
+      if (!exactTitleAndSeries) {
+        return { ok: false, reason: 'author_incoherent' };
+      }
+    }
+
+    return { ok: true, reason: 'ok' };
+  }
+
+  startImportAiWebRescue(input: {
+    userId: string;
+    libraryId: string;
+    isAdmin: boolean;
+    jobId: string;
+    retryAlreadyTried?: boolean;
+    maxItems?: number;
+  }): {
+    job: BackgroundJobView;
+    targetCount: number;
+    estimatedBatches: number;
+    quota: DailyAiQuotaSnapshot;
+  } {
+    if (!this.gemini?.isConfigured() || !this.gemini.lookupMissingIsbnsWithWebSearch) {
+      throw new AppError(
+        503,
+        'GEMINI_NOT_CONFIGURED',
+        'La recherche web IA (Gemini) n’est pas configurée sur le serveur.'
+      );
+    }
+
+    const parentJob = this.findAuthorizedImportJob(input.userId, input.libraryId, input.jobId);
+    if (parentJob.status !== 'done') {
+      throw new AppError(400, 'IMPORT_NOT_DONE', 'Attendez la fin de l’import avant de lancer le rattrapage IA.');
+    }
+
+    const limit = this.config?.dailyAiQuota ?? this.config?.monthlyAiQuota ?? 5;
+    const now = new Date().toISOString();
+    const quota = this.userRepo
+      ? this.userRepo.getDailyAiQuotaSnapshot(input.userId, limit, now)
+      : { dayKey: now.slice(0, 10), monthKey: now.slice(0, 7), used: 0, limit, remaining: limit, monthUsed: 0 };
+
+    // Idempotence : si un rattrapage tourne déjà sur cet import, renvoyer le job actif
+    const existingActive = this.jobRepo.findActiveJobByTypeAndPayloadKey('collection_import_ai_rescue', parentJob.id);
+    if (existingActive) {
+      return {
+        job: mapJobRowToView(existingActive),
+        targetCount: existingActive.progress_total,
+        estimatedBatches: Math.max(1, Math.ceil(existingActive.progress_total / AI_RESCUE_BATCH_SIZE)),
+        quota
+      };
+    }
+
+    let parsedResult: CollectionImportResultPayload | null = null;
+    try {
+      if (parentJob.result_json) parsedResult = JSON.parse(parentJob.result_json) as CollectionImportResultPayload;
+    } catch {
+      parsedResult = null;
+    }
+    if (!parsedResult || !Array.isArray(parsedResult.items)) {
+      throw new AppError(400, 'IMPORT_REPORT_EMPTY', 'Aucun détail exploitable pour cet import.');
+    }
+
+    let defaultStatus: 'owned' | 'wish' = 'owned';
+    try {
+      const p = JSON.parse(parentJob.payload_json) as Partial<CollectionImportJobPayload>;
+      if (p.defaultStatus === 'wish') defaultStatus = 'wish';
+    } catch {
+      // default owned
+    }
+
+    const triedSet = new Set<number>(
+      Array.isArray(parsedResult.aiRescueTriedRowNumbers) ? parsedResult.aiRescueTriedRowNumbers : []
+    );
+    const allFailed = parsedResult.items.filter((it) => it.status === 'unmatched');
+    if (allFailed.length === 0) {
+      throw new AppError(400, 'NO_FAILED_ROWS', 'Aucun échec restant à rattraper sur cet import.');
+    }
+
+    const untriedFailed = allFailed.filter((it) => !triedSet.has(it.rowNumber));
+    const pool = input.retryAlreadyTried || untriedFailed.length === 0 ? allFailed : untriedFailed;
+
+    if (!input.isAdmin && quota.remaining <= 0) {
+      throw new AppError(
+        429,
+        'AI_QUOTA_EXCEEDED',
+        `Quota journalier IA atteint (${limit}/${limit} aujourd’hui). Revenez demain.`
+      );
+    }
+
+    const maxBatches = input.isAdmin ? AI_RESCUE_MAX_BATCHES_ADMIN : Math.max(1, quota.remaining);
+    const maxItemsCap = Math.min(
+      pool.length,
+      maxBatches * AI_RESCUE_BATCH_SIZE,
+      input.maxItems ? Math.max(1, Math.min(150, input.maxItems)) : maxBatches * AI_RESCUE_BATCH_SIZE
+    );
+    const targetRowNumbers = pool.slice(0, maxItemsCap).map((it) => it.rowNumber);
+    const estimatedBatches = Math.ceil(targetRowNumbers.length / AI_RESCUE_BATCH_SIZE);
+
+    const payload: CollectionImportAiRescueJobPayload = {
+      parentJobId: parentJob.id,
+      userId: input.userId,
+      libraryId: input.libraryId,
+      isAdmin: input.isAdmin,
+      filename: parsedResult.filename || 'import',
+      defaultStatus,
+      rowNumbers: targetRowNumbers
+    };
+
+    const row = this.jobRepo.createJob({
+      id: generateId('ires'),
+      type: 'collection_import_ai_rescue',
+      userId: input.userId,
+      libraryId: input.libraryId,
+      payload,
+      progressTotal: targetRowNumbers.length,
+      now
+    });
+
+    this.onJobChanged?.(row);
+    this.onJobEnqueued?.();
+
+    return {
+      job: mapJobRowToView(row),
+      targetCount: targetRowNumbers.length,
+      estimatedBatches,
+      quota
+    };
+  }
+
+  async executeImportAiRescueJob(
+    ctx: JobHandlerContext
+  ): Promise<{ result: ImportAiRescueJobResultPayload; total: number; done?: number }> {
+    const payload = ctx.payload as unknown as CollectionImportAiRescueJobPayload;
+    const total = Math.max(1, payload.rowNumbers?.length ?? 0);
+
+    const rescueResult: ImportAiRescueJobResultPayload = {
+      parentJobId: payload.parentJobId,
+      filename: payload.filename || 'import',
+      attemptedCount: 0,
+      rescuedCount: 0,
+      certainRescuedCount: 0,
+      doubtRescuedCount: 0,
+      rejectedCount: 0,
+      notFoundCount: 0,
+      batchesExecuted: 0,
+      stoppedByQuota: false,
+      stoppedEarly: false,
+      errorMessage: null
+    };
+
+    if (!this.gemini?.isConfigured() || !this.gemini.lookupMissingIsbnsWithWebSearch) {
+      rescueResult.errorMessage = 'La recherche web IA n’est pas configurée sur le serveur.';
+      return { result: rescueResult, total, done: 0 };
+    }
+
+    const parentJob = this.jobRepo.findJobById(payload.parentJobId);
+    if (!parentJob || !parentJob.result_json) {
+      rescueResult.errorMessage = 'Import d’origine introuvable.';
+      return { result: rescueResult, total, done: 0 };
+    }
+
+    let parsedResult: CollectionImportResultPayload;
+    try {
+      parsedResult = JSON.parse(parentJob.result_json) as CollectionImportResultPayload;
+    } catch {
+      rescueResult.errorMessage = 'Rapport d’import illisible.';
+      return { result: rescueResult, total, done: 0 };
+    }
+    if (!Array.isArray(parsedResult.items)) {
+      return { result: rescueResult, total, done: 0 };
+    }
+
+    // Récupère les lignes complètes du payload original (éditeur, date, statut lecture/possession)
+    const originalRowByNum = new Map<number, ImportedBookRow>();
+    try {
+      const parentPayload = JSON.parse(parentJob.payload_json) as Partial<CollectionImportJobPayload>;
+      for (const r of parentPayload.rows ?? []) {
+        originalRowByNum.set(r.rowNumber, r);
+      }
+    } catch {
+      // optionnel
+    }
+
+    const targetRowSet = new Set(payload.rowNumbers ?? []);
+    const targetItems = parsedResult.items.filter(
+      (it) => it.status === 'unmatched' && targetRowSet.has(it.rowNumber)
+    );
+    if (targetItems.length === 0) {
+      return { result: rescueResult, total: 0, done: 0 };
+    }
+
+    // Regroupement intelligent par série normalisée afin de garder les tomes d'une même série dans le même paquet de 5
+    const groupedBySeries = new Map<string, CollectionImportComparisonItem[]>();
+    for (const item of targetItems) {
+      const key = normalizeTextKey(item.input.series || '') || `__standalone_${item.rowNumber}`;
+      const list = groupedBySeries.get(key);
+      if (list) list.push(item);
+      else groupedBySeries.set(key, [item]);
+    }
+    const orderedTargets: CollectionImportComparisonItem[] = [];
+    for (const list of groupedBySeries.values()) {
+      orderedTargets.push(...list);
+    }
+
+    const batches: CollectionImportComparisonItem[][] = [];
+    for (let i = 0; i < orderedTargets.length; i += AI_RESCUE_BATCH_SIZE) {
+      batches.push(orderedTargets.slice(i, i + AI_RESCUE_BATCH_SIZE));
+    }
+
+    const triedSet = new Set<number>(
+      Array.isArray(parsedResult.aiRescueTriedRowNumbers) ? parsedResult.aiRescueTriedRowNumbers : []
+    );
+    const verifiedSet = new Set<number>(
+      Array.isArray(parsedResult.verifiedRowNumbers) ? parsedResult.verifiedRowNumbers : []
+    );
+    const dailyLimit = this.config?.dailyAiQuota ?? this.config?.monthlyAiQuota ?? 5;
+
+    ctx.reportProgress(0, orderedTargets.length, rescueResult);
+
+    const persistParentProgress = () => {
+      parsedResult.aiRescueTriedRowNumbers = Array.from(triedSet).sort((a, b) => a - b);
+      parsedResult.unmatchedCount = (parsedResult.unmatched ?? []).length;
+      const totalRows = parsedResult.totalRows ?? parentJob.progress_total ?? parsedResult.items!.length;
+      const skippedCount = parsedResult.skippedCount ?? 0;
+      const { summary } = this.evaluateItemsWithBatchLookup(
+        payload.libraryId,
+        parsedResult.items!,
+        verifiedSet,
+        totalRows,
+        skippedCount
+      );
+      parsedResult.certainCount = summary.certainCount;
+      parsedResult.doubtCount = summary.doubtCount;
+      const updatedParent = this.jobRepo.updateJobResult(parentJob.id, parsedResult, new Date().toISOString());
+      if (updatedParent) this.onJobChanged?.(updatedParent);
+    };
+
+    for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
+      if (ctx.isCancelled() || ctx.getCancelMode?.()) {
+        rescueResult.stoppedEarly = true;
+        break;
+      }
+
+      const batch = batches[batchIdx];
+      const nowIso = new Date().toISOString();
+      const monthKey = nowIso.slice(0, 7);
+
+      // Consomme 1 crédit IA journalier atomiquement juste avant l'appel Gemini (zéro gaspillage si annulé avant)
+      if (this.userRepo) {
+        const reservation = this.userRepo.consumeAiUsageIfAvailable(
+          payload.userId,
+          monthKey,
+          dailyLimit,
+          Boolean(payload.isAdmin),
+          nowIso,
+          1
+        );
+        if (!reservation.allowed) {
+          rescueResult.stoppedByQuota = true;
+          break;
+        }
+      }
+
+      const queryItems: GeminiWebIsbnQueryItem[] = batch.map((it) => {
+        const orig = originalRowByNum.get(it.rowNumber);
+        return {
+          rowNumber: it.rowNumber,
+          series: it.input.series,
+          volumeNumber: it.input.volumeNumber,
+          title: it.input.title,
+          author: it.input.author,
+          publisher: it.input.publisher ?? orig?.publisher ?? null,
+          publishYear: orig?.publishYear ?? null
+        };
+      });
+
+      let diag: GeminiWebSearchDiagnostics | null = null;
+      let matches;
+      const batchStartedAt = Date.now();
+      try {
+        matches = await this.gemini.lookupMissingIsbnsWithWebSearch({
+          items: queryItems,
+          onDiagnostics: (d) => {
+            diag = d;
+          }
+        });
+        rescueResult.batchesExecuted++;
+        const capturedDiag = diag as GeminiWebSearchDiagnostics | null;
+        this.appendRescueLog({
+          traceId: ctx.job.id,
+          userId: payload.userId,
+          step: 'gemini_search_batch',
+          status: 'ok',
+          durationMs: capturedDiag?.durationMs ?? Date.now() - batchStartedAt,
+          summary: `Paquet ${batchIdx + 1}/${batches.length} (${batch.length} livres, ${capturedDiag?.modelUsed ?? 'gemini'}) -> ${matches.filter((m) => m.isbn13).length} ISBN proposé(s)`,
+          payload: {
+            parentJobId: parentJob.id,
+            batchIndex: batchIdx + 1,
+            rowNumbers: batch.map((b) => b.rowNumber),
+            modelUsed: capturedDiag?.modelUsed ?? null,
+            webSearchQueries: capturedDiag?.webSearchQueries ?? [],
+            groundingUrls: capturedDiag?.groundingUrls ?? [],
+            matches
+          }
+        });
+      } catch (err) {
+        // Rembourse le crédit journalier si l'appel Gemini a échoué
+        if (this.userRepo) {
+          this.userRepo.refundAiUsage(payload.userId, monthKey, new Date().toISOString(), 1);
+        }
+        const msg = err instanceof Error ? err.message : 'Erreur Gemini Search';
+        rescueResult.errorMessage = msg;
+        this.appendRescueLog({
+          traceId: ctx.job.id,
+          userId: payload.userId,
+          step: 'gemini_search_batch',
+          status: 'error',
+          durationMs: Date.now() - batchStartedAt,
+          summary: `Échec paquet ${batchIdx + 1}/${batches.length} : ${msg}`,
+          payload: {
+            parentJobId: parentJob.id,
+            rowNumbers: batch.map((b) => b.rowNumber),
+            error: msg
+          }
+        });
+        // Si quota/surcharge Gemini, arrêter proprement sans perdre les paquets précédents
+        break;
+      }
+
+      const matchByRow = new Map(matches.map((m) => [m.rowNumber, m]));
+
+      for (const item of batch) {
+        if (ctx.isCancelled()) {
+          rescueResult.stoppedEarly = true;
+          break;
+        }
+        rescueResult.attemptedCount++;
+        triedSet.add(item.rowNumber);
+
+        const proposed = matchByRow.get(item.rowNumber);
+        // Verrou 1 : ISBN-13 syntaxiquement + mathématiquement valide
+        if (!proposed?.isbn13 || !isbnUtil.isValidBookBarcode(proposed.isbn13)) {
+          rescueResult.notFoundCount++;
+          continue;
+        }
+
+        try {
+          // Verrou 2 : Résolution réelle dans nos catalogues Étage 2 (BnF / SUDOC / Inventaire / Google Books / Open Library)
+          const resolved = await this.ingestionService.resolveIsbns({
+            rawIsbns: [proposed.isbn13],
+            channel: 'import',
+            action: 'preview',
+            userId: payload.userId,
+            libraryId: payload.libraryId
+          });
+          const resolvedItem = resolved.results[0];
+          if (!resolvedItem?.found || !resolvedItem.book) {
+            rescueResult.rejectedCount++;
+            this.appendRescueLog({
+              traceId: ctx.job.id,
+              userId: payload.userId,
+              step: 'verify_isbn',
+              status: 'warn',
+              summary: `Ligne ${item.rowNumber} : ISBN ${proposed.isbn13} introuvable en Étage 2 (rejeté)`,
+              payload: { rowNumber: item.rowNumber, input: item.input, proposed }
+            });
+            continue;
+          }
+
+          // Verrou 3 : Contrôle de cohérence sémantique strict entre la ligne Excel et l'ouvrage réel
+          const coherence = this.isAiRescuedBookCoherentWithRow(item.input, resolvedItem.book);
+          if (!coherence.ok) {
+            rescueResult.rejectedCount++;
+            this.appendRescueLog({
+              traceId: ctx.job.id,
+              userId: payload.userId,
+              step: 'verify_coherence',
+              status: 'warn',
+              summary: `Ligne ${item.rowNumber} : ISBN ${proposed.isbn13} rejeté (${coherence.reason}) — attendu "${item.input.title || item.input.series}" vs trouvé "${resolvedItem.book.title}"`,
+              payload: {
+                rowNumber: item.rowNumber,
+                reason: coherence.reason,
+                input: item.input,
+                proposed,
+                resolvedBook: {
+                  id: resolvedItem.book.id,
+                  title: resolvedItem.book.title,
+                  seriesName: resolvedItem.book.seriesName,
+                  volumeNumber: resolvedItem.book.volumeNumber,
+                  authors: resolvedItem.book.authors
+                }
+              }
+            });
+            continue;
+          }
+
+          // Tous les verrous sont passés -> ajout propre au foyer (Couche 3) et mise à jour de la ligne du rapport
+          const origRow = originalRowByNum.get(item.rowNumber);
+          const targetStatus: 'owned' | 'wish' =
+            origRow?.ownershipStatus === 'wish' || origRow?.ownershipStatus === 'owned'
+              ? origRow.ownershipStatus
+              : payload.defaultStatus;
+          const nowSave = new Date().toISOString();
+
+          if (this.libraryRepo) {
+            this.libraryRepo.upsertLibraryBookStatus({
+              libraryId: payload.libraryId,
+              bookId: resolvedItem.book.id,
+              status: targetStatus,
+              wishedByUserId: targetStatus === 'wish' ? payload.userId : null,
+              now: nowSave
+            });
+          } else {
+            this.libraryService.applyBatchStatus({
+              libraryId: payload.libraryId,
+              userId: payload.userId,
+              bookIds: [resolvedItem.book.id],
+              status: targetStatus
+            });
+          }
+
+          if (origRow) {
+            const hasReading =
+              (origRow.readingStatus !== null && origRow.readingStatus !== 'none') ||
+              (origRow.rating !== null && origRow.rating > 0) ||
+              (origRow.notes !== null && origRow.notes.length > 0);
+            if (hasReading) {
+              this.readingService.saveReadingState({
+                userId: payload.userId,
+                libraryId: payload.libraryId,
+                bookId: resolvedItem.book.id,
+                status: origRow.readingStatus ?? 'none',
+                rating: origRow.rating ?? 0,
+                notes: origRow.notes ?? ''
+              });
+            }
+          }
+
+          item.status = 'matched';
+          item.resolutionChannel = 'ai_web_search';
+          item.unmatchedReason = null;
+          item.resolvedBookId = resolvedItem.book.id;
+          item.resolvedIsbn13 = resolvedItem.book.primaryIsbn13 ?? proposed.isbn13;
+          const snap = this.buildLiveSnapshotForItem(payload.libraryId, item);
+          if (snap) item.snapshot = snap;
+
+          parsedResult.importedCount = (parsedResult.importedCount ?? 0) + 1;
+          parsedResult.resolvedBySearchCount = (parsedResult.resolvedBySearchCount ?? 0) + 1;
+          parsedResult.unmatched = (parsedResult.unmatched ?? []).filter((u) => u.rowNumber !== item.rowNumber);
+          parsedResult.unmatchedCount = parsedResult.unmatched.length;
+
+          const classified = classifyImportReportItem(item, item.snapshot, { verified: false });
+          rescueResult.rescuedCount++;
+          if (classified.bucket === 'certain') rescueResult.certainRescuedCount++;
+          else rescueResult.doubtRescuedCount++;
+        } catch (err) {
+          rescueResult.rejectedCount++;
+          this.appendRescueLog({
+            traceId: ctx.job.id,
+            userId: payload.userId,
+            step: 'verify_isbn',
+            status: 'warn',
+            summary: `Ligne ${item.rowNumber} : erreur lors de la vérification de ${proposed.isbn13}`,
+            payload: { rowNumber: item.rowNumber, isbn13: proposed.isbn13, error: err instanceof Error ? err.message : String(err) }
+          });
+        }
+      }
+
+      persistParentProgress();
+      ctx.reportProgress(rescueResult.attemptedCount, orderedTargets.length, rescueResult);
+    }
+
+    persistParentProgress();
+    return { result: rescueResult, total: orderedTargets.length, done: rescueResult.attemptedCount };
   }
 }

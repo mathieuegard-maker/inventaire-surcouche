@@ -448,16 +448,19 @@ export class PhotoAiService {
     imageDataUrl: string;
     mimeType: string;
     notifyOnComplete?: boolean;
-  }): Promise<{ job: BackgroundJobView; quota: { monthKey: string; used: number; limit: number; remaining: number } }> {
+  }): Promise<{
+    job: BackgroundJobView;
+    quota: { dayKey: string; monthKey: string; used: number; limit: number; remaining: number; monthUsed: number };
+  }> {
     if (!this.gemini.isConfigured()) {
       throw new AppError(503, 'GEMINI_NOT_CONFIGURED', 'Le service Photo IA n’est pas configuré sur le serveur.');
     }
 
     const monthKey = currentMonthKey();
-    const limit = this.config.monthlyAiQuota;
+    const limit = this.config.dailyAiQuota ?? this.config.monthlyAiQuota ?? 5;
     const now = new Date().toISOString();
 
-    // SEC-03 : réservation atomique du crédit quota AVANT l'écriture disque (anti-TOCTOU)
+    // SEC-03 : réservation atomique du crédit quota JOURNALIER AVANT l'écriture disque (anti-TOCTOU)
     const reservation = this.userRepo.consumeAiUsageIfAvailable(
       input.userId,
       monthKey,
@@ -466,7 +469,11 @@ export class PhotoAiService {
       now
     );
     if (!reservation.allowed) {
-      throw new AppError(429, 'AI_QUOTA_EXCEEDED', `Quota mensuel Photo IA atteint (${limit}/${limit}).`);
+      throw new AppError(
+        429,
+        'AI_QUOTA_EXCEEDED',
+        `Quota journalier IA atteint (${limit}/${limit} aujourd’hui). Revenez demain.`
+      );
     }
 
     // SEC-04 : compresse la photo privée Photo IA hors du dossier public /data/covers/ -> /data/photo-previews/
@@ -479,7 +486,7 @@ export class PhotoAiService {
       throw err;
     }
 
-    const updatedUsage = reservation.usage;
+    const updatedQuota = this.userRepo.getDailyAiQuotaSnapshot(input.userId, limit, now);
 
     const row = this.jobRepo.createJob({
       id: generateId('pjob'),
@@ -500,12 +507,7 @@ export class PhotoAiService {
 
     return {
       job: mapJobRowToView(row),
-      quota: {
-        monthKey,
-        used: updatedUsage.month_used,
-        limit,
-        remaining: Math.max(0, limit - updatedUsage.month_used)
-      }
+      quota: updatedQuota
     };
   }
 

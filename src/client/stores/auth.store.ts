@@ -36,9 +36,11 @@ export interface AuthProfile {
   defaultGenres: string[];
   aiQuota: {
     monthKey: string;
+    dayKey?: string;
     used: number;
     limit: number;
     remaining: number;
+    monthUsed?: number;
   };
   unreadAlertsCount: number;
 }

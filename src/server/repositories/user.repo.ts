@@ -38,8 +38,19 @@ export interface UserAiUsageRow {
   user_id: string;
   month_key: string;
   month_used: number;
+  day_key: string | null;
+  day_used: number;
   total_used: number;
   updated_at: string;
+}
+
+export interface DailyAiQuotaSnapshot {
+  dayKey: string;
+  monthKey: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  monthUsed: number;
 }
 
 export class UserRepository {
@@ -326,70 +337,117 @@ export class UserRepository {
     return this.db.get<UserAiUsageRow>('SELECT * FROM user_ai_usage WHERE user_id = ? LIMIT 1', [userId]);
   }
 
-  incrementAiUsage(userId: string, monthKey: string, now: string): UserAiUsageRow {
+  getDailyAiQuotaSnapshot(userId: string, limit: number, nowIso = new Date().toISOString()): DailyAiQuotaSnapshot {
+    const dayKey = nowIso.slice(0, 10);
+    const monthKey = nowIso.slice(0, 7);
+    const existing = this.getAiUsage(userId);
+    const used = existing && existing.day_key === dayKey ? Number(existing.day_used ?? 0) : 0;
+    const monthUsed = existing && existing.month_key === monthKey ? Number(existing.month_used ?? 0) : 0;
+    return {
+      dayKey,
+      monthKey,
+      used,
+      limit,
+      remaining: Math.max(0, limit - used),
+      monthUsed
+    };
+  }
+
+  incrementAiUsage(userId: string, monthKey: string, now: string, count = 1): UserAiUsageRow {
+    const delta = Math.max(1, Math.floor(count));
+    const dayKey = now.slice(0, 10);
+    const effectiveMonthKey = monthKey || now.slice(0, 7);
     const existing = this.getAiUsage(userId);
     if (!existing) {
       this.db.run(
-        `INSERT INTO user_ai_usage (user_id, month_key, month_used, total_used, updated_at)
-         VALUES (?, ?, 1, 1, ?)`,
-        [userId, monthKey, now]
+        `INSERT INTO user_ai_usage (user_id, month_key, month_used, day_key, day_used, total_used, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [userId, effectiveMonthKey, delta, dayKey, delta, delta, now]
       );
     } else {
-      const nextMonthUsed = existing.month_key === monthKey ? existing.month_used + 1 : 1;
-      const nextTotal = existing.total_used + 1;
+      const nextMonthUsed = existing.month_key === effectiveMonthKey ? existing.month_used + delta : delta;
+      const nextDayUsed = existing.day_key === dayKey ? Number(existing.day_used ?? 0) + delta : delta;
+      const nextTotal = existing.total_used + delta;
       this.db.run(
         `UPDATE user_ai_usage
-         SET month_key = ?, month_used = ?, total_used = ?, updated_at = ?
+         SET month_key = ?, month_used = ?, day_key = ?, day_used = ?, total_used = ?, updated_at = ?
          WHERE user_id = ?`,
-        [monthKey, nextMonthUsed, nextTotal, now, userId]
+        [effectiveMonthKey, nextMonthUsed, dayKey, nextDayUsed, nextTotal, now, userId]
       );
     }
     return this.getAiUsage(userId)!;
   }
 
   /**
-   * Vérifie et consomme 1 crédit Photo IA de manière atomique dans une transaction SQLite (anti-TOCTOU).
+   * Vérifie et consomme `count` crédit(s) IA sur le quota JOURNALIER de manière atomique (anti-TOCTOU).
+   * Conserve également le cumul mensuel et total historique pour le tableau de bord Admin.
    */
   consumeAiUsageIfAvailable(
     userId: string,
     monthKey: string,
     limit: number,
     bypassLimit: boolean,
-    now: string
+    now: string,
+    count = 1
   ): { allowed: boolean; usage: UserAiUsageRow } {
+    const delta = Math.max(1, Math.floor(count));
+    const dayKey = now.slice(0, 10);
+    const effectiveMonthKey = monthKey || now.slice(0, 7);
     return this.db.transaction(() => {
       const existing = this.getAiUsage(userId);
-      const currentMonthUsed = existing && existing.month_key === monthKey ? existing.month_used : 0;
-      if (!bypassLimit && currentMonthUsed >= limit) {
+      const currentDayUsed = existing && existing.day_key === dayKey ? Number(existing.day_used ?? 0) : 0;
+      const currentMonthUsed = existing && existing.month_key === effectiveMonthKey ? existing.month_used : 0;
+      if (!bypassLimit && currentDayUsed + delta > limit) {
         return {
           allowed: false,
-          usage: existing ?? { user_id: userId, month_key: monthKey, month_used: currentMonthUsed, total_used: 0, updated_at: now }
+          usage: existing ?? {
+            user_id: userId,
+            month_key: effectiveMonthKey,
+            month_used: currentMonthUsed,
+            day_key: dayKey,
+            day_used: currentDayUsed,
+            total_used: 0,
+            updated_at: now
+          }
         };
       }
-      const updated = this.incrementAiUsage(userId, monthKey, now);
+      const updated = this.incrementAiUsage(userId, effectiveMonthKey, now, delta);
       return { allowed: true, usage: updated };
     });
   }
 
-  refundAiUsage(userId: string, monthKey: string, now: string): void {
+  refundAiUsage(userId: string, monthKey: string, now: string, count = 1): void {
+    const delta = Math.max(1, Math.floor(count));
+    const dayKey = now.slice(0, 10);
+    const effectiveMonthKey = monthKey || now.slice(0, 7);
     this.db.transaction(() => {
       const existing = this.getAiUsage(userId);
-      if (!existing || existing.month_key !== monthKey || existing.month_used <= 0) return;
+      if (!existing) return;
+      const nextDayUsed = existing.day_key === dayKey ? Math.max(0, Number(existing.day_used ?? 0) - delta) : Number(existing.day_used ?? 0);
+      const nextMonthUsed = existing.month_key === effectiveMonthKey ? Math.max(0, existing.month_used - delta) : existing.month_used;
+      const nextTotal = Math.max(0, existing.total_used - delta);
       this.db.run(
         `UPDATE user_ai_usage
-         SET month_used = MAX(0, month_used - 1), total_used = MAX(0, total_used - 1), updated_at = ?
+         SET day_used = ?, month_used = ?, total_used = ?, updated_at = ?
          WHERE user_id = ?`,
-        [now, userId]
+        [nextDayUsed, nextMonthUsed, nextTotal, now, userId]
       );
     });
   }
 
   resetAiUsage(userId: string, monthKey: string, now: string): void {
+    const dayKey = now.slice(0, 10);
+    const effectiveMonthKey = monthKey || now.slice(0, 7);
     this.db.run(
-      `INSERT INTO user_ai_usage (user_id, month_key, month_used, total_used, updated_at)
-       VALUES (?, ?, 0, 0, ?)
-       ON CONFLICT(user_id) DO UPDATE SET month_key = excluded.month_key, month_used = 0, updated_at = excluded.updated_at`,
-      [userId, monthKey, now]
+      `INSERT INTO user_ai_usage (user_id, month_key, month_used, day_key, day_used, total_used, updated_at)
+       VALUES (?, ?, 0, ?, 0, 0, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         month_key = excluded.month_key,
+         month_used = 0,
+         day_key = excluded.day_key,
+         day_used = 0,
+         updated_at = excluded.updated_at`,
+      [userId, effectiveMonthKey, dayKey, now]
     );
   }
 }

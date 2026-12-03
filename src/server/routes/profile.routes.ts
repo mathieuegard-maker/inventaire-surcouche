@@ -5,6 +5,7 @@ import {
   collectionImportPreviewRequestSchema,
   collectionImportRequestSchema,
   deleteAccountSchema,
+  importAiRescueSchema,
   importReportActionSchema,
   reorderDefaultGenresSchema,
   updateDefaultGenresSchema,
@@ -211,6 +212,24 @@ export function createProfileRoutes(
       resolvedIsbn13: body.resolvedIsbn13
     });
     return c.json({ ok: true, ...outcome });
+  });
+
+  router.post('/imports/:jobId/ai-rescue', zValidator('json', importAiRescueSchema), (c) => {
+    const auth = c.get('auth')!;
+    if (!collectionImportService) {
+      return c.json({ error: { code: 'IMPORT_UNAVAILABLE', message: 'Service import non disponible.' } }, 503);
+    }
+    const jobId = c.req.param('jobId');
+    const body = c.req.valid('json');
+    const outcome = collectionImportService.startImportAiWebRescue({
+      userId: auth.userId,
+      libraryId: auth.libraryId,
+      isAdmin: auth.isAdmin,
+      jobId,
+      retryAlreadyTried: body.retryAlreadyTried,
+      maxItems: body.maxItems
+    });
+    return c.json({ ok: true, ...outcome }, 201);
   });
 
   return router;
