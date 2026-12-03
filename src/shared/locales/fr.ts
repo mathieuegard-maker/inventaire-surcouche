@@ -1160,21 +1160,29 @@ export const fr = {
       'Complétez librement tous les champs (auteurs, rôles, couverture, genres…) : ce livre sera créé dans votre foyer et résoudra automatiquement cette ligne d’import.',
     importReportEmptyBucket: 'Aucune ligne dans cette catégorie.',
     importReportEmptySearch: 'Aucune ligne ne correspond à votre filtre.',
-    importReportAiRescueTitle: 'Rattrapage IA Web (recherche Google vérifiée)',
+    importReportAiRescueTitle: 'Rattrapage IA (correction + recherche Google vérifiée)',
     importReportAiRescueDesc:
-      'Recherche les ISBN manquants sur internet par paquets de {batchSize} livres (regroupés par série), puis vérifie chaque ISBN dans nos catalogues avant ajout.',
-    importReportAiRescueBtn: 'Rattraper par IA Web ({count} échec(s))',
-    importReportAiRescueRetryBtn: 'Relancer IA Web ({count} échec(s))',
+      'Traite les échecs par paquets de {batchSize} livres (regroupés par série) : Passe 1 corrige fautes/abréviations sur nos catalogues gratuits, puis Passe 2 recherche les ISBN irréductibles sur Google avant vérification.',
+    importReportAiRescueBtn: 'Rattraper par IA ({count} échec(s))',
+    importReportAiRescueRetryBtn: 'Relancer IA ({count} échec(s))',
     importReportAiRescueQuotaHint:
       'Jusqu’à {maxBooks} livre(s) traités maintenant ({credits} crédit(s) IA max · {remaining}/{limit} restant(s) aujourd’hui).',
     importReportAiRescueAdminHint:
       'Mode admin : jusqu’à {maxBooks} livre(s) par lancement (par paquets de {batchSize}).',
-    importReportAiRescueRunning: 'Recherche web IA en cours : {done} / {total} traité(s)… ({rescued} retrouvé(s))',
+    importReportAiRescueRunning: 'Rattrapage IA en cours : {done} / {total} traité(s)… ({rescued} retrouvé(s))',
     importReportAiRescueStopBtn: 'Arrêter',
-    importReportAiRescueStartedToast: 'Rattrapage IA Web lancé sur {count} échec(s)…',
+    importReportAiRescueStartedToast: 'Rattrapage IA lancé sur {count} échec(s)…',
     importReportAiRescueDoneSummary:
       'Dernier rattrapage IA : {rescued} retrouvé(s) ({certain} succès certain(s), {doubt} doute(s) à vérifier) · {rejected} rejeté(s) · {notFound} introuvable(s).',
+    importReportAiRescuePassBreakdown:
+      'Détail : {pass1} via Passe 1 (correction IA + catalogues) · {pass2} via Passe 2 (Google Search, {queries} req. web).',
+    importReportAiRescueSearchFallbackFreeTier:
+      'Google Search non actif sur la clé Gemini actuelle (Free Tier / quota Google) — seule la Passe 1 (correction IA + catalogues gratuits) a tourné.',
+    importReportAiRescueSearchFallbackCap:
+      'Plafond mensuel global Google Search atteint — seule la Passe 1 (correction IA + catalogues gratuits) a tourné.',
     importReportAiRescueStoppedQuota: 'Rattrapage interrompu : quota IA du jour atteint (les livres déjà retrouvés sont conservés).',
+    importReportAiRescueStoppedGlobalBudget:
+      'Rattrapage interrompu : plafond mensuel global IA atteint sur le serveur (les livres déjà retrouvés sont conservés).',
     importReportAiRescueQuotaExhausted: 'Quota IA journalier atteint ({limit}/{limit}). Revenez demain pour poursuivre le rattrapage.',
     importUnmatchedTitle: 'Lignes non importées ({count}) — aucun ISBN trouvé',
     importUnmatchedRow: 'Ligne {row} : {label}',
@@ -1578,7 +1586,14 @@ export const fr = {
     logsSearchPlaceholder: 'Filtrer par trace_id ou résumé...',
     logsEmpty: 'Aucun log correspondant.',
     exportLogsBtn: 'Exporter JSON',
-    logsPurgedToast: '{count} log(s) purgé(s).'
+    logsPurgedToast: '{count} log(s) purgé(s).',
+    aiBudgetTitle: 'Budget IA mensuel global (coupe-circuit · {month})',
+    aiBudgetCallsLabel: 'Appels IA Gemini ce mois',
+    aiBudgetSearchLabel: 'Requêtes Google Search Grounding ce mois',
+    aiBudgetUnlimited: '{used} (illimité)',
+    aiBudgetDisabled: 'Désactivé (plafond à 0)',
+    aiBudgetUserDailyHint: 'Quota individuel : {limit} appel(s) IA / jour par utilisateur standard (illimité admin, plafonné par le coupe-circuit global).',
+    aiBudgetSearchFreeHint: 'Seuil gratuit Gemini 3.x Tier 1 : 5 000 requêtes Search / mois (coupe-circuit réglé à {cap}).'
   },
   debug: {
     title: 'Cache Local (IndexedDB)',

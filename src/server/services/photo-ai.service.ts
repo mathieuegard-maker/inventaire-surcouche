@@ -23,6 +23,7 @@ import type { DatabaseAdapter } from '../db/database.adapter';
 import type { BibliographicConnectors } from '../connectors/types';
 import type { GeminiConnector, GeminiExtractedBookHint } from '../connectors/gemini.connector';
 import type { CatalogRepository } from '../repositories/catalog.repo';
+import type { AiBudgetRepository } from '../repositories/ai-budget.repo';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import type { UserRepository } from '../repositories/user.repo';
@@ -120,6 +121,7 @@ export class PhotoAiService {
   private readonly config: ServerConfig;
   private readonly gemini: GeminiConnector;
   private readonly userRepo: UserRepository;
+  private readonly aiBudgetRepo?: AiBudgetRepository;
   private readonly catalogRepo: CatalogRepository;
   private readonly libraryRepo: LibraryRepository;
   private readonly jobRepo: JobRepository;
@@ -158,6 +160,7 @@ export class PhotoAiService {
     gemini: GeminiConnector;
     connectors: BibliographicConnectors;
     userRepo: UserRepository;
+    aiBudgetRepo?: AiBudgetRepository;
     catalogRepo: CatalogRepository;
     libraryRepo: LibraryRepository;
     jobRepo: JobRepository;
@@ -194,6 +197,7 @@ export class PhotoAiService {
     this.config = deps.config;
     this.gemini = deps.gemini;
     this.userRepo = deps.userRepo;
+    this.aiBudgetRepo = deps.aiBudgetRepo;
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
     this.jobRepo = deps.jobRepo;
@@ -476,13 +480,29 @@ export class PhotoAiService {
       );
     }
 
+    // Coupe-circuit budgétaire mensuel global serveur (protège la facture même pour les comptes admin)
+    if (this.aiBudgetRepo) {
+      const globalCap = this.config.monthlyGlobalAiCap ?? 1500;
+      const globalRes = this.aiBudgetRepo.consumeGlobalAiCallIfAvailable(monthKey, globalCap, now);
+      if (!globalRes.allowed) {
+        this.userRepo.refundAiUsage(input.userId, monthKey, now);
+        throw new AppError(
+          429,
+          'AI_GLOBAL_BUDGET_EXCEEDED',
+          `Plafond mensuel global IA atteint (${globalCap}/${globalCap} ce mois). Réessayez le mois prochain.`
+        );
+      }
+    }
+
     // SEC-04 : compresse la photo privée Photo IA hors du dossier public /data/covers/ -> /data/photo-previews/
     let previewCoverKey: string;
     try {
       const storedPreview = await this.coverService.storePrivatePhotoPreview(input.imageDataUrl);
       previewCoverKey = storedPreview.previewKey;
     } catch (err) {
-      this.userRepo.refundAiUsage(input.userId, monthKey, new Date().toISOString());
+      const refundIso = new Date().toISOString();
+      this.userRepo.refundAiUsage(input.userId, monthKey, refundIso);
+      this.aiBudgetRepo?.refundGlobalAiCall(monthKey, refundIso);
       throw err;
     }
 

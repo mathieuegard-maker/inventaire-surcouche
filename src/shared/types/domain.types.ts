@@ -300,6 +300,7 @@ export type CollectionImportResolutionChannel =
   | 'isbn_direct'
   | 'search_to_isbn'
   | 'cache'
+  | 'ai_catalog_rewrite'
   | 'ai_web_search'
   | 'unmatched';
 
@@ -391,19 +392,32 @@ export interface ImportReportAiRescueMeta {
   triedCount: number;
   batchSize: number;
   activeJobId: string | null;
+  searchGroundingAvailable?: boolean;
+  monthlySearchUsed?: number;
+  monthlySearchCap?: number;
 }
+
+export type ImportAiSearchGroundingSkipReason =
+  | 'global_cap_reached'
+  | 'provider_quota_or_free_tier'
+  | 'disabled';
 
 export interface ImportAiRescueJobResultPayload {
   parentJobId: string;
   filename: string;
   attemptedCount: number;
   rescuedCount: number;
+  pass1RescuedCount?: number;
+  pass2RescuedCount?: number;
   certainRescuedCount: number;
   doubtRescuedCount: number;
   rejectedCount: number;
   notFoundCount: number;
   batchesExecuted: number;
+  searchQueriesUsed?: number;
+  searchGroundingSkippedReason?: ImportAiSearchGroundingSkipReason | null;
   stoppedByQuota?: boolean;
+  stoppedByGlobalBudget?: boolean;
   stoppedEarly?: boolean;
   errorMessage?: string | null;
 }
@@ -920,6 +934,17 @@ export interface AdminRecentActivityItem {
   durationSec: number | null;
 }
 
+export interface AdminAiGlobalBudgetView {
+  monthKey: string;
+  aiCallsUsed: number;
+  aiCallsCap: number;
+  aiCallsRemaining: number | null;
+  searchQueriesUsed: number;
+  searchQueriesCap: number;
+  searchQueriesRemaining: number;
+  dailyUserQuota: number;
+}
+
 export interface AdminOverviewView {
   usersCount: number;
   librariesCount: number;
@@ -943,6 +968,7 @@ export interface AdminOverviewView {
   categoryBreakdown: AdminCategoryBreakdownItem[];
   catalogEvolution: AdminCatalogEvolution;
   recentActivities: AdminRecentActivityItem[];
+  aiGlobalBudget?: AdminAiGlobalBudgetView;
 }
 
 export interface AdminUserView {

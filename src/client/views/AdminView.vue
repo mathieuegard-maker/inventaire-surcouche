@@ -996,6 +996,65 @@ onMounted(() => {
           </button>
         </div>
 
+        <!-- Budget IA mensuel global (coupe-circuit FinOps serveur) -->
+        <div v-if="overview.aiGlobalBudget" class="ds-card ds-stack">
+          <div class="ds-row">
+            <Activity :size="18" class="admin-section-icon" aria-hidden="true" />
+            <h2>{{ t('admin.aiBudgetTitle', { month: overview.aiGlobalBudget.monthKey }) }}</h2>
+          </div>
+
+          <div class="admin-cat-list">
+            <div class="admin-cat-row">
+              <div class="ds-row ds-row--between admin-cat-row__head">
+                <strong>{{ t('admin.aiBudgetCallsLabel') }}</strong>
+                <span class="ds-text-muted">
+                  {{
+                    overview.aiGlobalBudget.aiCallsCap > 0
+                      ? `${overview.aiGlobalBudget.aiCallsUsed} / ${overview.aiGlobalBudget.aiCallsCap}`
+                      : t('admin.aiBudgetUnlimited', { used: overview.aiGlobalBudget.aiCallsUsed })
+                  }}
+                </span>
+              </div>
+              <div v-if="overview.aiGlobalBudget.aiCallsCap > 0" class="admin-progress-track">
+                <div
+                  class="admin-progress-fill"
+                  :style="{
+                    width: `${Math.min(100, Math.round((overview.aiGlobalBudget.aiCallsUsed / overview.aiGlobalBudget.aiCallsCap) * 100))}%`
+                  }"
+                />
+              </div>
+            </div>
+
+            <div class="admin-cat-row">
+              <div class="ds-row ds-row--between admin-cat-row__head">
+                <strong>{{ t('admin.aiBudgetSearchLabel') }}</strong>
+                <span class="ds-text-muted">
+                  {{
+                    overview.aiGlobalBudget.searchQueriesCap > 0
+                      ? `${overview.aiGlobalBudget.searchQueriesUsed} / ${overview.aiGlobalBudget.searchQueriesCap}`
+                      : t('admin.aiBudgetDisabled')
+                  }}
+                </span>
+              </div>
+              <div v-if="overview.aiGlobalBudget.searchQueriesCap > 0" class="admin-progress-track">
+                <div
+                  class="admin-progress-fill"
+                  :style="{
+                    width: `${Math.min(100, Math.round((overview.aiGlobalBudget.searchQueriesUsed / overview.aiGlobalBudget.searchQueriesCap) * 100))}%`
+                  }"
+                />
+              </div>
+            </div>
+          </div>
+
+          <p class="ds-text-muted admin-user-meta-line">
+            {{ t('admin.aiBudgetUserDailyHint', { limit: overview.aiGlobalBudget.dailyUserQuota }) }}
+            <template v-if="overview.aiGlobalBudget.searchQueriesCap > 0">
+              · {{ t('admin.aiBudgetSearchFreeHint', { cap: overview.aiGlobalBudget.searchQueriesCap }) }}
+            </template>
+          </p>
+        </div>
+
         <!-- Activité glissante & santé du Catalogue Central -->
         <div class="ds-card ds-stack">
           <div class="ds-row">

@@ -34,6 +34,7 @@ import type { ServerConfig } from '../config';
 import type { BibliographicConnectors } from '../connectors/types';
 import type { GeminiCallDiagnostics, GeminiConnector } from '../connectors/gemini.connector';
 import { AppError } from '../middleware/error.middleware';
+import type { AiBudgetRepository } from '../repositories/ai-budget.repo';
 import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
@@ -166,6 +167,7 @@ export class VoiceAiService {
   private readonly gemini: GeminiConnector;
   private readonly connectors: BibliographicConnectors;
   private readonly userRepo: UserRepository;
+  private readonly aiBudgetRepo?: AiBudgetRepository;
   private readonly catalogRepo: CatalogRepository;
   private readonly libraryRepo: LibraryRepository;
   private readonly jobRepo: JobRepository;
@@ -189,6 +191,7 @@ export class VoiceAiService {
     gemini: GeminiConnector;
     connectors: BibliographicConnectors;
     userRepo: UserRepository;
+    aiBudgetRepo?: AiBudgetRepository;
     catalogRepo: CatalogRepository;
     libraryRepo: LibraryRepository;
     jobRepo: JobRepository;
@@ -205,6 +208,7 @@ export class VoiceAiService {
     this.gemini = deps.gemini;
     this.connectors = deps.connectors;
     this.userRepo = deps.userRepo;
+    this.aiBudgetRepo = deps.aiBudgetRepo;
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
     this.jobRepo = deps.jobRepo;
@@ -365,6 +369,18 @@ export class VoiceAiService {
           `Quota journalier IA atteint (${limit}/${limit} aujourd’hui). Revenez demain.`
         );
       }
+      if (this.aiBudgetRepo) {
+        const globalCap = this.config.monthlyGlobalAiCap ?? 1500;
+        const globalRes = this.aiBudgetRepo.consumeGlobalAiCallIfAvailable(monthKey, globalCap, nowIso);
+        if (!globalRes.allowed) {
+          this.userRepo.refundAiUsage(input.userId, monthKey, nowIso);
+          throw new AppError(
+            429,
+            'AI_GLOBAL_BUDGET_EXCEEDED',
+            `Plafond mensuel global IA atteint (${globalCap}/${globalCap} ce mois). Réessayez le mois prochain.`
+          );
+        }
+      }
       consumedCredit = true;
       updatedQuota = this.currentQuotaSnapshot(input.userId, nowIso);
       existingSession = {
@@ -419,7 +435,9 @@ export class VoiceAiService {
       };
     } catch (err) {
       if (consumedCredit) {
-        this.userRepo.refundAiUsage(input.userId, monthKey, new Date().toISOString());
+        const refundIso = new Date().toISOString();
+        this.userRepo.refundAiUsage(input.userId, monthKey, refundIso);
+        this.aiBudgetRepo?.refundGlobalAiCall(monthKey, refundIso);
         this.sessions.delete(existingSession.token);
       } else if (existingSession) {
         existingSession.transcribeCount = Math.max(0, existingSession.transcribeCount - 1);
@@ -494,6 +512,18 @@ export class VoiceAiService {
           'AI_QUOTA_EXCEEDED',
           `Quota journalier IA atteint (${limit}/${limit} aujourd’hui). Revenez demain.`
         );
+      }
+      if (this.aiBudgetRepo) {
+        const globalCap = this.config.monthlyGlobalAiCap ?? 1500;
+        const globalRes = this.aiBudgetRepo.consumeGlobalAiCallIfAvailable(monthKey, globalCap, now);
+        if (!globalRes.allowed) {
+          this.userRepo.refundAiUsage(input.userId, monthKey, now);
+          throw new AppError(
+            429,
+            'AI_GLOBAL_BUDGET_EXCEEDED',
+            `Plafond mensuel global IA atteint (${globalCap}/${globalCap} ce mois). Réessayez le mois prochain.`
+          );
+        }
       }
       consumedNewCredit = true;
       quota = this.currentQuotaSnapshot(input.userId, now);

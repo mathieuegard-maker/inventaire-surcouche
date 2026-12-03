@@ -53,9 +53,17 @@ import type {
   ReadingStatus
 } from '../../shared/types/domain.types';
 import type { ServerConfig } from '../config';
-import type { GeminiConnector, GeminiWebIsbnQueryItem, GeminiWebSearchDiagnostics } from '../connectors/gemini.connector';
+import {
+  GeminiSearchGroundingUnavailableError,
+  type GeminiCatalogRewriteDiagnostics,
+  type GeminiCatalogRewriteSuggestion,
+  type GeminiConnector,
+  type GeminiWebIsbnQueryItem,
+  type GeminiWebSearchDiagnostics
+} from '../connectors/gemini.connector';
 import type { DatabaseAdapter } from '../db/database.adapter';
 import { AppError } from '../middleware/error.middleware';
+import type { AiBudgetRepository } from '../repositories/ai-budget.repo';
 import type { BookRow, CatalogRepository } from '../repositories/catalog.repo';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
@@ -201,11 +209,54 @@ function excelCellToString(cell: unknown): string {
   return String(cell);
 }
 
+function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j++) prev[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+    }
+    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+  }
+  return prev[b.length];
+}
+
+/**
+ * Overlap tolérant aux fautes de frappe Excel isolées (ex. "centille" <-> "centile", "maltesse" <-> "maltese")
+ * uniquement pour des mots significatifs (>= 5 car. -> dist <= 1 ; >= 8 car. -> dist <= 2).
+ */
+function fuzzyTokenOverlapRatio(a: string, b: string): number {
+  const stop = new Set(['le', 'la', 'les', 'un', 'une', 'des', 'de', 'du', 'd', 'l', 'et', 'en', 'au', 'aux', 'a', 'the', 'of']);
+  const tokA = normalizeTextKey(a).split(' ').filter((w) => w.length >= 2 && !stop.has(w));
+  const tokB = normalizeTextKey(b).split(' ').filter((w) => w.length >= 2 && !stop.has(w));
+  if (tokA.length === 0 || tokB.length === 0) return 0;
+  let matched = 0;
+  for (const wa of tokA) {
+    const ok = tokB.some((wb) => {
+      if (wa === wb) return true;
+      const minLen = Math.min(wa.length, wb.length);
+      if (minLen < 5) return false;
+      const maxDist = minLen >= 8 ? 2 : 1;
+      if (Math.abs(wa.length - wb.length) > maxDist) return false;
+      return levenshteinDistance(wa, wb) <= maxDist;
+    });
+    if (ok) matched++;
+  }
+  return matched / Math.max(tokA.length, tokB.length);
+}
+
 export class CollectionImportService {
   private readonly db?: DatabaseAdapter;
   private readonly config?: ServerConfig;
   private readonly jobRepo: JobRepository;
   private readonly userRepo?: UserRepository;
+  private readonly aiBudgetRepo?: AiBudgetRepository;
   private readonly catalogRepo?: CatalogRepository;
   private readonly libraryRepo?: LibraryRepository;
   private readonly logRepo?: LogRepository;
@@ -231,6 +282,7 @@ export class CollectionImportService {
     config?: ServerConfig;
     jobRepo: JobRepository;
     userRepo?: UserRepository;
+    aiBudgetRepo?: AiBudgetRepository;
     catalogRepo?: CatalogRepository;
     libraryRepo?: LibraryRepository;
     logRepo?: LogRepository;
@@ -255,6 +307,7 @@ export class CollectionImportService {
     this.config = deps.config;
     this.jobRepo = deps.jobRepo;
     this.userRepo = deps.userRepo;
+    this.aiBudgetRepo = deps.aiBudgetRepo;
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
     this.logRepo = deps.logRepo;
@@ -1560,6 +1613,18 @@ export class CollectionImportService {
     const eligibleCount = failedItems.filter((it) => !triedSet.has(it.rowNumber)).length;
     const activeRescue = this.jobRepo.findActiveJobByTypeAndPayloadKey('collection_import_ai_rescue', job.id);
 
+    const monthKey = new Date().toISOString().slice(0, 7);
+    const searchCap = this.config?.monthlyGlobalSearchCap ?? 4500;
+    const budgetSnap = this.aiBudgetRepo?.getMonthlySnapshot(
+      monthKey,
+      this.config?.monthlyGlobalAiCap ?? 1500,
+      searchCap
+    );
+    const aiConfigured = Boolean(
+      this.gemini?.isConfigured() &&
+        (this.gemini.rewriteMissingBooksForCatalogSearch || this.gemini.lookupMissingIsbnsWithWebSearch)
+    );
+
     return {
       jobId: job.id,
       filename,
@@ -1569,11 +1634,14 @@ export class CollectionImportService {
       updatedAt: job.updated_at,
       summary,
       aiRescue: {
-        configured: Boolean(this.gemini?.isConfigured() && this.gemini.lookupMissingIsbnsWithWebSearch),
+        configured: aiConfigured,
         eligibleCount,
         triedCount: failedItems.length - eligibleCount,
         batchSize: AI_RESCUE_BATCH_SIZE,
-        activeJobId: activeRescue?.id ?? null
+        activeJobId: activeRescue?.id ?? null,
+        searchGroundingAvailable: budgetSnap ? budgetSnap.searchGroundingAllowed : searchCap > 0,
+        monthlySearchUsed: budgetSnap?.searchQueriesUsed ?? 0,
+        monthlySearchCap: searchCap
       },
       bucket,
       totalFiltered,
@@ -1730,10 +1798,14 @@ export class CollectionImportService {
 
     const seriesMatch =
       Boolean(rowSeries && bookSeries) &&
-      (isCompatibleSeriesName(rowSeries, bookSeries) || tokenOverlapRatio(rowSeries, bookSeries) >= 0.45);
+      (isCompatibleSeriesName(rowSeries, bookSeries) ||
+        tokenOverlapRatio(rowSeries, bookSeries) >= 0.45 ||
+        fuzzyTokenOverlapRatio(rowSeries, bookSeries) >= 0.65);
     const seriesMatchesBookTitle =
       Boolean(rowSeries && bookTitle) &&
-      (isCompatibleSeriesName(rowSeries, bookTitle) || tokenOverlapRatio(rowSeries, bookTitle) >= 0.5);
+      (isCompatibleSeriesName(rowSeries, bookTitle) ||
+        tokenOverlapRatio(rowSeries, bookTitle) >= 0.5 ||
+        fuzzyTokenOverlapRatio(rowSeries, bookTitle) >= 0.65);
 
     const hasDistinctiveTitle = Boolean(rowTitle && !isGenericVolumeTitle(rowTitle, rowSeries));
     const normRowTitle = normalizeTextKey(rowTitle);
@@ -1742,9 +1814,11 @@ export class CollectionImportService {
       hasDistinctiveTitle &&
       (titlesCompatibleForMatch(rowTitle, rowSeries, bookTitle) ||
         tokenOverlapRatio(rowTitle, bookTitle) >= 0.45 ||
+        fuzzyTokenOverlapRatio(rowTitle, bookTitle) >= 0.65 ||
         (normRowTitle.length >= 6 && normBookTitle.includes(normRowTitle)) ||
         (normBookTitle.length >= 6 && normRowTitle.includes(normBookTitle)) ||
-        tokenOverlapRatio(rowTitle, bookFullTitle) >= 0.55);
+        tokenOverlapRatio(rowTitle, bookFullTitle) >= 0.55 ||
+        fuzzyTokenOverlapRatio(rowTitle, bookFullTitle) >= 0.65);
 
     // 1. Si un titre distinctif est fourni dans le fichier, il DOIT concorder avec le livre réel
     if (hasDistinctiveTitle && !strongTitleMatch) {
@@ -1794,7 +1868,11 @@ export class CollectionImportService {
     estimatedBatches: number;
     quota: DailyAiQuotaSnapshot;
   } {
-    if (!this.gemini?.isConfigured() || !this.gemini.lookupMissingIsbnsWithWebSearch) {
+    const aiAvailable = Boolean(
+      this.gemini?.isConfigured() &&
+        (this.gemini.rewriteMissingBooksForCatalogSearch || this.gemini.lookupMissingIsbnsWithWebSearch)
+    );
+    if (!aiAvailable) {
       throw new AppError(
         503,
         'GEMINI_NOT_CONFIGURED',
@@ -1809,9 +1887,10 @@ export class CollectionImportService {
 
     const limit = this.config?.dailyAiQuota ?? this.config?.monthlyAiQuota ?? 5;
     const now = new Date().toISOString();
+    const monthKey = now.slice(0, 7);
     const quota = this.userRepo
       ? this.userRepo.getDailyAiQuotaSnapshot(input.userId, limit, now)
-      : { dayKey: now.slice(0, 10), monthKey: now.slice(0, 7), used: 0, limit, remaining: limit, monthUsed: 0 };
+      : { dayKey: now.slice(0, 10), monthKey, used: 0, limit, remaining: limit, monthUsed: 0 };
 
     // Idempotence : si un rattrapage tourne déjà sur cet import, renvoyer le job actif
     const existingActive = this.jobRepo.findActiveJobByTypeAndPayloadKey('collection_import_ai_rescue', parentJob.id);
@@ -1822,6 +1901,23 @@ export class CollectionImportService {
         estimatedBatches: Math.max(1, Math.ceil(existingActive.progress_total / AI_RESCUE_BATCH_SIZE)),
         quota
       };
+    }
+
+    // Coupe-circuit global mensuel serveur (protège la dépense même pour les comptes admin)
+    if (this.aiBudgetRepo) {
+      const globalAiCap = this.config?.monthlyGlobalAiCap ?? 1500;
+      const globalSnap = this.aiBudgetRepo.getMonthlySnapshot(
+        monthKey,
+        globalAiCap,
+        this.config?.monthlyGlobalSearchCap ?? 4500
+      );
+      if (!globalSnap.aiCallsAllowed) {
+        throw new AppError(
+          429,
+          'AI_GLOBAL_BUDGET_EXCEEDED',
+          `Plafond mensuel global IA atteint (${globalAiCap}/${globalAiCap} ce mois). Réessayez le mois prochain.`
+        );
+      }
     }
 
     let parsedResult: CollectionImportResultPayload | null = null;
@@ -1912,17 +2008,24 @@ export class CollectionImportService {
       filename: payload.filename || 'import',
       attemptedCount: 0,
       rescuedCount: 0,
+      pass1RescuedCount: 0,
+      pass2RescuedCount: 0,
       certainRescuedCount: 0,
       doubtRescuedCount: 0,
       rejectedCount: 0,
       notFoundCount: 0,
       batchesExecuted: 0,
+      searchQueriesUsed: 0,
+      searchGroundingSkippedReason: null,
       stoppedByQuota: false,
+      stoppedByGlobalBudget: false,
       stoppedEarly: false,
       errorMessage: null
     };
 
-    if (!this.gemini?.isConfigured() || !this.gemini.lookupMissingIsbnsWithWebSearch) {
+    const hasPass1 = Boolean(this.gemini?.isConfigured() && this.gemini.rewriteMissingBooksForCatalogSearch);
+    const hasPass2 = Boolean(this.gemini?.isConfigured() && this.gemini.lookupMissingIsbnsWithWebSearch);
+    if (!hasPass1 && !hasPass2) {
       rescueResult.errorMessage = 'La recherche web IA n’est pas configurée sur le serveur.';
       return { result: rescueResult, total, done: 0 };
     }
@@ -1988,6 +2091,8 @@ export class CollectionImportService {
       Array.isArray(parsedResult.verifiedRowNumbers) ? parsedResult.verifiedRowNumbers : []
     );
     const dailyLimit = this.config?.dailyAiQuota ?? this.config?.monthlyAiQuota ?? 5;
+    const globalAiCap = this.config?.monthlyGlobalAiCap ?? 1500;
+    const globalSearchCap = this.config?.monthlyGlobalSearchCap ?? 4500;
 
     ctx.reportProgress(0, orderedTargets.length, rescueResult);
 
@@ -2009,6 +2114,146 @@ export class CollectionImportService {
       if (updatedParent) this.onJobChanged?.(updatedParent);
     };
 
+    const commitRescuedBook = (
+      item: CollectionImportComparisonItem,
+      resolvedBook: ReturnType<IngestionService['buildMergedBookView']>,
+      fallbackIsbn13: string,
+      channel: 'ai_catalog_rewrite' | 'ai_web_search'
+    ) => {
+      const origRow = originalRowByNum.get(item.rowNumber);
+      const targetStatus: 'owned' | 'wish' =
+        origRow?.ownershipStatus === 'wish' || origRow?.ownershipStatus === 'owned'
+          ? origRow.ownershipStatus
+          : payload.defaultStatus;
+      const nowSave = new Date().toISOString();
+
+      if (this.libraryRepo) {
+        this.libraryRepo.upsertLibraryBookStatus({
+          libraryId: payload.libraryId,
+          bookId: resolvedBook.id,
+          status: targetStatus,
+          wishedByUserId: targetStatus === 'wish' ? payload.userId : null,
+          now: nowSave
+        });
+      } else {
+        this.libraryService.applyBatchStatus({
+          libraryId: payload.libraryId,
+          userId: payload.userId,
+          bookIds: [resolvedBook.id],
+          status: targetStatus
+        });
+      }
+
+      if (origRow) {
+        const hasReading =
+          (origRow.readingStatus !== null && origRow.readingStatus !== 'none') ||
+          (origRow.rating !== null && origRow.rating > 0) ||
+          (origRow.notes !== null && origRow.notes.length > 0);
+        if (hasReading) {
+          this.readingService.saveReadingState({
+            userId: payload.userId,
+            libraryId: payload.libraryId,
+            bookId: resolvedBook.id,
+            status: origRow.readingStatus ?? 'none',
+            rating: origRow.rating ?? 0,
+            notes: origRow.notes ?? ''
+          });
+        }
+      }
+
+      item.status = 'matched';
+      item.resolutionChannel = channel;
+      item.unmatchedReason = null;
+      item.resolvedBookId = resolvedBook.id;
+      item.resolvedIsbn13 = resolvedBook.primaryIsbn13 ?? fallbackIsbn13;
+      const snap = this.buildLiveSnapshotForItem(payload.libraryId, item);
+      if (snap) item.snapshot = snap;
+
+      parsedResult.importedCount = (parsedResult.importedCount ?? 0) + 1;
+      parsedResult.resolvedBySearchCount = (parsedResult.resolvedBySearchCount ?? 0) + 1;
+      parsedResult.unmatched = (parsedResult.unmatched ?? []).filter((u) => u.rowNumber !== item.rowNumber);
+      parsedResult.unmatchedCount = parsedResult.unmatched.length;
+
+      const classified = classifyImportReportItem(item, item.snapshot, { verified: false });
+      rescueResult.rescuedCount++;
+      if (channel === 'ai_catalog_rewrite') {
+        rescueResult.pass1RescuedCount = (rescueResult.pass1RescuedCount ?? 0) + 1;
+      } else {
+        rescueResult.pass2RescuedCount = (rescueResult.pass2RescuedCount ?? 0) + 1;
+      }
+      if (classified.bucket === 'certain') rescueResult.certainRescuedCount++;
+      else rescueResult.doubtRescuedCount++;
+    };
+
+    /**
+     * Vérifie un ISBN candidat via les Verrous 1 (EAN-13) -> 2 (résolution réelle Étage 2) -> 3 (cohérence sémantique).
+     */
+    const verifyAndResolveCandidateIsbn = async (
+      item: CollectionImportComparisonItem,
+      rawIsbn: string,
+      stepPrefix: string,
+      extraMeta: Record<string, unknown>
+    ): Promise<
+      | { ok: true; book: ReturnType<IngestionService['buildMergedBookView']>; isbn13: string }
+      | { ok: false; rejected: boolean }
+    > => {
+      const normalized = isbnUtil.normalizeToIsbn13(rawIsbn);
+      if (!normalized || !isbnUtil.isValidBookBarcode(normalized)) {
+        return { ok: false, rejected: false };
+      }
+
+      const resolved = await this.ingestionService.resolveIsbns({
+        rawIsbns: [normalized],
+        channel: 'import',
+        action: 'preview',
+        userId: payload.userId,
+        libraryId: payload.libraryId
+      });
+      const resolvedItem = resolved.results[0];
+      if (!resolvedItem?.found || !resolvedItem.book) {
+        this.appendRescueLog({
+          traceId: ctx.job.id,
+          userId: payload.userId,
+          step: 'verify_isbn',
+          status: 'warn',
+          summary: `Ligne ${item.rowNumber} : ISBN ${normalized} introuvable en Étage 2 (rejeté)`,
+          payload: { pass: stepPrefix, rowNumber: item.rowNumber, input: item.input, isbn13: normalized, ...extraMeta }
+        });
+        return { ok: false, rejected: true };
+      }
+
+      const coherence = this.isAiRescuedBookCoherentWithRow(item.input, resolvedItem.book);
+      if (!coherence.ok) {
+        this.appendRescueLog({
+          traceId: ctx.job.id,
+          userId: payload.userId,
+          step: 'verify_coherence',
+          status: 'warn',
+          summary: `Ligne ${item.rowNumber} : ISBN ${normalized} rejeté (${coherence.reason}) — attendu "${item.input.title || item.input.series}" vs trouvé "${resolvedItem.book.title}"`,
+          payload: {
+            pass: stepPrefix,
+            rowNumber: item.rowNumber,
+            reason: coherence.reason,
+            input: item.input,
+            isbn13: normalized,
+            ...extraMeta,
+            resolvedBook: {
+              id: resolvedItem.book.id,
+              title: resolvedItem.book.title,
+              seriesName: resolvedItem.book.seriesName,
+              volumeNumber: resolvedItem.book.volumeNumber,
+              authors: resolvedItem.book.authors
+            }
+          }
+        });
+        return { ok: false, rejected: true };
+      }
+
+      return { ok: true, book: resolvedItem.book, isbn13: normalized };
+    };
+
+    let searchGroundingUnavailableInJob = false;
+
     for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
       if (ctx.isCancelled() || ctx.getCancelMode?.()) {
         rescueResult.stoppedEarly = true;
@@ -2019,7 +2264,8 @@ export class CollectionImportService {
       const nowIso = new Date().toISOString();
       const monthKey = nowIso.slice(0, 7);
 
-      // Consomme 1 crédit IA journalier atomiquement juste avant l'appel Gemini (zéro gaspillage si annulé avant)
+      // 1. Consommation atomique du quota journalier utilisateur
+      let consumedUserCredit = false;
       if (this.userRepo) {
         const reservation = this.userRepo.consumeAiUsageIfAvailable(
           payload.userId,
@@ -2033,7 +2279,35 @@ export class CollectionImportService {
           rescueResult.stoppedByQuota = true;
           break;
         }
+        consumedUserCredit = true;
       }
+
+      // 2. Consommation atomique du coupe-circuit budgétaire mensuel global serveur
+      let consumedGlobalCredit = false;
+      if (this.aiBudgetRepo) {
+        const globalRes = this.aiBudgetRepo.consumeGlobalAiCallIfAvailable(monthKey, globalAiCap, nowIso, 1);
+        if (!globalRes.allowed) {
+          if (consumedUserCredit && this.userRepo) {
+            this.userRepo.refundAiUsage(payload.userId, monthKey, nowIso, 1);
+          }
+          rescueResult.stoppedByGlobalBudget = true;
+          rescueResult.errorMessage = `Plafond mensuel global IA atteint (${globalAiCap}/${globalAiCap} ce mois).`;
+          break;
+        }
+        consumedGlobalCredit = true;
+      }
+
+      const refundBatchCredits = () => {
+        const refundIso = new Date().toISOString();
+        if (consumedUserCredit && this.userRepo) {
+          this.userRepo.refundAiUsage(payload.userId, monthKey, refundIso, 1);
+          consumedUserCredit = false;
+        }
+        if (consumedGlobalCredit && this.aiBudgetRepo) {
+          this.aiBudgetRepo.refundGlobalAiCall(monthKey, refundIso, 1);
+          consumedGlobalCredit = false;
+        }
+      };
 
       const queryItems: GeminiWebIsbnQueryItem[] = batch.map((it) => {
         const orig = originalRowByNum.get(it.rowNumber);
@@ -2048,196 +2322,339 @@ export class CollectionImportService {
         };
       });
 
-      let diag: GeminiWebSearchDiagnostics | null = null;
-      let matches;
-      const batchStartedAt = Date.now();
-      try {
-        matches = await this.gemini.lookupMissingIsbnsWithWebSearch({
-          items: queryItems,
-          onDiagnostics: (d) => {
-            diag = d;
-          }
-        });
-        rescueResult.batchesExecuted++;
-        const capturedDiag = diag as GeminiWebSearchDiagnostics | null;
-        this.appendRescueLog({
-          traceId: ctx.job.id,
-          userId: payload.userId,
-          step: 'gemini_search_batch',
-          status: 'ok',
-          durationMs: capturedDiag?.durationMs ?? Date.now() - batchStartedAt,
-          summary: `Paquet ${batchIdx + 1}/${batches.length} (${batch.length} livres, ${capturedDiag?.modelUsed ?? 'gemini'}) -> ${matches.filter((m) => m.isbn13).length} ISBN proposé(s)`,
-          payload: {
-            parentJobId: parentJob.id,
-            batchIndex: batchIdx + 1,
-            rowNumbers: batch.map((b) => b.rowNumber),
-            modelUsed: capturedDiag?.modelUsed ?? null,
-            webSearchQueries: capturedDiag?.webSearchQueries ?? [],
-            groundingUrls: capturedDiag?.groundingUrls ?? [],
-            matches
-          }
-        });
-      } catch (err) {
-        // Rembourse le crédit journalier si l'appel Gemini a échoué
-        if (this.userRepo) {
-          this.userRepo.refundAiUsage(payload.userId, monthKey, new Date().toISOString(), 1);
-        }
-        const msg = err instanceof Error ? err.message : 'Erreur Gemini Search';
-        rescueResult.errorMessage = msg;
-        this.appendRescueLog({
-          traceId: ctx.job.id,
-          userId: payload.userId,
-          step: 'gemini_search_batch',
-          status: 'error',
-          durationMs: Date.now() - batchStartedAt,
-          summary: `Échec paquet ${batchIdx + 1}/${batches.length} : ${msg}`,
-          payload: {
-            parentJobId: parentJob.id,
-            rowNumbers: batch.map((b) => b.rowNumber),
-            error: msg
-          }
-        });
-        // Si quota/surcharge Gemini, arrêter proprement sans perdre les paquets précédents
-        break;
-      }
+      let batchExecutedAnyPass = false;
+      const rewriteByRow = new Map<number, GeminiCatalogRewriteSuggestion>();
+      const remainingAfterPass1: CollectionImportComparisonItem[] = [];
 
-      const matchByRow = new Map(matches.map((m) => [m.rowNumber, m]));
-
-      for (const item of batch) {
-        if (ctx.isCancelled()) {
-          rescueResult.stoppedEarly = true;
-          break;
-        }
-        rescueResult.attemptedCount++;
-        triedSet.add(item.rowNumber);
-
-        const proposed = matchByRow.get(item.rowNumber);
-        // Verrou 1 : ISBN-13 syntaxiquement + mathématiquement valide
-        if (!proposed?.isbn13 || !isbnUtil.isValidBookBarcode(proposed.isbn13)) {
-          rescueResult.notFoundCount++;
-          continue;
-        }
-
+      // ==================== PASSE 1 : DÉSAMBIGUÏSATION IA (SANS GOOGLE SEARCH) + CATALOGUES GRATUITS ====================
+      if (hasPass1 && this.gemini?.rewriteMissingBooksForCatalogSearch) {
+        let rewriteDiag: GeminiCatalogRewriteDiagnostics | null = null;
+        const pass1Start = Date.now();
+        let suggestions: GeminiCatalogRewriteSuggestion[] = [];
         try {
-          // Verrou 2 : Résolution réelle dans nos catalogues Étage 2 (BnF / SUDOC / Inventaire / Google Books / Open Library)
-          const resolved = await this.ingestionService.resolveIsbns({
-            rawIsbns: [proposed.isbn13],
-            channel: 'import',
-            action: 'preview',
-            userId: payload.userId,
-            libraryId: payload.libraryId
-          });
-          const resolvedItem = resolved.results[0];
-          if (!resolvedItem?.found || !resolvedItem.book) {
-            rescueResult.rejectedCount++;
-            this.appendRescueLog({
-              traceId: ctx.job.id,
-              userId: payload.userId,
-              step: 'verify_isbn',
-              status: 'warn',
-              summary: `Ligne ${item.rowNumber} : ISBN ${proposed.isbn13} introuvable en Étage 2 (rejeté)`,
-              payload: { rowNumber: item.rowNumber, input: item.input, proposed }
-            });
-            continue;
-          }
-
-          // Verrou 3 : Contrôle de cohérence sémantique strict entre la ligne Excel et l'ouvrage réel
-          const coherence = this.isAiRescuedBookCoherentWithRow(item.input, resolvedItem.book);
-          if (!coherence.ok) {
-            rescueResult.rejectedCount++;
-            this.appendRescueLog({
-              traceId: ctx.job.id,
-              userId: payload.userId,
-              step: 'verify_coherence',
-              status: 'warn',
-              summary: `Ligne ${item.rowNumber} : ISBN ${proposed.isbn13} rejeté (${coherence.reason}) — attendu "${item.input.title || item.input.series}" vs trouvé "${resolvedItem.book.title}"`,
-              payload: {
-                rowNumber: item.rowNumber,
-                reason: coherence.reason,
-                input: item.input,
-                proposed,
-                resolvedBook: {
-                  id: resolvedItem.book.id,
-                  title: resolvedItem.book.title,
-                  seriesName: resolvedItem.book.seriesName,
-                  volumeNumber: resolvedItem.book.volumeNumber,
-                  authors: resolvedItem.book.authors
-                }
-              }
-            });
-            continue;
-          }
-
-          // Tous les verrous sont passés -> ajout propre au foyer (Couche 3) et mise à jour de la ligne du rapport
-          const origRow = originalRowByNum.get(item.rowNumber);
-          const targetStatus: 'owned' | 'wish' =
-            origRow?.ownershipStatus === 'wish' || origRow?.ownershipStatus === 'owned'
-              ? origRow.ownershipStatus
-              : payload.defaultStatus;
-          const nowSave = new Date().toISOString();
-
-          if (this.libraryRepo) {
-            this.libraryRepo.upsertLibraryBookStatus({
-              libraryId: payload.libraryId,
-              bookId: resolvedItem.book.id,
-              status: targetStatus,
-              wishedByUserId: targetStatus === 'wish' ? payload.userId : null,
-              now: nowSave
-            });
-          } else {
-            this.libraryService.applyBatchStatus({
-              libraryId: payload.libraryId,
-              userId: payload.userId,
-              bookIds: [resolvedItem.book.id],
-              status: targetStatus
-            });
-          }
-
-          if (origRow) {
-            const hasReading =
-              (origRow.readingStatus !== null && origRow.readingStatus !== 'none') ||
-              (origRow.rating !== null && origRow.rating > 0) ||
-              (origRow.notes !== null && origRow.notes.length > 0);
-            if (hasReading) {
-              this.readingService.saveReadingState({
-                userId: payload.userId,
-                libraryId: payload.libraryId,
-                bookId: resolvedItem.book.id,
-                status: origRow.readingStatus ?? 'none',
-                rating: origRow.rating ?? 0,
-                notes: origRow.notes ?? ''
-              });
+          suggestions = await this.gemini.rewriteMissingBooksForCatalogSearch({
+            items: queryItems,
+            onDiagnostics: (d) => {
+              rewriteDiag = d;
             }
-          }
-
-          item.status = 'matched';
-          item.resolutionChannel = 'ai_web_search';
-          item.unmatchedReason = null;
-          item.resolvedBookId = resolvedItem.book.id;
-          item.resolvedIsbn13 = resolvedItem.book.primaryIsbn13 ?? proposed.isbn13;
-          const snap = this.buildLiveSnapshotForItem(payload.libraryId, item);
-          if (snap) item.snapshot = snap;
-
-          parsedResult.importedCount = (parsedResult.importedCount ?? 0) + 1;
-          parsedResult.resolvedBySearchCount = (parsedResult.resolvedBySearchCount ?? 0) + 1;
-          parsedResult.unmatched = (parsedResult.unmatched ?? []).filter((u) => u.rowNumber !== item.rowNumber);
-          parsedResult.unmatchedCount = parsedResult.unmatched.length;
-
-          const classified = classifyImportReportItem(item, item.snapshot, { verified: false });
-          rescueResult.rescuedCount++;
-          if (classified.bucket === 'certain') rescueResult.certainRescuedCount++;
-          else rescueResult.doubtRescuedCount++;
-        } catch (err) {
-          rescueResult.rejectedCount++;
+          });
+          batchExecutedAnyPass = true;
+          for (const s of suggestions) rewriteByRow.set(s.rowNumber, s);
+          const capturedRewriteDiag = rewriteDiag as GeminiCatalogRewriteDiagnostics | null;
           this.appendRescueLog({
             traceId: ctx.job.id,
             userId: payload.userId,
-            step: 'verify_isbn',
-            status: 'warn',
-            summary: `Ligne ${item.rowNumber} : erreur lors de la vérification de ${proposed.isbn13}`,
-            payload: { rowNumber: item.rowNumber, isbn13: proposed.isbn13, error: err instanceof Error ? err.message : String(err) }
+            step: 'pass1_ai_rewrite',
+            status: 'ok',
+            durationMs: capturedRewriteDiag?.durationMs ?? Date.now() - pass1Start,
+            summary: `Passe 1 paquet ${batchIdx + 1}/${batches.length} (${batch.length} livres, ${capturedRewriteDiag?.modelUsed ?? 'gemini'}) -> ${suggestions.length} normalisation(s)`,
+            payload: {
+              parentJobId: parentJob.id,
+              batchIndex: batchIdx + 1,
+              rowNumbers: batch.map((b) => b.rowNumber),
+              modelUsed: capturedRewriteDiag?.modelUsed ?? null,
+              attempts: capturedRewriteDiag?.attempts ?? [],
+              suggestions
+            }
           });
+        } catch (err) {
+          const capturedRewriteDiag = rewriteDiag as GeminiCatalogRewriteDiagnostics | null;
+          const msg = err instanceof Error ? err.message : 'Erreur normalisation IA';
+          this.appendRescueLog({
+            traceId: ctx.job.id,
+            userId: payload.userId,
+            step: 'pass1_ai_rewrite',
+            status: 'error',
+            durationMs: capturedRewriteDiag?.durationMs ?? Date.now() - pass1Start,
+            summary: `Échec Passe 1 paquet ${batchIdx + 1}/${batches.length} : ${msg}`,
+            payload: {
+              parentJobId: parentJob.id,
+              rowNumbers: batch.map((b) => b.rowNumber),
+              attempts: capturedRewriteDiag?.attempts ?? [],
+              error: msg
+            }
+          });
+          // Si Passe 2 n'est pas disponible non plus, on rembourse et on arrête proprement
+          if (!hasPass2) {
+            refundBatchCredits();
+            rescueResult.errorMessage = msg;
+            break;
+          }
         }
+
+        // Recherche multi-catalogues Étage 2 sur les champs corrigés & requêtes proposées par la Passe 1
+        for (const item of batch) {
+          if (ctx.isCancelled()) {
+            rescueResult.stoppedEarly = true;
+            break;
+          }
+          const sug = rewriteByRow.get(item.rowNumber);
+          if (!sug) {
+            remainingAfterPass1.push(item);
+            continue;
+          }
+
+          const origRow = originalRowByNum.get(item.rowNumber);
+          const triedIsbns = new Set<string>();
+          let rescuedInPass1 = false;
+
+          const probeQueries: Array<{
+            label: string;
+            title?: string;
+            series?: string;
+            volumeNumber?: string;
+            author?: string;
+            publisher?: string;
+          }> = [];
+
+          if (sug.cleanTitle || sug.cleanSeries) {
+            probeQueries.push({
+              label: 'structured',
+              title: sug.cleanTitle ?? undefined,
+              series: sug.cleanSeries ?? undefined,
+              volumeNumber: sug.cleanVolumeNumber ?? item.input.volumeNumber ?? undefined,
+              author: sug.cleanAuthor ?? item.input.author ?? undefined,
+              publisher: sug.cleanPublisher ?? undefined
+            });
+          }
+          for (const q of sug.searchQueries.slice(0, 2)) {
+            probeQueries.push({
+              label: `query:${q}`,
+              title: q,
+              author: sug.cleanAuthor ?? undefined,
+              volumeNumber: sug.cleanVolumeNumber ?? item.input.volumeNumber ?? undefined
+            });
+          }
+
+          for (const probe of probeQueries) {
+            if (rescuedInPass1 || ctx.isCancelled()) break;
+            try {
+              const resolution = await this.textBookResolver.resolve({
+                title: probe.title,
+                series: probe.series,
+                volumeNumber: probe.volumeNumber,
+                author: probe.author,
+                publisher: probe.publisher,
+                isIntegral: origRow?.isIntegral ?? undefined,
+                mediaHint: origRow?.mainCategory ?? undefined,
+                mode: 'fast',
+                skipCoverHydration: true,
+                excludeIsbns: triedIsbns.size > 0 ? triedIsbns : undefined
+              });
+              for (const cand of resolution.options.slice(0, 2)) {
+                if (triedIsbns.has(cand.isbn13)) continue;
+                triedIsbns.add(cand.isbn13);
+                const verified = await verifyAndResolveCandidateIsbn(item, cand.isbn13, 'pass1', {
+                  probeLabel: probe.label,
+                  rewrite: sug
+                });
+                if (verified.ok) {
+                  rescueResult.attemptedCount++;
+                  triedSet.add(item.rowNumber);
+                  commitRescuedBook(item, verified.book, verified.isbn13, 'ai_catalog_rewrite');
+                  this.appendRescueLog({
+                    traceId: ctx.job.id,
+                    userId: payload.userId,
+                    step: 'pass1_rescued',
+                    status: 'ok',
+                    summary: `Passe 1 ligne ${item.rowNumber} -> "${verified.book.title}" (${verified.isbn13}) via ${probe.label}`,
+                    payload: {
+                      rowNumber: item.rowNumber,
+                      isbn13: verified.isbn13,
+                      probeLabel: probe.label,
+                      rewrite: sug
+                    }
+                  });
+                  rescuedInPass1 = true;
+                  break;
+                }
+              }
+            } catch {
+              // ignore erreur transitoire d'une sonde catalogue et passe à la suivante
+            }
+          }
+
+          if (!rescuedInPass1) {
+            remainingAfterPass1.push(item);
+          }
+        }
+      } else {
+        remainingAfterPass1.push(...batch);
+      }
+
+      if (rescueResult.stoppedEarly) {
+        persistParentProgress();
+        ctx.reportProgress(rescueResult.attemptedCount, orderedTargets.length, rescueResult);
+        break;
+      }
+
+      // ==================== PASSE 2 : GOOGLE SEARCH GROUNDING UNIQUEMENT SUR LES IRRÉDUCTIBLES ====================
+      if (remainingAfterPass1.length > 0) {
+        const capDisabled = globalSearchCap <= 0;
+        const capReached =
+          !capDisabled &&
+          Boolean(this.aiBudgetRepo && !this.aiBudgetRepo.canUseGlobalSearchGrounding(monthKey, globalSearchCap));
+
+        const canRunPass2 =
+          hasPass2 &&
+          Boolean(this.gemini?.lookupMissingIsbnsWithWebSearch) &&
+          !capDisabled &&
+          !capReached &&
+          !searchGroundingUnavailableInJob;
+
+        if (!canRunPass2) {
+          if (capDisabled && !rescueResult.searchGroundingSkippedReason) {
+            rescueResult.searchGroundingSkippedReason = 'disabled';
+          } else if (capReached && !rescueResult.searchGroundingSkippedReason) {
+            rescueResult.searchGroundingSkippedReason = 'global_cap_reached';
+            this.appendRescueLog({
+              traceId: ctx.job.id,
+              userId: payload.userId,
+              step: 'pass2_skipped_cap',
+              status: 'warn',
+              summary: `Passe 2 Google Search en pause : plafond mensuel global atteint (${globalSearchCap} requêtes/mois).`,
+              payload: { parentJobId: parentJob.id, monthKey, globalSearchCap }
+            });
+          }
+          for (const item of remainingAfterPass1) {
+            rescueResult.attemptedCount++;
+            triedSet.add(item.rowNumber);
+            rescueResult.notFoundCount++;
+          }
+        } else {
+          const pass2QueryItems: GeminiWebIsbnQueryItem[] = remainingAfterPass1.map((it) => {
+            const orig = originalRowByNum.get(it.rowNumber);
+            const sug = rewriteByRow.get(it.rowNumber);
+            return {
+              rowNumber: it.rowNumber,
+              series: sug?.cleanSeries ?? it.input.series,
+              volumeNumber: sug?.cleanVolumeNumber ?? it.input.volumeNumber,
+              title: sug?.cleanTitle ?? it.input.title,
+              author: sug?.cleanAuthor ?? it.input.author,
+              publisher: sug?.cleanPublisher ?? it.input.publisher ?? orig?.publisher ?? null,
+              publishYear: orig?.publishYear ?? null
+            };
+          });
+
+          let diag: GeminiWebSearchDiagnostics | null = null;
+          const pass2Start = Date.now();
+          try {
+            const matches = await this.gemini!.lookupMissingIsbnsWithWebSearch!({
+              items: pass2QueryItems,
+              onDiagnostics: (d) => {
+                diag = d;
+              }
+            });
+            batchExecutedAnyPass = true;
+            const capturedDiag = diag as GeminiWebSearchDiagnostics | null;
+            const queriesCount = Math.max(1, capturedDiag?.webSearchQueries.length ?? 0);
+            rescueResult.searchQueriesUsed = (rescueResult.searchQueriesUsed ?? 0) + queriesCount;
+            this.aiBudgetRepo?.recordGlobalSearchQueries(monthKey, queriesCount, new Date().toISOString());
+
+            this.appendRescueLog({
+              traceId: ctx.job.id,
+              userId: payload.userId,
+              step: 'gemini_search_batch',
+              status: 'ok',
+              durationMs: capturedDiag?.durationMs ?? Date.now() - pass2Start,
+              summary: `Passe 2 paquet ${batchIdx + 1}/${batches.length} (${remainingAfterPass1.length} irréductible(s), ${capturedDiag?.modelUsed ?? 'gemini'}, ${queriesCount} req. web) -> ${matches.filter((m) => m.isbn13).length} ISBN proposé(s)`,
+              payload: {
+                parentJobId: parentJob.id,
+                batchIndex: batchIdx + 1,
+                rowNumbers: remainingAfterPass1.map((b) => b.rowNumber),
+                modelUsed: capturedDiag?.modelUsed ?? null,
+                webSearchQueries: capturedDiag?.webSearchQueries ?? [],
+                groundingUrls: capturedDiag?.groundingUrls ?? [],
+                attempts: capturedDiag?.attempts ?? [],
+                matches
+              }
+            });
+
+            const matchByRow = new Map(matches.map((m) => [m.rowNumber, m]));
+
+            for (const item of remainingAfterPass1) {
+              if (ctx.isCancelled()) {
+                rescueResult.stoppedEarly = true;
+                break;
+              }
+              rescueResult.attemptedCount++;
+              triedSet.add(item.rowNumber);
+
+              const proposed = matchByRow.get(item.rowNumber);
+              if (!proposed?.isbn13 || !isbnUtil.isValidBookBarcode(proposed.isbn13)) {
+                rescueResult.notFoundCount++;
+                continue;
+              }
+
+              try {
+                const verified = await verifyAndResolveCandidateIsbn(item, proposed.isbn13, 'pass2', { proposed });
+                if (!verified.ok) {
+                  if (verified.rejected) rescueResult.rejectedCount++;
+                  else rescueResult.notFoundCount++;
+                  continue;
+                }
+                commitRescuedBook(item, verified.book, verified.isbn13, 'ai_web_search');
+              } catch (err) {
+                rescueResult.rejectedCount++;
+                this.appendRescueLog({
+                  traceId: ctx.job.id,
+                  userId: payload.userId,
+                  step: 'verify_isbn',
+                  status: 'warn',
+                  summary: `Ligne ${item.rowNumber} : erreur lors de la vérification de ${proposed.isbn13}`,
+                  payload: {
+                    rowNumber: item.rowNumber,
+                    isbn13: proposed.isbn13,
+                    error: err instanceof Error ? err.message : String(err)
+                  }
+                });
+              }
+            }
+          } catch (err) {
+            const capturedDiag = diag as GeminiWebSearchDiagnostics | null;
+            const msg = err instanceof Error ? err.message : 'Erreur Gemini Search';
+            const isGroundingUnavailable = err instanceof GeminiSearchGroundingUnavailableError;
+
+            this.appendRescueLog({
+              traceId: ctx.job.id,
+              userId: payload.userId,
+              step: 'gemini_search_batch',
+              status: batchExecutedAnyPass && isGroundingUnavailable ? 'warn' : 'error',
+              durationMs: capturedDiag?.durationMs ?? Date.now() - pass2Start,
+              summary:
+                batchExecutedAnyPass && isGroundingUnavailable
+                  ? `Passe 2 Google Search indisponible (Free Tier / quota Google) — poursuite en Passe 1 seule`
+                  : `Échec Passe 2 paquet ${batchIdx + 1}/${batches.length} : ${msg}`,
+              payload: {
+                parentJobId: parentJob.id,
+                rowNumbers: remainingAfterPass1.map((b) => b.rowNumber),
+                attempts: capturedDiag?.attempts ?? (isGroundingUnavailable ? err.attempts : []),
+                error: msg
+              }
+            });
+
+            if (batchExecutedAnyPass && isGroundingUnavailable) {
+              // Bascule gracieuse : Passe 1 fonctionne (ex. Free Tier), on désactive Passe 2 pour la suite du job sans tout planter
+              searchGroundingUnavailableInJob = true;
+              rescueResult.searchGroundingSkippedReason = 'provider_quota_or_free_tier';
+              for (const item of remainingAfterPass1) {
+                rescueResult.attemptedCount++;
+                triedSet.add(item.rowNumber);
+                rescueResult.notFoundCount++;
+              }
+            } else {
+              if (!batchExecutedAnyPass) {
+                refundBatchCredits();
+              }
+              rescueResult.errorMessage = msg;
+              break;
+            }
+          }
+        }
+      }
+
+      if (batchExecutedAnyPass) {
+        rescueResult.batchesExecuted++;
       }
 
       persistParentProgress();

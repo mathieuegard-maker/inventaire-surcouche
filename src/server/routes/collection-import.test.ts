@@ -10,6 +10,7 @@ import { SqliteDatabaseAdapter } from '../db/sqlite.adapter';
 import { applySqlMigrations } from '../db/migrator';
 import { loadServerConfig } from '../config';
 import { createApp } from '../app';
+import { GeminiSearchGroundingUnavailableError } from '../connectors/gemini.connector';
 import type { BibliographicConnectors } from '../connectors/types';
 import type { CollectionImportResultPayload } from '../services/collection-import.service';
 
@@ -1655,6 +1656,311 @@ describe('POST /api/me/import — Import CSV / JSON / Excel (.xlsx) à pivot ISB
     } finally {
       db3.close();
       fs.rmSync(tmp3, { recursive: true, force: true });
+    }
+  });
+
+  it('exécute le rattrapage IA en 2 temps (Passe 1 faute corrigée sur catalogues gratuits sans Search -> Passe 2 Google Search uniquement sur irréductibles) et respecte les coupe-circuits globaux', async () => {
+    const db4 = new SqliteDatabaseAdapter(':memory:');
+    const tmp4 = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-ai-2pass-test-'));
+    try {
+      applySqlMigrations(db4, path.resolve(process.cwd(), 'migrations'));
+
+      const connectors: BibliographicConnectors = {
+        bnf: {
+          async lookupByIsbn(isbn) {
+            if (isbn === '9791034770540') {
+              return {
+                source: 'bnf',
+                isbn13: '9791034770540',
+                title: "Le Centile d'or",
+                seriesName: 'Largo Winch',
+                volumeNumber: '24',
+                authors: ['Philippe Francq', 'Éric Giacometti'],
+                scriptwriters: ['Éric Giacometti'],
+                illustrators: ['Philippe Francq'],
+                publisher: 'Dupuis',
+                publishYear: '2023',
+                rawSubjects: ['Bandes dessinées']
+              };
+            }
+            if (isbn === '9782203001053') {
+              return {
+                source: 'bnf',
+                isbn13: '9782203001053',
+                title: 'Le rayon de la mort',
+                seriesName: 'Lefranc',
+                volumeNumber: '37',
+                authors: ['Roger Seiter', 'Régric'],
+                scriptwriters: ['Roger Seiter'],
+                illustrators: ['Régric'],
+                publisher: 'Casterman',
+                publishYear: '2026',
+                rawSubjects: ['Bandes dessinées']
+              };
+            }
+            return null;
+          },
+          async searchByEnsembleId() { return []; },
+          async searchBySeriesName() { return { discoveredEnsembleIds: [], works: [] }; },
+          async sampleByCollectionName() { return []; },
+          async searchByTitleAndAuthor(titleQuery) {
+            // La BnF ne connaît que la bonne orthographe "Centile", PAS la faute Excel "centille" !
+            if (/centile/i.test(titleQuery) && !/centille/i.test(titleQuery)) {
+              return [
+                {
+                  source: 'bnf',
+                  isbn13: '9791034770540',
+                  title: "Le Centile d'or",
+                  seriesName: 'Largo Winch',
+                  volumeNumber: '24',
+                  authors: ['Philippe Francq', 'Éric Giacometti'],
+                  scriptwriters: ['Éric Giacometti'],
+                  illustrators: ['Philippe Francq'],
+                  publisher: 'Dupuis',
+                  publishYear: '2023',
+                  rawSubjects: ['Bandes dessinées']
+                }
+              ];
+            }
+            return [];
+          }
+        },
+        sudoc: { async lookupByIsbn() { return null; } },
+        inventaire: { async lookupByIsbn() { return null; }, async fetchSeriesWorks() { return []; } },
+        wikidata: { async lookupWorkByQid() { return null; }, async fetchSeriesWorksByQid() { return []; } },
+        googleBooks: { async lookupByIsbn() { return null; } },
+        openLibrary: { async lookupByIsbn() { return null; } }
+      };
+
+      const pass2ReceivedRowNumbers: number[] = [];
+      let simulateFreeTierBlock = false;
+
+      const mockGemini = {
+        isConfigured: () => true,
+        async extractBooksFromImage() { return []; },
+        async rewriteMissingBooksForCatalogSearch(input: { items: Array<{ rowNumber: number }> }) {
+          return input.items.map((it) => {
+            if (it.rowNumber === 2) {
+              return {
+                rowNumber: 2,
+                cleanSeries: 'Largo Winch',
+                cleanVolumeNumber: '24',
+                cleanTitle: "Le Centile d'or",
+                cleanAuthor: 'Philippe Francq',
+                cleanPublisher: 'Dupuis',
+                searchQueries: ["Largo Winch Le Centile d'or"],
+                reason: 'Correction centille -> Centile'
+              };
+            }
+            return {
+              rowNumber: it.rowNumber,
+              cleanSeries: 'Lefranc',
+              cleanVolumeNumber: '37',
+              cleanTitle: 'Le rayon de la mort',
+              cleanAuthor: 'Seiter',
+              cleanPublisher: 'Casterman',
+              searchQueries: ['Lefranc Le rayon de la mort'],
+              reason: null
+            };
+          });
+        },
+        async lookupMissingIsbnsWithWebSearch(input: {
+          items: Array<{ rowNumber: number }>;
+          onDiagnostics?: (diag: {
+            modelUsed: string | null;
+            durationMs: number;
+            webSearchQueries: string[];
+            groundingUrls: string[];
+            rawOutput: string;
+            attempts: Array<{ modelId: string; enhanced: boolean; status: number; durationMs: number; error?: string }>;
+          }) => void;
+        }) {
+          pass2ReceivedRowNumbers.push(...input.items.map((x) => x.rowNumber));
+          if (simulateFreeTierBlock) {
+            throw new GeminiSearchGroundingUnavailableError('429 Free Tier', [
+              { modelId: 'gemini-3.5-flash-lite', enhanced: true, status: 429, durationMs: 120, error: 'RESOURCE_EXHAUSTED' }
+            ]);
+          }
+          input.onDiagnostics?.({
+            modelUsed: 'gemini-3.5-flash-lite',
+            durationMs: 420,
+            webSearchQueries: ['Lefranc 37 Le rayon de la mort ISBN', 'Casterman Lefranc 37'],
+            groundingUrls: ['https://www.bedetheque.com/lefranc-37'],
+            rawOutput: '[]',
+            attempts: [{ modelId: 'gemini-3.5-flash-lite', enhanced: true, status: 200, durationMs: 420 }]
+          });
+          return input.items.map((it) => ({
+            rowNumber: it.rowNumber,
+            isbn13: it.rowNumber === 3 ? '9782203001053' : null,
+            foundTitle: 'Le rayon de la mort',
+            confidence: 'high' as const
+          }));
+        }
+      };
+
+      const ctx4 = createApp({
+        db: db4,
+        config: loadServerConfig({
+          NODE_ENV: 'test',
+          DATA_DIR: tmp4,
+          COVERS_DIR: tmp4,
+          ADMIN_EMAIL: 'admin@biblio.test',
+          GEMINI_API_KEY: 'test-gemini-key',
+          DAILY_AI_QUOTA: '5',
+          MONTHLY_GLOBAL_AI_CAP: '2',
+          MONTHLY_GLOBAL_SEARCH_CAP: '2'
+        }),
+        connectors,
+        geminiConnector: mockGemini,
+        coverFetchImpl: (async () => new Response('', { status: 404 })) as typeof fetch
+      });
+
+      const adminReg = await ctx4.app.request('/api/auth/register', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'AdminBudget',
+          email: 'admin@biblio.test',
+          password: 'Password123',
+          gdprAccepted: true
+        })
+      });
+      const adminCookie = extractCookie(adminReg);
+
+      // 1. Import avec 2 échecs : ligne 2 faute d'orthographe ("centille"), ligne 3 irréductible (absent recherche texte BnF)
+      const csv = [
+        'Série;Tome;Titre;Auteur',
+        "Largo Winch;24;Le centille d'or;Francq",
+        'Lefranc;37;Le rayon de la mort;Seiter'
+      ].join('\n');
+
+      const impRes = await ctx4.app.request('/api/me/import', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({
+          filename: 'roland-2-pass.csv',
+          contentBase64: Buffer.from(csv, 'utf8').toString('base64'),
+          defaultStatus: 'owned'
+        })
+      });
+      expect(impRes.status).toBe(202);
+      const { job: importJob } = (await impRes.json()) as { job: { id: string } };
+      while (await ctx4.worker.processNextJob()) {
+        // import initial -> 2 échecs
+      }
+
+      // 2. Lance le rattrapage IA : ligne 2 doit être sauvée en Passe 1 (0 Search), SEULE ligne 3 va en Passe 2 (2 req. Search)
+      const rescueRes = await ctx4.app.request(`/api/me/imports/${importJob.id}/ai-rescue`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({})
+      });
+      expect(rescueRes.status).toBe(201);
+      const { job: rescueJob } = (await rescueRes.json()) as { job: { id: string } };
+      while (await ctx4.worker.processNextJob()) {
+        // rattrapage 2 passes
+      }
+
+      // Seule la ligne 3 irréductible a été envoyée à Google Search Grounding (économie de quota Search !)
+      expect(pass2ReceivedRowNumbers).toEqual([3]);
+
+      const rescueRow = ctx4.repos.jobRepo.findJobById(rescueJob.id)!;
+      const rescuePayload = JSON.parse(rescueRow.result_json!) as {
+        rescuedCount: number;
+        pass1RescuedCount: number;
+        pass2RescuedCount: number;
+        searchQueriesUsed: number;
+      };
+      expect(rescuePayload).toMatchObject({
+        rescuedCount: 2,
+        pass1RescuedCount: 1,
+        pass2RescuedCount: 1,
+        searchQueriesUsed: 2
+      });
+
+      // Vérifie la remontée du budget global mensuel dans GET /api/admin/overview (1/2 appels IA, 2/2 req. Search)
+      const ovRes = await ctx4.app.request('/api/admin/overview', { headers: { cookie: adminCookie } });
+      expect(ovRes.status).toBe(200);
+      const ovBody = (await ovRes.json()) as {
+        overview: {
+          aiGlobalBudget?: { aiCallsUsed: number; aiCallsCap: number; searchQueriesUsed: number; searchQueriesCap: number };
+        };
+      };
+      expect(ovBody.overview.aiGlobalBudget).toMatchObject({
+        aiCallsUsed: 1,
+        aiCallsCap: 2,
+        searchQueriesUsed: 2,
+        searchQueriesCap: 2
+      });
+
+      // 3. Nouvel import d'1 livre irréductible : MONTHLY_GLOBAL_SEARCH_CAP (2/2) est atteint -> Passe 2 sautée proprement
+      //    (consomme le 2e appel IA global sur 2), puis une 3e tentative est bloquée en 429 AI_GLOBAL_BUDGET_EXCEEDED même pour l'admin !
+      const csv2 = ['Série;Tome;Titre;Auteur', 'Inconnue;9;Introuvable;Anonyme'].join('\n');
+      const imp2Res = await ctx4.app.request('/api/me/import', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({
+          filename: 'cap-test.csv',
+          contentBase64: Buffer.from(csv2, 'utf8').toString('base64'),
+          defaultStatus: 'owned'
+        })
+      });
+      const { job: importJob2 } = (await imp2Res.json()) as { job: { id: string } };
+      while (await ctx4.worker.processNextJob()) {
+        // import 2
+      }
+
+      const rescue2Res = await ctx4.app.request(`/api/me/imports/${importJob2.id}/ai-rescue`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({})
+      });
+      expect(rescue2Res.status).toBe(201);
+      const { job: rescueJob2 } = (await rescue2Res.json()) as { job: { id: string } };
+      while (await ctx4.worker.processNextJob()) {
+        // passe 1 tourne, passe 2 coupée par MONTHLY_GLOBAL_SEARCH_CAP
+      }
+      const rescue2Payload = JSON.parse(ctx4.repos.jobRepo.findJobById(rescueJob2.id)!.result_json!) as {
+        searchGroundingSkippedReason: string | null;
+      };
+      expect(rescue2Payload.searchGroundingSkippedReason).toBe('global_cap_reached');
+      // Google Search n'a PAS été appelé une 2e fois !
+      expect(pass2ReceivedRowNumbers).toEqual([3]);
+
+      // Plafond global IA (2/2) atteint -> HTTP 429 même pour un admin !
+      const blockedRes = await ctx4.app.request(`/api/me/imports/${importJob2.id}/ai-rescue`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ retryAlreadyTried: true })
+      });
+      expect(blockedRes.status).toBe(429);
+
+      // 4. Vérifie aussi la bascule gracieuse Free Tier (Passe 2 renvoie GeminiSearchGroundingUnavailableError -> Passe 1 sauve sans planter)
+      db4.run('UPDATE ai_global_monthly_usage SET ai_calls_used = 0, search_queries_used = 0');
+      simulateFreeTierBlock = true;
+      const rescue3Res = await ctx4.app.request(`/api/me/imports/${importJob2.id}/ai-rescue`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ retryAlreadyTried: true })
+      });
+      expect(rescue3Res.status).toBe(201);
+      const { job: rescueJob3 } = (await rescue3Res.json()) as { job: { id: string } };
+      while (await ctx4.worker.processNextJob()) {
+        // exécute avec bascule gracieuse Free Tier
+      }
+      const rescue3Row = ctx4.repos.jobRepo.findJobById(rescueJob3.id)!;
+      expect(rescue3Row.status).toBe('done');
+      const rescue3Payload = JSON.parse(rescue3Row.result_json!) as {
+        searchGroundingSkippedReason: string | null;
+        errorMessage: string | null;
+      };
+      expect(rescue3Payload.searchGroundingSkippedReason).toBe('provider_quota_or_free_tier');
+      expect(rescue3Payload.errorMessage).toBeNull();
+
+      ctx4.worker.stop();
+    } finally {
+      db4.close();
+      fs.rmSync(tmp4, { recursive: true, force: true });
     }
   });
 });

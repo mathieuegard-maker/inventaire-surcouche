@@ -31,7 +31,9 @@ const envSchema = z.object({
   CRON_ENABLED: z.string().default('true'),
   CRON_NIGHTLY_HOUR: z.coerce.number().int().min(0).max(23).default(2),
   DAILY_AI_QUOTA: z.coerce.number().int().positive().optional(),
-  MONTHLY_AI_QUOTA: z.coerce.number().int().positive().optional()
+  MONTHLY_AI_QUOTA: z.coerce.number().int().positive().optional(),
+  MONTHLY_GLOBAL_AI_CAP: z.coerce.number().int().min(0).optional(),
+  MONTHLY_GLOBAL_SEARCH_CAP: z.coerce.number().int().min(0).optional()
 });
 
 export interface ServerConfig {
@@ -62,6 +64,10 @@ export interface ServerConfig {
   cronNightlyHour: number;
   dailyAiQuota: number;
   monthlyAiQuota: number;
+  /** Plafond mensuel global d'appels IA Gemini sur le serveur (0 = illimité). */
+  monthlyGlobalAiCap: number;
+  /** Plafond mensuel global de requêtes Google Search Grounding (défaut 4500, sous le seuil gratuit Tier 1 de 5000 ; 0 = désactivé). */
+  monthlyGlobalSearchCap: number;
 }
 
 export function loadServerConfig(rawEnv: Record<string, string | undefined> = process.env): ServerConfig {
@@ -69,6 +75,8 @@ export function loadServerConfig(rawEnv: Record<string, string | undefined> = pr
   const dataDir = path.resolve(parsed.DATA_DIR);
   const dailyAiQuota = parsed.DAILY_AI_QUOTA ?? parsed.MONTHLY_AI_QUOTA ?? 5;
   const monthlyAiQuota = parsed.MONTHLY_AI_QUOTA ?? 30;
+  const monthlyGlobalAiCap = parsed.MONTHLY_GLOBAL_AI_CAP ?? 1500;
+  const monthlyGlobalSearchCap = parsed.MONTHLY_GLOBAL_SEARCH_CAP ?? 4500;
   return {
     nodeEnv: parsed.NODE_ENV,
     appEnv: parsed.APP_ENV,
@@ -96,6 +104,8 @@ export function loadServerConfig(rawEnv: Record<string, string | undefined> = pr
     cronEnabled: parsed.CRON_ENABLED !== 'false',
     cronNightlyHour: parsed.CRON_NIGHTLY_HOUR,
     dailyAiQuota,
-    monthlyAiQuota
+    monthlyAiQuota,
+    monthlyGlobalAiCap,
+    monthlyGlobalSearchCap
   };
 }

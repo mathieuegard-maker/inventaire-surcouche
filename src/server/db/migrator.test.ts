@@ -19,6 +19,7 @@ const EXPECTED_TABLES = [
   'user_notification_prefs',
   'user_push_subscriptions',
   'user_ai_usage',
+  'ai_global_monthly_usage',
   'libraries',
   'library_members',
   'library_books',
@@ -52,9 +53,13 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(firstRun.applied).toContain('0007_private_manual_books.sql');
       expect(firstRun.applied).toContain('0008_manual_book_matches.sql');
       expect(firstRun.applied).toContain('0009_daily_ai_quota.sql');
+      expect(firstRun.applied).toContain('0010_global_ai_budget.sql');
       expect(firstRun.skipped).toBe(0);
 
-      // Vérifie les colonnes ajoutées par les migrations 0002 à 0009
+      // Vérifie les colonnes ajoutées par les migrations 0002 à 0010
+      const globalAiCols = db.all<{ name: string }>('PRAGMA table_info(ai_global_monthly_usage)').map((c) => c.name);
+      expect(globalAiCols).toContain('ai_calls_used');
+      expect(globalAiCols).toContain('search_queries_used');
       const aiUsageCols = db.all<{ name: string }>('PRAGMA table_info(user_ai_usage)').map((c) => c.name);
       expect(aiUsageCols).toContain('day_key');
       expect(aiUsageCols).toContain('day_used');

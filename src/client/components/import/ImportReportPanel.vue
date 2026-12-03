@@ -781,20 +781,56 @@ onMounted(() => {
           </template>
         </p>
 
-        <p v-if="latestRescueResultForSelected" class="import-report__ai-rescue-summary">
-          {{
-            t('profile.importReportAiRescueDoneSummary', {
-              rescued: latestRescueResultForSelected.rescuedCount,
-              certain: latestRescueResultForSelected.certainRescuedCount,
-              doubt: latestRescueResultForSelected.doubtRescuedCount,
-              rejected: latestRescueResultForSelected.rejectedCount,
-              notFound: latestRescueResultForSelected.notFoundCount
-            })
-          }}
-          <template v-if="latestRescueResultForSelected.stoppedByQuota">
-            — {{ t('profile.importReportAiRescueStoppedQuota') }}
-          </template>
-        </p>
+        <div v-if="latestRescueResultForSelected" class="ds-stack--sm import-report__ai-rescue-summary">
+          <p>
+            {{
+              t('profile.importReportAiRescueDoneSummary', {
+                rescued: latestRescueResultForSelected.rescuedCount,
+                certain: latestRescueResultForSelected.certainRescuedCount,
+                doubt: latestRescueResultForSelected.doubtRescuedCount,
+                rejected: latestRescueResultForSelected.rejectedCount,
+                notFound: latestRescueResultForSelected.notFoundCount
+              })
+            }}
+            <template v-if="latestRescueResultForSelected.stoppedByQuota">
+              — {{ t('profile.importReportAiRescueStoppedQuota') }}
+            </template>
+            <template v-else-if="latestRescueResultForSelected.stoppedByGlobalBudget">
+              — {{ t('profile.importReportAiRescueStoppedGlobalBudget') }}
+            </template>
+          </p>
+          <p
+            v-if="
+              (latestRescueResultForSelected.pass1RescuedCount ?? 0) > 0 ||
+              (latestRescueResultForSelected.pass2RescuedCount ?? 0) > 0 ||
+              (latestRescueResultForSelected.searchQueriesUsed ?? 0) > 0
+            "
+            class="ds-text-muted import-report__ai-rescue-hint"
+          >
+            {{
+              t('profile.importReportAiRescuePassBreakdown', {
+                pass1: latestRescueResultForSelected.pass1RescuedCount ?? 0,
+                pass2: latestRescueResultForSelected.pass2RescuedCount ?? 0,
+                queries: latestRescueResultForSelected.searchQueriesUsed ?? 0
+              })
+            }}
+          </p>
+          <p
+            v-if="latestRescueResultForSelected.searchGroundingSkippedReason === 'provider_quota_or_free_tier'"
+            class="ds-text-muted import-report__ai-rescue-hint"
+          >
+            {{ t('profile.importReportAiRescueSearchFallbackFreeTier') }}
+          </p>
+          <p
+            v-else-if="latestRescueResultForSelected.searchGroundingSkippedReason === 'global_cap_reached'"
+            class="ds-text-muted import-report__ai-rescue-hint"
+          >
+            {{ t('profile.importReportAiRescueSearchFallbackCap') }}
+          </p>
+          <p v-else-if="latestRescueResultForSelected.errorMessage" class="ds-text-muted import-report__ai-rescue-hint">
+            {{ latestRescueResultForSelected.errorMessage }}
+          </p>
+        </div>
       </template>
     </div>
 

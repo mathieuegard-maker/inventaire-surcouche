@@ -44,9 +44,11 @@ import type {
   LibraryBookOverrides
 } from '../../shared/types/domain.types';
 import type { DatabaseAdapter } from '../db/database.adapter';
+import type { ServerConfig } from '../config';
 import type { BibliographicConnectors, SourceCandidateRecord } from '../connectors/types';
 import { AppError } from '../middleware/error.middleware';
 import type { AdminRepository } from '../repositories/admin.repo';
+import type { AiBudgetRepository } from '../repositories/ai-budget.repo';
 import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import type { LogRepository } from '../repositories/log.repo';
@@ -140,7 +142,9 @@ function maxIsoDate(a: string | null | undefined, b: string | null | undefined):
 
 export class AdminService {
   private readonly db: DatabaseAdapter;
+  private readonly config?: ServerConfig;
   private readonly adminRepo: AdminRepository;
+  private readonly aiBudgetRepo?: AiBudgetRepository;
   private readonly catalogRepo: CatalogRepository;
   private readonly libraryRepo?: LibraryRepository;
   private readonly readingRepo?: ReadingRepository;
@@ -156,7 +160,9 @@ export class AdminService {
 
   constructor(deps: {
     db: DatabaseAdapter;
+    config?: ServerConfig;
     adminRepo: AdminRepository;
+    aiBudgetRepo?: AiBudgetRepository;
     catalogRepo: CatalogRepository;
     libraryRepo?: LibraryRepository;
     readingRepo?: ReadingRepository;
@@ -171,7 +177,9 @@ export class AdminService {
     onUserBanned?: (userId: string) => void;
   }) {
     this.db = deps.db;
+    this.config = deps.config;
     this.adminRepo = deps.adminRepo;
+    this.aiBudgetRepo = deps.aiBudgetRepo;
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
     this.readingRepo = deps.readingRepo;
@@ -267,6 +275,12 @@ export class AdminService {
         };
       });
 
+    const monthKey = now.toISOString().slice(0, 7);
+    const aiCallsCap = this.config?.monthlyGlobalAiCap ?? 1500;
+    const searchQueriesCap = this.config?.monthlyGlobalSearchCap ?? 4500;
+    const dailyUserQuota = this.config?.dailyAiQuota ?? this.config?.monthlyAiQuota ?? 5;
+    const aiBudgetSnap = this.aiBudgetRepo?.getMonthlySnapshot(monthKey, aiCallsCap, searchQueriesCap);
+
     return {
       ...base,
       activeImportsCount: this.adminRepo.countActiveCollectionImports(),
@@ -278,7 +292,19 @@ export class AdminService {
         baselineCatalogBooks: evoRaw.baselineCatalogBooks,
         points
       },
-      recentActivities
+      recentActivities,
+      aiGlobalBudget: aiBudgetSnap
+        ? {
+            monthKey: aiBudgetSnap.monthKey,
+            aiCallsUsed: aiBudgetSnap.aiCallsUsed,
+            aiCallsCap: aiBudgetSnap.aiCallsCap,
+            aiCallsRemaining: aiBudgetSnap.aiCallsRemaining,
+            searchQueriesUsed: aiBudgetSnap.searchQueriesUsed,
+            searchQueriesCap: aiBudgetSnap.searchQueriesCap,
+            searchQueriesRemaining: aiBudgetSnap.searchQueriesRemaining,
+            dailyUserQuota
+          }
+        : undefined
     };
   }
 

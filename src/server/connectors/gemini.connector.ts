@@ -80,6 +80,34 @@ export interface GeminiWebSearchDiagnostics {
   attempts: GeminiAttemptTrace[];
 }
 
+export interface GeminiCatalogRewriteSuggestion {
+  rowNumber: number;
+  cleanTitle: string | null;
+  cleanSeries: string | null;
+  cleanVolumeNumber: string | null;
+  cleanAuthor: string | null;
+  cleanPublisher: string | null;
+  searchQueries: string[];
+  reason?: string | null;
+}
+
+export interface GeminiCatalogRewriteDiagnostics {
+  modelUsed: string | null;
+  durationMs: number;
+  rawOutput: string;
+  attempts: GeminiAttemptTrace[];
+}
+
+export class GeminiSearchGroundingUnavailableError extends Error {
+  readonly code = 'GEMINI_SEARCH_GROUNDING_UNAVAILABLE';
+  readonly attempts: GeminiAttemptTrace[];
+  constructor(message: string, attempts: GeminiAttemptTrace[]) {
+    super(message);
+    this.name = 'GeminiSearchGroundingUnavailableError';
+    this.attempts = attempts;
+  }
+}
+
 export interface GeminiConnector {
   isConfigured(): boolean;
   extractBooksFromImage(input: {
@@ -97,6 +125,10 @@ export interface GeminiConnector {
     transcript: string;
     onDiagnostics?: (diag: GeminiCallDiagnostics) => void;
   }): Promise<VoiceExtractedEntry[]>;
+  rewriteMissingBooksForCatalogSearch?(input: {
+    items: GeminiWebIsbnQueryItem[];
+    onDiagnostics?: (diag: GeminiCatalogRewriteDiagnostics) => void;
+  }): Promise<GeminiCatalogRewriteSuggestion[]>;
   lookupMissingIsbnsWithWebSearch?(input: {
     items: GeminiWebIsbnQueryItem[];
     onDiagnostics?: (diag: GeminiWebSearchDiagnostics) => void;
@@ -110,6 +142,31 @@ export const PREFERRED_GEMINI_MODELS = [
   'gemini-flash-lite-latest',
   'gemini-3.1-flash-lite-preview',
   'gemini-3.1-flash-lite'
+] as const;
+
+/**
+ * Pour la Passe 1 (réécriture / désambiguïsation sans Google Search), on privilégie les modèles Flash-Lite
+ * (ultrarapides, 0,002 €/paquet et compatibles Free Tier).
+ */
+export const PREFERRED_AI_REWRITE_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-flash-lite-latest',
+  'gemini-3-flash-preview',
+  'gemini-flash-latest'
+] as const;
+
+/**
+ * Pour la Passe 2 (Google Search Grounding), on privilégie Gemini 3.5 Flash-Lite / 3 Flash (Tier 1).
+ */
+export const PREFERRED_WEB_SEARCH_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3-flash-preview',
+  'gemini-3.5-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest'
 ] as const;
 
 /**
@@ -1178,6 +1235,181 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
       throw new Error(formatFriendlyGeminiError(lastStatus, lastErrorText, "d'analyse vocale"));
     },
 
+    async rewriteMissingBooksForCatalogSearch(input): Promise<GeminiCatalogRewriteSuggestion[]> {
+      if (!cleanKey) {
+        throw new Error('Clé serveur GEMINI_API_KEY non configurée.');
+      }
+      const items = (input.items ?? []).slice(0, 8);
+      if (items.length === 0) return [];
+
+      const startedAt = Date.now();
+      const attempts: GeminiAttemptTrace[] = [];
+
+      const compactInput = items.map((it) => ({
+        rowNumber: it.rowNumber,
+        ...(it.series ? { series: it.series } : {}),
+        ...(it.volumeNumber ? { volumeNumber: it.volumeNumber } : {}),
+        ...(it.title ? { title: it.title } : {}),
+        ...(it.author ? { author: it.author } : {}),
+        ...(it.publisher ? { publisher: it.publisher } : {}),
+        ...(it.publishYear ? { publishYear: it.publishYear } : {})
+      }));
+
+      const prompt = [
+        'Tu es un bibliothécaire expert en bandes dessinées, mangas, comics et livres francophones.',
+        'Ces lignes proviennent d’un fichier personnel (Excel/CSV) qui n’a pas trouvé de correspondance automatique dans les catalogues (BnF, SUDOC, Google Books, Open Library) à cause de fautes d’orthographe, abréviations, articles déplacés ("(Les)"), parenthèses parasites ("(Livre 2/2)"), noms de série imprécis ou éditeurs écorchés.',
+        '',
+        'TA MISSION (PASSE 1 — DÉSÀMBIGUÏSATION & NORMALISATION UNIQUEMENT) :',
+        '- N’INVENTE JAMAIS d’ISBN et ne mets JAMAIS d’ISBN dans ta réponse.',
+        '- Corrige les fautes d’orthographe, accents, articles inversés et abréviations de série, titre, auteur et éditeur en gardant STRICTEMENT le même ouvrage et le même numéro de tome.',
+        '- Retire les suffixes parasites du titre (ex. "(Livre 2/2)", "(1)", "Edition : 2025").',
+        '- Si le champ `series` contient en réalité un nom d’auteur ou un faux nom de série (ex. "B.Clavel" ou "Jack Blues" pour "Airblues 1947"), corrige `cleanSeries`, `cleanTitle` et `cleanAuthor` vers les libellés officiels francophones.',
+        '- Propose 1 à 3 requêtes textuelles courtes et ciblées (`searchQueries`, 2 à 6 mots, sans ponctuation superflue) optimales pour retrouver la notice exacte à la BnF / Google Books / Inventaire.io.',
+        '- Ne remplace JAMAIS un tome par un autre tome de la même série. En cas de doute, conserve le texte d’origine simplement nettoyé.',
+        '',
+        'FORMAT JSON STRICT OBLIGATOIRE (un tableau JSON brut contenant un objet par `rowNumber`) :',
+        '[{"rowNumber":42,"cleanSeries":"Largo Winch","cleanVolumeNumber":"24","cleanTitle":"Le Centile d\'or","cleanAuthor":"Philippe Francq, Éric Giacometti","cleanPublisher":"Dupuis","searchQueries":["Largo Winch Le Centile d\'or","Le Centile d\'or Francq"],"reason":"Correction faute centille -> Centile"}]',
+        '',
+        'OUVRAGES À NORMALISER :',
+        JSON.stringify(compactInput)
+      ].join('\n');
+
+      const requestBody = JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0
+        }
+      });
+
+      const validRowNumbers = new Set(items.map((it) => it.rowNumber));
+
+      const normalizeSuggestions = (raw: unknown): GeminiCatalogRewriteSuggestion[] => {
+        if (!Array.isArray(raw)) return [];
+        const byRow = new Map<number, GeminiCatalogRewriteSuggestion>();
+        for (const entry of raw) {
+          if (!entry || typeof entry !== 'object') continue;
+          const obj = entry as Record<string, unknown>;
+          const rowNumber = typeof obj.rowNumber === 'number' ? Math.round(obj.rowNumber) : Number(obj.rowNumber);
+          if (!Number.isFinite(rowNumber) || !validRowNumbers.has(rowNumber)) continue;
+          const cleanStr = (v: unknown, maxLen: number): string | null =>
+            typeof v === 'string' && v.trim().length > 0 ? v.trim().slice(0, maxLen) : null;
+          const searchQueries = Array.isArray(obj.searchQueries)
+            ? Array.from(
+                new Set(
+                  obj.searchQueries
+                    .filter((q): q is string => typeof q === 'string' && q.trim().length >= 3)
+                    .map((q) => q.replace(/\b97[89][\d-\s]{10,15}\b/g, '').trim().slice(0, 140))
+                    .filter((q) => q.length >= 3)
+                )
+              ).slice(0, 3)
+            : [];
+          byRow.set(rowNumber, {
+            rowNumber,
+            cleanTitle: cleanStr(obj.cleanTitle, 220),
+            cleanSeries: cleanStr(obj.cleanSeries, 180),
+            cleanVolumeNumber: cleanStr(obj.cleanVolumeNumber, 30),
+            cleanAuthor: cleanStr(obj.cleanAuthor, 180),
+            cleanPublisher: cleanStr(obj.cleanPublisher, 140),
+            searchQueries,
+            reason: cleanStr(obj.reason, 160)
+          });
+        }
+        return items.map(
+          (it) =>
+            byRow.get(it.rowNumber) ?? {
+              rowNumber: it.rowNumber,
+              cleanTitle: it.title ?? null,
+              cleanSeries: it.series ?? null,
+              cleanVolumeNumber: it.volumeNumber ?? null,
+              cleanAuthor: it.author ?? null,
+              cleanPublisher: it.publisher ?? null,
+              searchQueries: [],
+              reason: null
+            }
+        );
+      };
+
+      let lastStatus = 0;
+      let lastErrorText = '';
+
+      for (const modelId of PREFERRED_AI_REWRITE_MODELS) {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+        const attemptStart = Date.now();
+        try {
+          const res = await fetchImpl(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: requestBody,
+            signal: AbortSignal.timeout(GEMINI_TIMEOUT_MS)
+          });
+
+          if (res.ok) {
+            const data = (await res.json()) as {
+              candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+            };
+            const rawText = extractResponseJsonText(data);
+            const parsed = parseGeminiJsonArray(rawText);
+            const suggestions = normalizeSuggestions(parsed);
+
+            attempts.push({
+              modelId,
+              enhanced: false,
+              status: res.status,
+              durationMs: Date.now() - attemptStart
+            });
+            input.onDiagnostics?.({
+              modelUsed: modelId,
+              durationMs: Date.now() - startedAt,
+              rawOutput: rawText.slice(0, 4000),
+              attempts
+            });
+            return suggestions;
+          }
+
+          lastStatus = res.status;
+          lastErrorText = (await res.text().catch(() => '')).slice(0, 300);
+          attempts.push({
+            modelId,
+            enhanced: false,
+            status: res.status,
+            durationMs: Date.now() - attemptStart,
+            error: lastErrorText
+          });
+          if (res.status === 404 || res.status === 429 || res.status === 503 || res.status >= 500) {
+            continue;
+          }
+          input.onDiagnostics?.({
+            modelUsed: null,
+            durationMs: Date.now() - startedAt,
+            rawOutput: '',
+            attempts
+          });
+          throw new Error(formatFriendlyGeminiError(res.status, lastErrorText, 'de normalisation IA'));
+        } catch (err) {
+          if (err instanceof Error && err.message.startsWith('Accès au service IA')) {
+            throw err;
+          }
+          lastErrorText = err instanceof Error ? err.message : 'Erreur réseau';
+          attempts.push({
+            modelId,
+            enhanced: false,
+            status: 0,
+            durationMs: Date.now() - attemptStart,
+            error: lastErrorText.slice(0, 200)
+          });
+        }
+      }
+
+      input.onDiagnostics?.({
+        modelUsed: null,
+        durationMs: Date.now() - startedAt,
+        rawOutput: '',
+        attempts
+      });
+      throw new Error(formatFriendlyGeminiError(lastStatus, lastErrorText, 'de normalisation IA'));
+    },
+
     async lookupMissingIsbnsWithWebSearch(input): Promise<GeminiWebIsbnMatch[]> {
       if (!cleanKey) {
         throw new Error('Clé serveur GEMINI_API_KEY non configurée.');
@@ -1287,7 +1519,7 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
       let lastStatus = 0;
       let lastErrorText = '';
 
-      for (const modelId of PREFERRED_GEMINI_MODELS) {
+      for (const modelId of PREFERRED_WEB_SEARCH_MODELS) {
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
         const attemptStart = Date.now();
         try {
@@ -1340,7 +1572,7 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
           }
 
           lastStatus = res.status;
-          lastErrorText = (await res.text().catch(() => '')).slice(0, 200);
+          lastErrorText = (await res.text().catch(() => '')).slice(0, 300);
           attempts.push({
             modelId,
             enhanced: true,
@@ -1384,6 +1616,16 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
         rawOutput: '',
         attempts
       });
+
+      const allQuotaOrUnsupported =
+        attempts.length > 0 &&
+        attempts.every((a) => a.status === 429 || a.status === 400 || a.status === 404);
+      if (allQuotaOrUnsupported) {
+        throw new GeminiSearchGroundingUnavailableError(
+          formatFriendlyGeminiError(lastStatus || 429, lastErrorText, 'de recherche web IA'),
+          attempts
+        );
+      }
       throw new Error(formatFriendlyGeminiError(lastStatus, lastErrorText, 'de recherche web IA'));
     }
   };

@@ -18,6 +18,7 @@ import {
 import { createGeminiConnector, type GeminiConnector } from './connectors/gemini.connector';
 import { createWebPushConnector, type WebPushSender } from './connectors/webpush.connector';
 import { UserRepository } from './repositories/user.repo';
+import { AiBudgetRepository } from './repositories/ai-budget.repo';
 import { LibraryRepository } from './repositories/library.repo';
 import { CatalogRepository } from './repositories/catalog.repo';
 import { JobRepository } from './repositories/job.repo';
@@ -124,6 +125,7 @@ export function createApp(options: CreateAppOptions) {
 
   // Repositories SQL standard
   const userRepo = new UserRepository(options.db);
+  const aiBudgetRepo = new AiBudgetRepository(options.db);
   const libraryRepo = new LibraryRepository(options.db);
   const catalogRepo = new CatalogRepository(options.db);
   const jobRepo = new JobRepository(options.db);
@@ -370,6 +372,7 @@ export function createApp(options: CreateAppOptions) {
     gemini,
     connectors,
     userRepo,
+    aiBudgetRepo,
     catalogRepo,
     libraryRepo,
     jobRepo,
@@ -427,6 +430,7 @@ export function createApp(options: CreateAppOptions) {
     gemini,
     connectors,
     userRepo,
+    aiBudgetRepo,
     catalogRepo,
     libraryRepo,
     jobRepo,
@@ -496,6 +500,7 @@ export function createApp(options: CreateAppOptions) {
     config: options.config,
     jobRepo,
     userRepo,
+    aiBudgetRepo,
     catalogRepo,
     libraryRepo,
     logRepo,
@@ -517,7 +522,9 @@ export function createApp(options: CreateAppOptions) {
 
   const adminService = new AdminService({
     db: options.db,
+    config: options.config,
     adminRepo,
+    aiBudgetRepo,
     catalogRepo,
     libraryRepo,
     readingRepo,
