@@ -2,6 +2,7 @@
 // Orchestrateur Pipeline 3 Étages : ISBN -> Tableau Comparatif -> Graphe & Couverture WebP -> Catalogue Central -> Liaison Foyer.
 
 import crypto from 'node:crypto';
+import { sanitizeSecondaryGenres } from '../../../shared/bibliographic/category-classifier';
 import { extractPartHint } from '../../../shared/bibliographic/candidate-match.util';
 import {
   buildEditionLineage,
@@ -234,8 +235,9 @@ export class IngestionService {
         : lockedFields.includes('coverKey')
           ? book.cover_key
           : (options?.coherentCoverKey ?? book.cover_key);
-    const baseGenres = [book.main_category, ...parseJsonStringArray(book.subgenres_json)];
-    const uniqueBaseGenres = Array.from(new Set(baseGenres.filter(Boolean)));
+    const effectiveMainCategory = overrides.mainCategory ?? book.main_category;
+    const rawSecondaryGenres = overrides.genres ?? parseJsonStringArray(book.subgenres_json);
+    const effectiveSecondaryGenres = sanitizeSecondaryGenres(rawSecondaryGenres, effectiveMainCategory);
 
     return {
       id: book.id,
@@ -267,8 +269,8 @@ export class IngestionService {
       pageCount: overrides.pageCount !== undefined ? overrides.pageCount : book.page_count,
       description: book.description,
       language: book.language,
-      mainCategory: overrides.mainCategory ?? book.main_category,
-      genres: overrides.genres ?? uniqueBaseGenres,
+      mainCategory: effectiveMainCategory,
+      genres: effectiveSecondaryGenres,
       coverKey: effectiveCoverKey,
       coverUrl: effectiveCoverKey ? `/api/covers/${effectiveCoverKey}` : null,
       primaryIsbn13: editions[0]?.isbn13 ?? null,

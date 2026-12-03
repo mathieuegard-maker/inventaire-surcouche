@@ -477,7 +477,11 @@ describe('Jalon 7 — Social anti-spoiler, Statistiques/Export & Administration 
     });
     expect(getDefaultsRes.status).toBe(200);
     const getDefaultsJson = (await getDefaultsRes.json()) as { defaultGenres: string[] };
-    expect(getDefaultsJson.defaultGenres.length).toBeGreaterThanOrEqual(20);
+    expect(getDefaultsJson.defaultGenres.length).toBeGreaterThanOrEqual(14);
+    expect(getDefaultsJson.defaultGenres).toContain('Jeunesse');
+    expect(getDefaultsJson.defaultGenres).not.toContain('BD');
+    expect(getDefaultsJson.defaultGenres).not.toContain('Roman');
+    expect(getDefaultsJson.defaultGenres).not.toContain('Pratique');
 
     const customDefaults = ['Polar Nordique', 'Franco-Belge', 'Space Opera'];
     const putDefaultsRes = await ctx.app.request('/api/admin/default-genres', {
@@ -496,14 +500,16 @@ describe('Jalon 7 — Social anti-spoiler, Statistiques/Export & Administration 
     const meNewcomer = (await meNewcomerRes.json()) as { profile: { defaultGenres: string[] } };
     expect(meNewcomer.profile.defaultGenres).toEqual(customDefaults);
 
-    // Réinitialisation des genres globaux par défaut -> retour à la liste standard
+    // Réinitialisation des genres globaux par défaut -> retour à la liste standard dédupliquée
     const resetDefaultsRes = await ctx.app.request('/api/admin/default-genres/reset', {
       method: 'POST',
       headers: { cookie: admin.cookie }
     });
     expect(resetDefaultsRes.status).toBe(200);
     const resetDefaultsJson = (await resetDefaultsRes.json()) as { defaultGenres: string[] };
-    expect(resetDefaultsJson.defaultGenres.length).toBeGreaterThanOrEqual(20);
+    expect(resetDefaultsJson.defaultGenres.length).toBeGreaterThanOrEqual(14);
+    expect(resetDefaultsJson.defaultGenres).toContain('Jeunesse');
+    expect(resetDefaultsJson.defaultGenres).not.toContain('BD');
   });
 
   it('gère la politique detach_policy, le détachement atomique avec transfert (Couche 3, prêts, réservations anti-spoiler, amis) et la succession du chef de foyer', async () => {

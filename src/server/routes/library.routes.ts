@@ -41,7 +41,9 @@ export function createLibraryRoutes(deps: {
     const result = deps.libraryService.applyBatchGenres({
       libraryId: auth.libraryId,
       bookIds: body.bookIds,
-      genres: body.genres
+      mainCategory: body.mainCategory,
+      genres: body.genres,
+      genresMode: body.genresMode
     });
     return c.json({ ok: true, ...result });
   });

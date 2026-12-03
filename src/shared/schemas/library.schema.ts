@@ -34,10 +34,25 @@ export const batchStatusSchema = z.object({
   lentDecisions: z.record(z.string(), z.enum(['keep', 'return_and_delete'])).optional()
 });
 
-export const batchGenresSchema = z.object({
-  bookIds: z.array(z.string().trim().min(1)).min(1).max(200),
-  genres: z.array(z.string().trim().min(1).max(60)).min(1).max(20)
-});
+export const batchGenresModeSchema = z.enum(['add', 'replace', 'remove']);
+export type BatchGenresMode = z.infer<typeof batchGenresModeSchema>;
+
+export const batchGenresSchema = z
+  .object({
+    bookIds: z.array(z.string().trim().min(1)).min(1).max(200),
+    mainCategory: bookMainCategorySchema.optional(),
+    genres: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+    genresMode: batchGenresModeSchema.default('add')
+  })
+  .refine(
+    (data) =>
+      data.mainCategory !== undefined ||
+      (Array.isArray(data.genres) && data.genres.length > 0) ||
+      data.genresMode === 'replace',
+    {
+      message: 'Sélectionnez un genre principal ou au moins un genre secondaire.'
+    }
+  );
 
 export const createLoanSchema = z.object({
   bookIds: z.array(z.string().trim().min(1)).min(1).max(100),

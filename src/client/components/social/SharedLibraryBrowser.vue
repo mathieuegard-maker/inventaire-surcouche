@@ -14,6 +14,8 @@ import {
   type CompositeListFilters,
   type ExtractedFilterFacets
 } from '../../../shared/bibliographic/list-filter.util';
+import { isExclusiveMainCategoryLabel } from '../../../shared/bibliographic/category-classifier';
+import { BOOK_MAIN_CATEGORIES, type BookMainCategory } from '../../../shared/types/domain.types';
 import { normalizeSeriesNumber, normalizeTextKey } from '../../../shared/bibliographic/text-normalize.util';
 import { t } from '../../../shared/locales';
 
@@ -50,16 +52,20 @@ const counts = computed(() => {
 });
 
 const facets = computed<ExtractedFilterFacets>(() => {
+  const presentMainCats = new Set<BookMainCategory>();
   const genres = new Set<string>();
   const authors = new Set<string>();
   const seriesNames = new Set<string>();
   for (const b of props.shared.books) {
-    if (b.mainCategory) genres.add(b.mainCategory);
-    for (const g of b.genres) genres.add(g);
+    if (b.mainCategory) presentMainCats.add(b.mainCategory);
+    for (const g of b.genres) {
+      if (!isExclusiveMainCategoryLabel(g)) genres.add(g);
+    }
     for (const a of b.authors) authors.add(a);
     if (b.seriesName) seriesNames.add(b.seriesName);
   }
   return {
+    mainCategories: BOOK_MAIN_CATEGORIES.filter((cat) => presentMainCats.has(cat)),
     genres: Array.from(genres).sort((a, b) => a.localeCompare(b, 'fr')),
     authors: Array.from(authors).sort((a, b) => a.localeCompare(b, 'fr')),
     publishers: [],
@@ -69,6 +75,7 @@ const facets = computed<ExtractedFilterFacets>(() => {
 
 const filteredBooks = computed(() => {
   const qNorm = normalizeTextKey(filters.value.query);
+  const mcNorm = normalizeTextKey(filters.value.mainCategory);
   const gNorm = normalizeTextKey(filters.value.genre);
   const aNorm = normalizeTextKey(filters.value.author);
   const sNorm = normalizeTextKey(filters.value.series);
@@ -79,9 +86,10 @@ const filteredBooks = computed(() => {
     if (statusFilter.value === 'wish' && b.ownershipStatus !== 'wish') return false;
     if (statusFilter.value === 'lent' && !b.isLent) return false;
 
+    if (mcNorm && normalizeTextKey(b.mainCategory) !== mcNorm) return false;
     if (gNorm) {
       const hasGenre =
-        normalizeTextKey(b.mainCategory) === gNorm || b.genres.some((g) => normalizeTextKey(g) === gNorm);
+        b.genres.some((g) => normalizeTextKey(g) === gNorm) || normalizeTextKey(b.mainCategory) === gNorm;
       if (!hasGenre) return false;
     }
     if (aNorm && !b.authors.some((a) => normalizeTextKey(a).includes(aNorm))) return false;
@@ -194,7 +202,7 @@ function goLoginToReserve(): void {
     <ListControlBar
       :filters="filters"
       :facets="facets"
-      :enabled-facets="['genre', 'author', 'series', 'volumeNumber']"
+      :enabled-facets="['mainCategory', 'genre', 'author', 'series', 'volumeNumber']"
       :placeholder="t('social.searchPlaceholder')"
       @update:filters="(next) => (filters = next)"
     />

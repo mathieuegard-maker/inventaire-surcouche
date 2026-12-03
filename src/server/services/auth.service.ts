@@ -8,7 +8,10 @@ import type { MailSender } from '../connectors/resend.connector';
 import { LibraryRepository } from '../repositories/library.repo';
 import { UserRepository, type UserRow } from '../repositories/user.repo';
 import { AppError } from '../middleware/error.middleware';
-import { SUGGESTED_GENRE_CHIPS } from '../../shared/bibliographic/category-classifier';
+import {
+  isExclusiveMainCategoryLabel,
+  SUGGESTED_GENRE_CHIPS
+} from '../../shared/bibliographic/category-classifier';
 import { escapeHtml } from '../../shared/utils/sanitize.util';
 import type { FamilyDetachPolicy, LibraryMemberRole, LocaleId, ThemeId } from '../../shared/types/domain.types';
 
@@ -503,7 +506,10 @@ export class AuthService {
         now
       );
     } else if (action === 'add' && genre?.trim()) {
-      this.userRepo.addDefaultGenre(userId, genre.trim(), now);
+      const clean = genre.trim();
+      if (!isExclusiveMainCategoryLabel(clean)) {
+        this.userRepo.addDefaultGenre(userId, clean, now);
+      }
     } else if (action === 'remove' && genre?.trim()) {
       this.userRepo.removeDefaultGenre(userId, genre.trim());
     }

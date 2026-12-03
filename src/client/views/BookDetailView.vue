@@ -103,20 +103,19 @@ const readingOptions = computed<Array<{ value: ReadingStatus; label: string }>>(
   { value: 'abandoned', label: t('book.readingAbandoned') }
 ]);
 
-// Genres cliquables : catégorie principale + sous-genres dédupliqués
-const displayGenres = computed(() => {
+// Genres cliquables : catégorie principale distincte + genres secondaires dédupliqués
+const displaySecondaryGenres = computed(() => {
   if (!book.value) return [];
+  const mainKey = (book.value.mainCategory ?? '').trim().toLowerCase();
   const seen = new Set<string>();
   const out: string[] = [];
-  const candidates = [book.value.mainCategory, ...(book.value.genres ?? [])];
-  for (const g of candidates) {
+  for (const g of book.value.genres ?? []) {
     const clean = (g ?? '').trim();
-    if (!clean || clean === 'Autre') continue;
+    if (!clean) continue;
     const key = clean.toLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(clean);
-    }
+    if (key === mainKey || seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
   }
   return out;
 });
@@ -217,6 +216,10 @@ function navigateAdjacent(targetBookId: string | null): void {
   if (!targetBookId) return;
   // Remplace l'entrée d'historique pour qu'un seul Retour ramène directement à la série / liste d'origine
   void router.replace(`/book/${encodeURIComponent(targetBookId)}`);
+}
+
+function openMainCategoryFilter(category: string): void {
+  void router.push({ path: '/collection', query: { category } });
 }
 
 function openGenreFilter(genre: string): void {
@@ -476,12 +479,20 @@ async function confirmResetOverrides(): Promise<void> {
             <span v-if="book.collectionName"> · {{ book.collectionName }}</span>
           </p>
 
-          <!-- Genres cliquables avec libellé « Genre : » -->
-          <div v-if="displayGenres.length > 0" class="book-genres-row">
+          <!-- Genres cliquables : Genre principal mis en avant + genres secondaires -->
+          <div v-if="book.mainCategory || displaySecondaryGenres.length > 0" class="book-genres-row">
             <span class="book-genres-label">{{ t('book.genresPrefix') }}</span>
             <div class="ds-chips">
               <button
-                v-for="genre in displayGenres"
+                v-if="book.mainCategory"
+                type="button"
+                class="ds-chip ds-chip--clickable ds-badge--accent"
+                @click="openMainCategoryFilter(book.mainCategory)"
+              >
+                {{ book.mainCategory }}
+              </button>
+              <button
+                v-for="genre in displaySecondaryGenres"
                 :key="genre"
                 type="button"
                 class="ds-chip ds-chip--clickable"

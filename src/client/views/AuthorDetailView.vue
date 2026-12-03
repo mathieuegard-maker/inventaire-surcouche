@@ -8,7 +8,7 @@ import BatchActionBar from '../components/books/BatchActionBar.vue';
 import ListControlBar from '../components/base/ListControlBar.vue';
 import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
 import LendModal from '../components/modals/LendModal.vue';
-import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
+import BatchGenreModal, { type BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
 import { apiRequest, ApiClientError } from '../api/client';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
@@ -265,15 +265,15 @@ function openAuthorBook(bookId: string, list: BookView[]): void {
   void router.push(`/book/${encodeURIComponent(bookId)}`);
 }
 
-async function confirmGenres(genres: string[]): Promise<void> {
+async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
   const ids = selectedBooks.value.map((b) => b.id);
   if (ids.length === 0) return;
   modalBusy.value = true;
   try {
-    await libraryStore.applyBatchGenres(ids, genres);
+    const res = await libraryStore.applyBatchGenres({ bookIds: ids, ...payload });
     genreOpen.value = false;
     await loadAuthor();
-    uiStore.pushToast(t('batch.genresAppliedToast'), 'success');
+    uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
   } finally {
     modalBusy.value = false;
   }
@@ -287,7 +287,7 @@ async function confirmGenres(genres: string[]): Promise<void> {
     <ListControlBar
       :filters="filters"
       :facets="facets"
-      :enabled-facets="['genre', 'publisher', 'series', 'readingStatus', 'integralOnly']"
+      :enabled-facets="['mainCategory', 'genre', 'publisher', 'series', 'readingStatus', 'integralOnly']"
       :placeholder="t('series.authorSearchPlaceholder')"
       @update:filters="(next) => (filters = next)"
     />

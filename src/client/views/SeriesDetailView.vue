@@ -22,7 +22,7 @@ import PaginationBar from '../components/base/PaginationBar.vue';
 import IntegralFields from '../components/books/IntegralFields.vue';
 import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
 import LendModal from '../components/modals/LendModal.vue';
-import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
+import BatchGenreModal, { type BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
 import SeriesAttachModal from '../components/modals/SeriesAttachModal.vue';
 import BookLookupModal, { type BookLookupHints } from '../components/modals/BookLookupModal.vue';
 import BookCreateModal from '../components/modals/BookCreateModal.vue';
@@ -655,15 +655,15 @@ function openIntegralBook(bookId: string): void {
   void router.push(`/book/${encodeURIComponent(bookId)}`);
 }
 
-async function confirmGenres(genres: string[]): Promise<void> {
+async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
   const ids = selectedBooks.value.map((b) => b.id);
   if (ids.length === 0) return;
   modalBusy.value = true;
   try {
-    await libraryStore.applyBatchGenres(ids, genres);
+    const res = await libraryStore.applyBatchGenres({ bookIds: ids, ...payload });
     genreOpen.value = false;
     await loadSeries();
-    uiStore.pushToast(t('batch.genresAppliedToast'), 'success');
+    uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
   } finally {
     modalBusy.value = false;
   }

@@ -337,7 +337,7 @@ onBeforeUnmount(() => {
     <ListControlBar
       :filters="filters"
       :facets="facets"
-      :enabled-facets="['genre', 'author', 'publisher', 'series', 'volumeNumber']"
+      :enabled-facets="['mainCategory', 'genre', 'author', 'publisher', 'series', 'volumeNumber']"
       :placeholder="t('releases.searchPlaceholder')"
       :sort-value="sortBy"
       :sort-options="sortOptions"

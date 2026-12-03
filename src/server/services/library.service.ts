@@ -5,7 +5,10 @@ import crypto from 'node:crypto';
 import { buildEditionLineage } from '../../shared/bibliographic/edition-lineage.util';
 import { annotateIntegralCoverage, parseIncludedVolumeNumbers } from '../../shared/bibliographic/integral.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
-import { classifyBookMetadata } from '../../shared/bibliographic/category-classifier';
+import {
+  classifyBookMetadata,
+  sanitizeSecondaryGenres
+} from '../../shared/bibliographic/category-classifier';
 import {
   extractFranchiseBaseName,
   isGenericVolumeTitle,
@@ -483,17 +486,26 @@ export class LibraryService {
   }
 
   /**
-   * Ajoute cumulativement un lot de genres en Couche 3 (`overrides_json.genres`) sur la sélection.
+   * Modifie par lot en Couche 3 (`overrides_json`) le Genre principal (`mainCategory`)
+   * et/ou les genres secondaires (`genres`, modes 'add' | 'replace' | 'remove') sur la sélection.
    */
   applyBatchGenres(input: {
     libraryId: string;
     bookIds: string[];
-    genres: string[];
+    mainCategory?: BookMainCategory;
+    genres?: string[];
+    genresMode?: 'add' | 'replace' | 'remove';
     now?: string;
   }): { updatedCount: number } {
     const now = input.now ?? new Date().toISOString();
-    const cleanIncoming = input.genres.map((g) => g.trim()).filter(Boolean);
-    if (cleanIncoming.length === 0) return { updatedCount: 0 };
+    const mode = input.genresMode ?? 'add';
+    const rawIncoming = (input.genres ?? []).map((g) => g.trim()).filter(Boolean);
+    const hasMainCategoryChange = input.mainCategory !== undefined;
+    const hasGenresChange = rawIncoming.length > 0 || (mode === 'replace' && input.genres !== undefined);
+
+    if (!hasMainCategoryChange && !hasGenresChange) {
+      return { updatedCount: 0 };
+    }
 
     let updatedCount = 0;
 
@@ -505,22 +517,32 @@ export class LibraryService {
         const libRow = this.libraryRepo.findLibraryBook(input.libraryId, bookId);
         const overrides = parseOverrides(libRow?.overrides_json);
 
-        const existingGenres = overrides.genres ?? [
-          bookRow.main_category,
-          ...parseJsonStringArray(bookRow.subgenres_json)
-        ];
+        const effectiveMainCategory = input.mainCategory ?? overrides.mainCategory ?? bookRow.main_category;
+        const currentSecondary = sanitizeSecondaryGenres(
+          overrides.genres ?? parseJsonStringArray(bookRow.subgenres_json),
+          effectiveMainCategory
+        );
 
-        const mergedSet = new Map<string, string>();
-        for (const g of [...existingGenres, ...cleanIncoming]) {
-          const clean = g.trim();
-          if (!clean) continue;
-          const key = clean.toLowerCase();
-          if (!mergedSet.has(key)) mergedSet.set(key, clean);
+        let nextGenres: string[] | undefined = overrides.genres
+          ? sanitizeSecondaryGenres(overrides.genres, effectiveMainCategory)
+          : undefined;
+
+        if (hasGenresChange) {
+          if (mode === 'replace') {
+            nextGenres = sanitizeSecondaryGenres(rawIncoming, effectiveMainCategory);
+          } else if (mode === 'remove') {
+            const removeKeys = new Set(rawIncoming.map((g) => g.toLowerCase()));
+            nextGenres = currentSecondary.filter((g) => !removeKeys.has(g.toLowerCase()));
+          } else {
+            // mode === 'add' (cumulatif)
+            nextGenres = sanitizeSecondaryGenres([...currentSecondary, ...rawIncoming], effectiveMainCategory);
+          }
         }
 
         const nextOverrides: LibraryBookOverrides = {
           ...overrides,
-          genres: Array.from(mergedSet.values())
+          ...(hasMainCategoryChange ? { mainCategory: input.mainCategory } : {}),
+          ...(nextGenres !== undefined ? { genres: nextGenres } : {})
         };
 
         this.libraryRepo.setLibraryBookOverrides(input.libraryId, bookId, nextOverrides, now);
@@ -783,8 +805,16 @@ export class LibraryService {
     if (fields.publisher !== undefined) nextOverrides.publisher = fields.publisher;
     if (fields.publishYear !== undefined) nextOverrides.publishYear = fields.publishYear;
     if (fields.pageCount !== undefined) nextOverrides.pageCount = fields.pageCount;
-    if (fields.mainCategory !== undefined) nextOverrides.mainCategory = fields.mainCategory;
-    if (fields.genres !== undefined) nextOverrides.genres = fields.genres;
+    if (fields.mainCategory !== undefined) {
+      nextOverrides.mainCategory = fields.mainCategory;
+      if (nextOverrides.genres !== undefined) {
+        nextOverrides.genres = sanitizeSecondaryGenres(nextOverrides.genres, fields.mainCategory);
+      }
+    }
+    if (fields.genres !== undefined) {
+      const targetMain = nextOverrides.mainCategory ?? bookRow.main_category;
+      nextOverrides.genres = sanitizeSecondaryGenres(fields.genres, targetMain);
+    }
     if (fields.coverKey !== undefined) nextOverrides.coverKey = fields.coverKey;
     if (fields.hiddenSeriesIds !== undefined) {
       nextOverrides.hiddenSeriesIds = Array.from(new Set(fields.hiddenSeriesIds));
@@ -816,8 +846,11 @@ export class LibraryService {
     this.db.transaction(() => {
       this.libraryRepo.setLibraryBookOverrides(libraryId, bookId, nextOverrides, now);
 
-      // Propagation optionnelle des genres Couche 3 aux autres tomes possédés/souhaités de la même série
-      if (propagateGenresToSeries && fields.genres && fields.genres.length > 0) {
+      // Propagation optionnelle du genre principal et des thèmes Couche 3 aux autres tomes possédés/souhaités de la même série
+      if (
+        propagateGenresToSeries &&
+        (fields.mainCategory !== undefined || (fields.genres && fields.genres.length > 0))
+      ) {
         const targetSeriesId = nextOverrides.seriesId ?? bookRow.series_id;
         if (targetSeriesId) {
           const siblingBooks = this.catalogRepo.listBooksBySeriesId(targetSeriesId);
@@ -826,8 +859,24 @@ export class LibraryService {
             const sibLib = this.libraryRepo.findLibraryBook(libraryId, sib.id);
             if (!sibLib || sibLib.deleted_at) continue;
             const sibOv = parseOverrides(sibLib.overrides_json);
-            const merged = Array.from(new Set([...(sibOv.genres ?? []), ...fields.genres]));
-            this.libraryRepo.setLibraryBookOverrides(libraryId, sib.id, { ...sibOv, genres: merged }, now);
+            const sibMain = fields.mainCategory ?? sibOv.mainCategory ?? sib.main_category;
+            const sibCurrentGenres = sibOv.genres ?? parseJsonStringArray(sib.subgenres_json);
+            const mergedGenres =
+              fields.genres && fields.genres.length > 0
+                ? sanitizeSecondaryGenres([...sibCurrentGenres, ...fields.genres], sibMain)
+                : sibOv.genres !== undefined
+                  ? sanitizeSecondaryGenres(sibOv.genres, sibMain)
+                  : undefined;
+            this.libraryRepo.setLibraryBookOverrides(
+              libraryId,
+              sib.id,
+              {
+                ...sibOv,
+                ...(fields.mainCategory !== undefined ? { mainCategory: fields.mainCategory } : {}),
+                ...(mergedGenres !== undefined ? { genres: mergedGenres } : {})
+              },
+              now
+            );
           }
         }
       }

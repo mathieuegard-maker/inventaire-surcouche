@@ -11,18 +11,63 @@ export interface ClassificationResult {
   confidence: 'explicit' | 'fallback';
 }
 
-export const SUGGESTED_GENRE_CHIPS: readonly string[] = [
+/**
+ * Catégories strictement réservées au champ « Genre principal » (`mainCategory`).
+ * `Jeunesse` est volontairement exclu de cette liste afin de rester disponible aussi en genre secondaire (ex. BD + Jeunesse).
+ */
+export const EXCLUSIVE_MAIN_CATEGORY_LABELS: readonly BookMainCategory[] = [
   'BD',
   'Manga',
   'Comics',
   'Roman',
-  'Jeunesse',
-  'Ados / Young Adult',
-  'Album illustré',
   'Essai',
   'Poésie / Théâtre',
   'Pratique',
   'Art / Beau livre',
+  'Autre'
+] as const;
+
+const EXCLUSIVE_MAIN_CATEGORY_KEYS = new Set<string>(
+  EXCLUSIVE_MAIN_CATEGORY_LABELS.map((label) => label.toLowerCase())
+);
+
+export function isExclusiveMainCategoryLabel(label: string | null | undefined): boolean {
+  if (!label) return false;
+  return EXCLUSIVE_MAIN_CATEGORY_KEYS.has(label.trim().toLowerCase());
+}
+
+/**
+ * Nettoie une liste de genres secondaires :
+ * - retire les 9 formats réservés au Genre principal ;
+ * - évite le doublon exact avec `currentMainCategory` (ex. pas de [Jeunesse] + [Jeunesse] si mainCategory === 'Jeunesse') ;
+ * - conserve `Jeunesse` dès que mainCategory !== 'Jeunesse' (ex. BD + Jeunesse) et tous les thèmes personnalisés.
+ */
+export function sanitizeSecondaryGenres(
+  rawGenres: readonly string[] | null | undefined,
+  currentMainCategory?: BookMainCategory | null
+): string[] {
+  if (!rawGenres || rawGenres.length === 0) return [];
+  const mainKey = currentMainCategory?.trim().toLowerCase() ?? '';
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawGenres) {
+    const clean = raw?.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (EXCLUSIVE_MAIN_CATEGORY_KEYS.has(key)) continue;
+    if (mainKey && key === mainKey) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+/** Liste par défaut des genres secondaires / thèmes (sans les 9 formats réservés au Genre principal). */
+export const SUGGESTED_GENRE_CHIPS: readonly string[] = [
+  'Jeunesse',
+  'Ados / Young Adult',
+  'Album illustré',
   'Fantasy / Fantastique',
   'Science-Fiction',
   'Aventure',

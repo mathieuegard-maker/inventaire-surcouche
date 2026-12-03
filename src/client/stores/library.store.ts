@@ -264,12 +264,23 @@ export const useLibraryStore = defineStore('library', () => {
     }
   }
 
-  async function applyBatchGenres(bookIds: string[], genres: string[]): Promise<void> {
-    await apiRequest('/api/library/books/batch-genres', {
+  async function applyBatchGenres(input: {
+    bookIds: string[];
+    mainCategory?: BookMainCategory;
+    genres?: string[];
+    genresMode?: 'add' | 'replace' | 'remove';
+  }): Promise<{ updatedCount: number }> {
+    const res = await apiRequest<{ ok: true; updatedCount: number }>('/api/library/books/batch-genres', {
       method: 'POST',
-      body: { bookIds, genres }
+      body: {
+        bookIds: input.bookIds,
+        ...(input.mainCategory ? { mainCategory: input.mainCategory } : {}),
+        ...(input.genres !== undefined ? { genres: input.genres } : {}),
+        ...(input.genresMode ? { genresMode: input.genresMode } : {})
+      }
     });
     await syncNow();
+    return { updatedCount: res.updatedCount };
   }
 
   async function lendBooks(input: { bookIds: string[]; borrowerName: string; notes?: string }): Promise<{ offlineQueued: boolean }> {

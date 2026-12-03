@@ -58,6 +58,7 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(firstRun.applied).toContain('0010_global_ai_budget.sql');
       expect(firstRun.applied).toContain('0011_contact_threads.sql');
       expect(firstRun.applied).toContain('0012_merge_contact_threads.sql');
+      expect(firstRun.applied).toContain('0013_dedupe_main_category_subgenres.sql');
       expect(firstRun.skipped).toBe(0);
 
       // Vérifie les colonnes ajoutées par les migrations 0002 à 0011
@@ -86,8 +87,14 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(bookCols).toContain('private_library_id');
       const resetCols = db.all<{ name: string }>('PRAGMA table_info(password_reset_tokens)').map((c) => c.name);
       expect(resetCols).toContain('failed_attempts');
-      const seededDefaultGenres = db.all<{ genre_label: string }>('SELECT genre_label FROM app_default_genres');
-      expect(seededDefaultGenres.length).toBeGreaterThanOrEqual(20);
+      const seededDefaultGenres = db
+        .all<{ genre_label: string }>('SELECT genre_label FROM app_default_genres')
+        .map((r) => r.genre_label);
+      expect(seededDefaultGenres.length).toBeGreaterThanOrEqual(14);
+      expect(seededDefaultGenres).toContain('Jeunesse');
+      expect(seededDefaultGenres).not.toContain('BD');
+      expect(seededDefaultGenres).not.toContain('Roman');
+      expect(seededDefaultGenres).not.toContain('Pratique');
 
       const secondRun = applySqlMigrations(db, migrationsDir);
       expect(secondRun.applied).toEqual([]);

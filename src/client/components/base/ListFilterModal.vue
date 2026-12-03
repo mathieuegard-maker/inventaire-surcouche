@@ -11,6 +11,7 @@ import {
 import { t } from '../../../shared/locales';
 
 export type FilterFacetKey =
+  | 'mainCategory'
   | 'genre'
   | 'author'
   | 'publisher'
@@ -30,6 +31,7 @@ const props = withDefaults(
   }>(),
   {
     enabledFacets: () => [
+      'mainCategory',
       'genre',
       'author',
       'publisher',
@@ -77,6 +79,14 @@ function apply(): void {
 <template>
   <BaseModal :open="open" :title="t('collection.filterModalTitle')" size="md" @close="emit('close')">
     <div class="filter-modal-grid">
+      <div v-if="hasFacet('mainCategory')" class="ds-field">
+        <label class="ds-label" :for="`${uid}-main-cat`">{{ t('collection.filterMainCategoryLabel') }}</label>
+        <select :id="`${uid}-main-cat`" v-model="draft.mainCategory" class="ds-input">
+          <option value="">{{ t('collection.filterMainCategoryAll') }}</option>
+          <option v-for="cat in facets.mainCategories" :key="cat" :value="cat">{{ cat }}</option>
+        </select>
+      </div>
+
       <div v-if="hasFacet('genre')" class="ds-field">
         <label class="ds-label" :for="`${uid}-genre`">{{ t('collection.filterGenreLabel') }}</label>
         <select :id="`${uid}-genre`" v-model="draft.genre" class="ds-input">

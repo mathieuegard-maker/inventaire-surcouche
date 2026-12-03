@@ -31,7 +31,7 @@ import CameraBarcodeModal from '../components/modals/CameraBarcodeModal.vue';
 import PhotoItemModal from '../components/modals/PhotoItemModal.vue';
 import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
 import LendModal from '../components/modals/LendModal.vue';
-import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
+import BatchGenreModal, { type BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
 import UnknownIsbnModal from '../components/modals/UnknownIsbnModal.vue';
 import CancelJobModal from '../components/modals/CancelJobModal.vue';
 import CollectionImportPanel from '../components/import/CollectionImportPanel.vue';
@@ -663,15 +663,15 @@ async function confirmBurstLend(payload: { borrowerName: string; notes?: string 
   }
 }
 
-async function confirmBurstGenres(genres: string[]): Promise<void> {
+async function confirmBurstGenres(payload: BatchGenresSubmitPayload): Promise<void> {
   const ids = burstSelectedBooks.value.map((b) => b.id);
   if (ids.length === 0) return;
   burstBusy.value = true;
   try {
-    await libraryStore.applyBatchGenres(ids, genres);
+    const res = await libraryStore.applyBatchGenres({ bookIds: ids, ...payload });
     burstGenreOpen.value = false;
     scanStore.clearBurstSelection();
-    uiStore.pushToast(t('batch.genresAppliedToast'), 'success');
+    uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
   } finally {
     burstBusy.value = false;
   }

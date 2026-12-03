@@ -10,13 +10,14 @@ import ListControlBar from '../components/base/ListControlBar.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
 import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
 import LendModal from '../components/modals/LendModal.vue';
-import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
+import BatchGenreModal, { type BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
 import SeriesMergeModal from '../components/modals/SeriesMergeModal.vue';
 import MergeBooksModal from '../components/modals/MergeBooksModal.vue';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
 import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
+import { isExclusiveMainCategoryLabel } from '../../shared/bibliographic/category-classifier';
 import {
   applyBookListFilters,
   applySeriesListFilters,
@@ -51,8 +52,9 @@ const sortOptions = computed(() => [
 
 const enabledFacets = computed(() =>
   state.tab === 'series'
-    ? (['genre', 'author', 'publisher', 'series', 'seriesCompletion'] as const)
+    ? (['mainCategory', 'genre', 'author', 'publisher', 'series', 'seriesCompletion'] as const)
     : ([
+        'mainCategory',
         'genre',
         'author',
         'publisher',
@@ -150,16 +152,26 @@ watch(totalPages, (max) => {
   if (state.page > max) state.page = max;
 });
 
-// Permet de filtrer directement via query URL (ex: clic sur un genre depuis une fiche œuvre -> /collection?genre=BD)
+// Permet de filtrer directement via query URL (ex: /collection?category=BD ou /collection?genre=Fantastique)
 watch(
   () => route.query,
   (q) => {
+    const categoryParam = typeof q.category === 'string' ? q.category.trim() : '';
     const genreParam = typeof q.genre === 'string' ? q.genre.trim() : '';
     const authorParam = typeof q.author === 'string' ? q.author.trim() : '';
     const publisherParam = typeof q.publisher === 'string' ? q.publisher.trim() : '';
-    if (genreParam || authorParam || publisherParam) {
+    if (categoryParam || genreParam || authorParam || publisherParam) {
       const next = createEmptyListFilters();
-      next.genre = genreParam;
+      if (categoryParam) {
+        next.mainCategory = categoryParam;
+      }
+      if (genreParam) {
+        if (!categoryParam && isExclusiveMainCategoryLabel(genreParam)) {
+          next.mainCategory = genreParam;
+        } else {
+          next.genre = genreParam;
+        }
+      }
       next.author = authorParam;
       next.publisher = publisherParam;
       state.tab = 'books';
@@ -291,15 +303,15 @@ async function confirmLend(payload: { borrowerName: string; notes?: string }): P
   }
 }
 
-async function confirmGenres(genres: string[]): Promise<void> {
+async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
   const ids = selectedBooks.value.map((b) => b.id);
   if (ids.length === 0) return;
   modalBusy.value = true;
   try {
-    await libraryStore.applyBatchGenres(ids, genres);
+    const res = await libraryStore.applyBatchGenres({ bookIds: ids, ...payload });
     genreModalOpen.value = false;
     clearSelection();
-    uiStore.pushToast(t('batch.genresAppliedToast'), 'success');
+    uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
   } finally {
     modalBusy.value = false;
   }
@@ -315,7 +327,7 @@ function handleAddDefaultGenre(genre: string): void {
 }
 
 onMounted(() => {
-  if (state.scrollY > 0 && !route.query.genre && !route.query.author) {
+  if (state.scrollY > 0 && !route.query.category && !route.query.genre && !route.query.author) {
     window.scrollTo({ top: state.scrollY, behavior: 'auto' });
   }
 });

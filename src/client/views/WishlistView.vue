@@ -7,7 +7,7 @@ import BatchActionBar from '../components/books/BatchActionBar.vue';
 import ListControlBar from '../components/base/ListControlBar.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
 import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
-import BatchGenreModal from '../components/modals/BatchGenreModal.vue';
+import BatchGenreModal, { type BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
@@ -170,15 +170,15 @@ async function confirmDelete(payload: {
   }
 }
 
-async function confirmGenres(genres: string[]): Promise<void> {
+async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
   const ids = selectedBooks.value.map((b) => b.id);
   if (ids.length === 0) return;
   modalBusy.value = true;
   try {
-    await libraryStore.applyBatchGenres(ids, genres);
+    const res = await libraryStore.applyBatchGenres({ bookIds: ids, ...payload });
     genreModalOpen.value = false;
     clearSelection();
-    uiStore.pushToast(t('batch.genresAppliedToast'), 'success');
+    uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
   } finally {
     modalBusy.value = false;
   }
@@ -213,7 +213,7 @@ onBeforeUnmount(() => {
     <ListControlBar
       :filters="state.filters"
       :facets="facets"
-      :enabled-facets="['genre', 'author', 'publisher', 'series', 'volumeNumber', 'integralOnly']"
+      :enabled-facets="['mainCategory', 'genre', 'author', 'publisher', 'series', 'volumeNumber', 'integralOnly']"
       :placeholder="t('wishlist.searchPlaceholder')"
       :sort-value="state.sortBy"
       :sort-options="sortOptions"

@@ -4,6 +4,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { Plus } from '@lucide/vue';
+import { isExclusiveMainCategoryLabel } from '../../../shared/bibliographic/category-classifier';
 import { t } from '../../../shared/locales';
 
 const props = withDefaults(
@@ -41,7 +42,7 @@ const allChoices = computed(() => {
   const out: string[] = [];
   for (const raw of [...props.availableGenres, ...props.modelValue]) {
     const clean = raw.trim();
-    if (!clean) continue;
+    if (!clean || isExclusiveMainCategoryLabel(clean)) continue;
     const key = clean.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);

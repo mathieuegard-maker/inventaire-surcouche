@@ -6,7 +6,10 @@ import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { SUGGESTED_GENRE_CHIPS } from '../../shared/bibliographic/category-classifier';
+import {
+  sanitizeSecondaryGenres,
+  SUGGESTED_GENRE_CHIPS
+} from '../../shared/bibliographic/category-classifier';
 import {
   parseMarcRecord,
   splitMarcSruRecords,
@@ -588,7 +591,7 @@ export class AdminService {
   }
 
   setGlobalDefaultGenres(genres: string[]): string[] {
-    const clean = genres.map((g) => g.trim()).filter(Boolean);
+    const clean = sanitizeSecondaryGenres(genres);
     if (clean.length === 0) {
       throw new AppError(400, 'EMPTY_DEFAULT_GENRES', 'Au moins un genre par défaut est requis.');
     }

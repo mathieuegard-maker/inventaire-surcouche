@@ -109,14 +109,22 @@ describe('list-filter.util — Filtrage composite multi-facettes V2.6', () => {
       authors: ['Jean Van Hamme'],
       publisher: 'Le Lombard',
       mainCategory: 'BD',
-      genres: ['Aventure']
+      genres: ['Aventure', 'Jeunesse']
+    }),
+    makeBook({
+      id: 'b4',
+      title: 'Mon premier imagier',
+      authors: ['Collectif'],
+      publisher: 'Gallimard Jeunesse',
+      mainCategory: 'Jeunesse',
+      genres: ['Éducatif']
     })
   ];
 
-  it('croise genre + auteur + numéro de tome (y compris les intégrales couvrant le tome)', () => {
+  it('croise genre principal + auteur + numéro de tome (y compris les intégrales couvrant le tome)', () => {
     const filters = {
       ...createEmptyListFilters(),
-      genre: 'BD',
+      mainCategory: 'BD',
       author: 'van hamme',
       volumeNumber: '8'
     };
@@ -124,6 +132,27 @@ describe('list-filter.util — Filtrage composite multi-facettes V2.6', () => {
 
     const matched = applyBookListFilters(books, filters);
     expect(matched.map((b) => b.id)).toEqual(['b1', 'b3']);
+  });
+
+  it('sépare strictement Genre principal et Genre secondaire tout en autorisant Jeunesse dans les deux', () => {
+    // Filtre Genre principal = Jeunesse -> uniquement les livres dont le genre principal est Jeunesse
+    expect(
+      applyBookListFilters(books, { ...createEmptyListFilters(), mainCategory: 'Jeunesse' }).map((b) => b.id)
+    ).toEqual(['b4']);
+
+    // Filtre Thème secondaire = Jeunesse -> remonte la BD jeunesse (b3) ET le livre Jeunesse (b4)
+    expect(
+      applyBookListFilters(books, { ...createEmptyListFilters(), genre: 'Jeunesse' }).map((b) => b.id)
+    ).toEqual(['b3', 'b4']);
+
+    // Croisement Genre principal = BD + Thème = Jeunesse -> uniquement la BD jeunesse (b3)
+    expect(
+      applyBookListFilters(books, {
+        ...createEmptyListFilters(),
+        mainCategory: 'BD',
+        genre: 'Jeunesse'
+      }).map((b) => b.id)
+    ).toEqual(['b3']);
   });
 
   it('filtre par éditeur, statut de lecture, prêt et intégrales uniquement', () => {
@@ -142,14 +171,17 @@ describe('list-filter.util — Filtrage composite multi-facettes V2.6', () => {
     ).toEqual(['b1']);
   });
 
-  it('extrait les facettes en respectant l’ordre des genres préférés de l’utilisateur', () => {
-    const facets = extractFilterFacets(books, ['Science-Fiction', 'BD']);
-    expect(facets.genres.slice(0, 2)).toEqual(['Science-Fiction', 'BD']);
-    expect(facets.publishers).toEqual(['Le Lombard', 'Robert Laffont']);
+  it('extrait séparément mainCategories et genres secondaires en respectant l’ordre préféré sans dupliquer les formats exclusifs', () => {
+    const facets = extractFilterFacets(books, ['Science-Fiction', 'BD', 'Jeunesse']);
+    expect(facets.mainCategories).toEqual(['BD', 'Roman', 'Jeunesse']);
+    expect(facets.genres.slice(0, 2)).toEqual(['Science-Fiction', 'Jeunesse']);
+    expect(facets.genres).not.toContain('BD');
+    expect(facets.genres).not.toContain('Roman');
+    expect(facets.publishers).toEqual(['Gallimard Jeunesse', 'Le Lombard', 'Robert Laffont']);
     expect(facets.seriesNames).toEqual(['Thorgal']);
   });
 
-  it('filtre les séries par complétude, genre et éditeur des tomes associés', () => {
+  it('filtre les séries par complétude, genre principal, thème et éditeur des tomes associés', () => {
     const sComplete = makeSeries({ id: 's_thorgal', canonicalName: 'Thorgal', knownVolumesCount: 10, ownedCount: 10 });
     const sIncomplete = makeSeries({
       id: 's_other',
@@ -166,10 +198,18 @@ describe('list-filter.util — Filtrage composite multi-facettes V2.6', () => {
     expect(
       applySeriesListFilters(
         [sComplete, sIncomplete],
-        { ...createEmptyListFilters(), seriesCompletion: 'complete', publisher: 'Lombard' },
+        { ...createEmptyListFilters(), seriesCompletion: 'complete', mainCategory: 'BD', publisher: 'Lombard' },
         map
       ).map((s) => s.id)
     ).toEqual(['s_thorgal']);
+
+    expect(
+      applySeriesListFilters(
+        [sComplete, sIncomplete],
+        { ...createEmptyListFilters(), mainCategory: 'Roman' },
+        map
+      )
+    ).toEqual([]);
 
     expect(
       applySeriesListFilters(

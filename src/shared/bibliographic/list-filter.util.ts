@@ -1,7 +1,14 @@
 // src/shared/bibliographic/list-filter.util.ts
 // Moteur pur de filtrage composite multi-facettes partagé entre toutes les vues listes (Collection, Wishlist, Prêts, Séries, Auteur, Amis).
 
-import type { BookView, ReadingStatus, SeriesView } from '../types/domain.types';
+import {
+  BOOK_MAIN_CATEGORIES,
+  type BookMainCategory,
+  type BookView,
+  type ReadingStatus,
+  type SeriesView
+} from '../types/domain.types';
+import { isExclusiveMainCategoryLabel } from './category-classifier';
 import { normalizeSeriesNumber, normalizeTextKey } from './text-normalize.util';
 
 export type ListLoanFilter = 'all' | 'lent' | 'available';
@@ -10,6 +17,7 @@ export type ListSeriesCompletionFilter = 'all' | 'complete' | 'incomplete';
 
 export interface CompositeListFilters {
   query: string;
+  mainCategory: string;
   genre: string;
   author: string;
   publisher: string;
@@ -24,6 +32,7 @@ export interface CompositeListFilters {
 export function createEmptyListFilters(): CompositeListFilters {
   return {
     query: '',
+    mainCategory: '',
     genre: '',
     author: '',
     publisher: '',
@@ -38,6 +47,7 @@ export function createEmptyListFilters(): CompositeListFilters {
 
 export function countActiveAdvancedFilters(filters: CompositeListFilters): number {
   let count = 0;
+  if (filters.mainCategory.trim()) count++;
   if (filters.genre.trim()) count++;
   if (filters.author.trim()) count++;
   if (filters.publisher.trim()) count++;
@@ -51,6 +61,7 @@ export function countActiveAdvancedFilters(filters: CompositeListFilters): numbe
 }
 
 export interface ExtractedFilterFacets {
+  mainCategories: BookMainCategory[];
   genres: string[];
   authors: string[];
   publishers: string[];
@@ -61,11 +72,14 @@ export function extractFilterFacets(
   books: readonly BookView[],
   preferredGenres: readonly string[] = []
 ): ExtractedFilterFacets {
+  const presentMainCats = new Set<BookMainCategory>();
   const genreSet = new Set<string>();
   const orderedGenres: string[] = [];
+
   for (const g of preferredGenres) {
     const clean = g.trim();
-    if (clean && !genreSet.has(clean.toLowerCase())) {
+    if (!clean || isExclusiveMainCategoryLabel(clean)) continue;
+    if (!genreSet.has(clean.toLowerCase())) {
       genreSet.add(clean.toLowerCase());
       orderedGenres.push(clean);
     }
@@ -76,13 +90,13 @@ export function extractFilterFacets(
   const seriesMap = new Map<string, string>();
 
   for (const b of books) {
-    if (b.mainCategory && !genreSet.has(b.mainCategory.toLowerCase())) {
-      genreSet.add(b.mainCategory.toLowerCase());
-      orderedGenres.push(b.mainCategory);
+    if (b.mainCategory) {
+      presentMainCats.add(b.mainCategory);
     }
     for (const g of b.genres ?? []) {
       const clean = g.trim();
-      if (clean && !genreSet.has(clean.toLowerCase())) {
+      if (!clean || isExclusiveMainCategoryLabel(clean)) continue;
+      if (!genreSet.has(clean.toLowerCase())) {
         genreSet.add(clean.toLowerCase());
         orderedGenres.push(clean);
       }
@@ -107,7 +121,10 @@ export function extractFilterFacets(
     }
   }
 
+  const mainCategories = BOOK_MAIN_CATEGORIES.filter((cat) => presentMainCats.has(cat));
+
   return {
+    mainCategories,
     genres: orderedGenres,
     authors: Array.from(authorMap.values()).sort((a, b) => a.localeCompare(b, 'fr')),
     publishers: Array.from(publisherMap.values()).sort((a, b) => a.localeCompare(b, 'fr')),
@@ -115,11 +132,18 @@ export function extractFilterFacets(
   };
 }
 
+function bookMatchesMainCategory(book: BookView, mainCategoryFilter: string): boolean {
+  const needle = normalizeTextKey(mainCategoryFilter);
+  if (!needle) return true;
+  return normalizeTextKey(book.mainCategory) === needle;
+}
+
 function bookMatchesGenre(book: BookView, genreFilter: string): boolean {
   const needle = normalizeTextKey(genreFilter);
   if (!needle) return true;
-  if (normalizeTextKey(book.mainCategory) === needle) return true;
-  return (book.genres ?? []).some((g) => normalizeTextKey(g) === needle);
+  if ((book.genres ?? []).some((g) => normalizeTextKey(g) === needle)) return true;
+  // Permet au thème « Jeunesse » seul (ou à un éventuel lien ?genre=BD) de matcher aussi mainCategory exact
+  return normalizeTextKey(book.mainCategory) === needle;
 }
 
 export function applyBookListFilters(
@@ -151,6 +175,10 @@ export function applyBookListFilters(
       );
       const isbnMatch = qRaw.length >= 4 && (book.knownIsbns ?? []).some((i) => i.toLowerCase().includes(qRaw));
       if (!hay.includes(qNorm) && !isbnMatch) return false;
+    }
+
+    if (filters.mainCategory.trim() && !bookMatchesMainCategory(book, filters.mainCategory)) {
+      return false;
     }
 
     if (filters.genre.trim() && !bookMatchesGenre(book, filters.genre)) {
@@ -227,6 +255,11 @@ export function applySeriesListFilters(
         ].join(' ')
       );
       if (!hay.includes(qNorm)) return false;
+    }
+
+    if (filters.mainCategory.trim()) {
+      const matched = relatedBooks.some((b) => bookMatchesMainCategory(b, filters.mainCategory));
+      if (!matched) return false;
     }
 
     if (filters.genre.trim()) {

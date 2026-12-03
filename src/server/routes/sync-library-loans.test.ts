@@ -361,4 +361,94 @@ describe('Jalon 3 — Sync Offline (PUSH -> PULL LWW), Prêts & Actions par Lot'
     const freshBody = (await freshClientPull.json()) as { isFullSync: boolean };
     expect(freshBody.isFullSync).toBe(false);
   });
+
+  it('redéfinit par lot le Genre principal et gère les genres secondaires (add/remove/replace + règle Jeunesse) en Couche 3 sans altérer le Catalogue Central', async () => {
+    const [b1, b2, b3] = seedCentralBooks(db, 3);
+    const reg = await appCtx.app.request('/api/auth/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'BatchMainCatTester',
+        email: 'batchcat@biblio.test',
+        password: 'Password123',
+        gdprAccepted: true
+      })
+    });
+    const cookie = extractCookie(reg);
+
+    // Posséder les 3 livres (tous initialement BD / ['Aventure'] en Catalogue Central)
+    await appCtx.app.request('/api/library/books/batch-status', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ bookIds: [b1, b2, b3], status: 'owned' })
+    });
+
+    // 1. Redéfinir b1 & b2 de BD -> Pratique uniquement (sans ajouter de genre secondaire)
+    const redefRes = await appCtx.app.request('/api/library/books/batch-genres', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ bookIds: [b1, b2], mainCategory: 'Pratique' })
+    });
+    expect(redefRes.status).toBe(200);
+    const redefBody = (await redefRes.json()) as { updatedCount: number };
+    expect(redefBody.updatedCount).toBe(2);
+
+    // 2. Sur b3 (BD), ajouter Jeunesse + Humour en genres secondaires (Jeunesse autorisé en thème secondaire d'une BD)
+    const addJeunesseRes = await appCtx.app.request('/api/library/books/batch-genres', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ bookIds: [b3], genres: ['Jeunesse', 'Humour', 'BD'], genresMode: 'add' })
+    });
+    expect(addJeunesseRes.status).toBe(200);
+
+    // 3. Sur b1, remplacer les genres secondaires par ['Cuisine', 'Pratique'] (Pratique exclusif doit être filtré)
+    const replaceRes = await appCtx.app.request('/api/library/books/batch-genres', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ bookIds: [b1], genres: ['Cuisine', 'Pratique'], genresMode: 'replace' })
+    });
+    expect(replaceRes.status).toBe(200);
+
+    // 4. Sur b2, retirer 'Aventure'
+    const removeRes = await appCtx.app.request('/api/library/books/batch-genres', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ bookIds: [b2], genres: ['Aventure'], genresMode: 'remove' })
+    });
+    expect(removeRes.status).toBe(200);
+
+    const pull1 = await appCtx.app.request('/api/sync/pull', { headers: { cookie } });
+    const pull1Body = (await pull1.json()) as {
+      books: Array<{ id: string; mainCategory: string; genres: string[] }>;
+    };
+    const byId = new Map(pull1Body.books.map((b) => [b.id, b]));
+
+    expect(byId.get(b1)?.mainCategory).toBe('Pratique');
+    expect(byId.get(b1)?.genres).toEqual(['Cuisine']);
+    expect(byId.get(b2)?.mainCategory).toBe('Pratique');
+    expect(byId.get(b2)?.genres).toEqual([]);
+    expect(byId.get(b3)?.mainCategory).toBe('BD');
+    expect(byId.get(b3)?.genres).toEqual(['Aventure', 'Jeunesse', 'Humour']);
+    expect(byId.get(b3)?.genres).not.toContain('BD');
+
+    // 5. Passer b3 en Genre principal 'Jeunesse' -> 'Jeunesse' est dédupliqué de genres (pas de double badge)
+    const toJeunesseRes = await appCtx.app.request('/api/library/books/batch-genres', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie },
+      body: JSON.stringify({ bookIds: [b3], mainCategory: 'Jeunesse' })
+    });
+    expect(toJeunesseRes.status).toBe(200);
+
+    const pull2 = await appCtx.app.request('/api/sync/pull', { headers: { cookie } });
+    const pull2Body = (await pull2.json()) as {
+      books: Array<{ id: string; mainCategory: string; genres: string[] }>;
+    };
+    const b3After = pull2Body.books.find((b) => b.id === b3)!;
+    expect(b3After.mainCategory).toBe('Jeunesse');
+    expect(b3After.genres).toEqual(['Aventure', 'Humour']);
+
+    // 6. Étanchéité stricte Couche 3 ≠ Catalogue Central : books.main_category reste 'BD'
+    const centralRow = db.get<{ main_category: string }>('SELECT main_category FROM books WHERE id = ?', [b1]);
+    expect(centralRow?.main_category).toBe('BD');
+  });
 });

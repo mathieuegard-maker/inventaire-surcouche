@@ -31,7 +31,7 @@ const props = withDefaults(
     selectAllDisabled?: boolean;
   }>(),
   {
-    facets: () => ({ genres: [], authors: [], publishers: [], seriesNames: [] }),
+    facets: () => ({ mainCategories: [], genres: [], authors: [], publishers: [], seriesNames: [] }),
     showFilterButton: true,
     showSelectAll: false,
     selectAllDisabled: false
@@ -56,6 +56,9 @@ interface ActiveChip {
 const activeChips = computed<ActiveChip[]>(() => {
   const chips: ActiveChip[] = [];
   const f = props.filters;
+  if (f.mainCategory.trim()) {
+    chips.push({ key: 'mainCategory', label: `${t('collection.filterMainCategoryLabel')} : ${f.mainCategory}` });
+  }
   if (f.genre.trim()) chips.push({ key: 'genre', label: `${t('collection.filterGenreLabel')} : ${f.genre}` });
   if (f.author.trim()) chips.push({ key: 'author', label: `${t('collection.filterAuthorLabel')} : ${f.author}` });
   if (f.publisher.trim()) chips.push({ key: 'publisher', label: `${t('collection.filterPublisherLabel')} : ${f.publisher}` });
