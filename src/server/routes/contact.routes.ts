@@ -56,7 +56,7 @@ export function createContactRoutes(deps: {
     });
   });
 
-  // Liste des échanges de l'utilisateur connecté (affichée dans Mon Profil -> Aide & Contact)
+  // Liste des échanges de l'utilisateur connecté (conservation rétrocompatible + compteur non-lu léger)
   router.get('/my-threads', (c) => {
     const rawSession = getCookie(c, SESSION_COOKIE_NAME);
     const viewerAuth = rawSession ? deps.authService.resolveSessionByRawToken(rawSession) : null;
@@ -66,6 +66,19 @@ export function createContactRoutes(deps: {
     c.header('Cache-Control', 'no-store');
     const threads = deps.contactService.listThreadsForUser(viewerAuth);
     return c.json({ ok: true, threads });
+  });
+
+  // Fil de conversation unique complet de l'utilisateur connecté (affiché directement dans Mon Profil -> Aide & Contact)
+  router.get('/my-thread', (c) => {
+    const rawSession = getCookie(c, SESSION_COOKIE_NAME);
+    const viewerAuth = rawSession ? deps.authService.resolveSessionByRawToken(rawSession) : null;
+    if (!viewerAuth) {
+      throw new AppError(401, 'UNAUTHENTICATED', 'Connexion requise pour consulter votre conversation.');
+    }
+    const markRead = c.req.query('markRead') === '1' || c.req.query('markRead') === 'true';
+    c.header('Cache-Control', 'no-store');
+    const thread = deps.contactService.getThreadForUser(viewerAuth, { markRead });
+    return c.json({ ok: true, thread });
   });
 
   // Consultation d'un fil dédié par jeton secret 128 bits (lien "Répondre à ce message" dans l'e-mail)

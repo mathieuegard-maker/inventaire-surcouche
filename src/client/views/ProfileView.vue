@@ -23,6 +23,7 @@ import {
 } from '@lucide/vue';
 import BaseModal from '../components/base/BaseModal.vue';
 import ContactModal from '../components/contact/ContactModal.vue';
+import SupportConversationCard from '../components/contact/SupportConversationCard.vue';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
 import { apiDownloadFile, apiRequest, ApiClientError } from '../api/client';
@@ -32,6 +33,7 @@ import type {
   ContactThreadSummaryView,
   NotificationChannel,
   NotificationFrequency,
+  PublicSupportThreadView,
   ThemeId
 } from '../../shared/types/domain.types';
 
@@ -556,25 +558,37 @@ async function disableWebPush(): Promise<void> {
   }
 }
 
-// ==================== AIDE & CONTACT — MES ÉCHANGES ====================
-const mySupportThreads = ref<ContactThreadSummaryView[]>([]);
-const mySupportThreadsLoading = ref(false);
-const unreadSupportCount = computed(
-  () => mySupportThreads.value.filter((th) => th.unreadByUser).length
-);
+// ==================== AIDE & CONTACT — CONVERSATION UNIQUE ====================
+const mySupportThread = ref<PublicSupportThreadView | null>(null);
+const mySupportThreadLoading = ref(false);
+const unreadSupportCount = ref(0);
 
-async function loadMySupportThreads(): Promise<void> {
+async function loadUnreadSupportBadge(): Promise<void> {
   if (!authStore.isAuthenticated) return;
-  mySupportThreadsLoading.value = true;
   try {
     const res = await apiRequest<{ ok: true; threads: ContactThreadSummaryView[] }>(
       '/api/contact/my-threads'
     );
-    mySupportThreads.value = res.threads;
+    unreadSupportCount.value = res.threads.filter((th) => th.unreadByUser).length;
+  } catch {
+    // non bloquant hors-ligne
+  }
+}
+
+async function loadMySupportThread(markRead = true): Promise<void> {
+  if (!authStore.isAuthenticated) return;
+  mySupportThreadLoading.value = true;
+  try {
+    const url = markRead ? '/api/contact/my-thread?markRead=1' : '/api/contact/my-thread';
+    const res = await apiRequest<{ ok: true; thread: PublicSupportThreadView | null }>(url);
+    mySupportThread.value = res.thread;
+    if (markRead) {
+      unreadSupportCount.value = 0;
+    }
   } catch {
     // non bloquant hors-ligne
   } finally {
-    mySupportThreadsLoading.value = false;
+    mySupportThreadLoading.value = false;
   }
 }
 
@@ -584,26 +598,20 @@ function getSupportStatusLabel(status: ContactThreadStatus): string {
   return t('admin.messagesStatus_closed');
 }
 
-function formatSupportDate(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
-  return new Intl.DateTimeFormat('fr-FR', {
-    day: '2-digit',
-    month: '2-digit',
-    year: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  }).format(d);
-}
-
-watch(activeTab, (tab) => {
-  if (tab === 'help') {
-    void loadMySupportThreads();
-  }
-});
+watch(
+  activeTab,
+  (tab) => {
+    if (tab === 'help') {
+      void loadMySupportThread(true);
+    }
+  },
+  { immediate: true }
+);
 
 onMounted(() => {
-  void loadMySupportThreads();
+  if (activeTab.value !== 'help') {
+    void loadUnreadSupportBadge();
+  }
 });
 </script>
 
@@ -1185,7 +1193,34 @@ onMounted(() => {
 
     <!-- ==================== ONGLET 6 : AIDE & CONTACT ==================== -->
     <div v-else-if="activeTab === 'help'" class="ds-stack">
-      <div class="ds-card ds-stack">
+      <div v-if="mySupportThreadLoading && !mySupportThread" class="ds-card ds-text-muted">
+        {{ t('app.loading') }}
+      </div>
+
+      <!-- Conversation unique intégrée directement sur place dès qu'un échange existe -->
+      <div v-else-if="mySupportThread" class="ds-card ds-stack">
+        <div class="ds-row ds-row--between profile-support-head">
+          <div class="ds-row">
+            <Mail :size="18" aria-hidden="true" />
+            <h2>{{ t('contact.myConversationTitle') }}</h2>
+          </div>
+          <div class="ds-row">
+            <span class="ds-badge">{{ getSupportStatusLabel(mySupportThread.status) }}</span>
+            <button type="button" class="ds-btn ds-btn--sm" @click="contactModalOpen = true">
+              {{ t('contact.myConversationStructuredBtn') }}
+            </button>
+          </div>
+        </div>
+
+        <SupportConversationCard
+          :thread="mySupportThread"
+          embedded
+          @updated="mySupportThread = $event"
+        />
+      </div>
+
+      <!-- Premier contact (aucun échange encore existant) -->
+      <div v-else class="ds-card ds-stack">
         <div class="ds-row">
           <Mail :size="18" aria-hidden="true" />
           <h2>{{ t('contact.profileCardTitle') }}</h2>
@@ -1196,41 +1231,6 @@ onMounted(() => {
             <Mail :size="15" aria-hidden="true" />
             {{ t('contact.openBtn') }}
           </button>
-        </div>
-      </div>
-
-      <div v-if="mySupportThreadsLoading && mySupportThreads.length === 0" class="ds-card ds-text-muted">
-        {{ t('app.loading') }}
-      </div>
-
-      <div v-else-if="mySupportThreads.length > 0" class="ds-card ds-stack">
-        <h3>{{ t('contact.myThreadsTitle', { count: mySupportThreads.length }) }}</h3>
-        <div class="ds-stack--sm">
-          <router-link
-            v-for="th in mySupportThreads"
-            :key="th.id"
-            :to="`/support/${th.publicToken}`"
-            class="ds-panel profile-support-row"
-            :class="{ 'profile-support-row--unread': th.unreadByUser }"
-          >
-            <div class="ds-row ds-row--between profile-support-row__top">
-              <strong>{{ th.subject }}</strong>
-              <span class="ds-text-muted profile-support-row__date">{{ formatSupportDate(th.lastMessageAt) }}</span>
-            </div>
-            <p class="ds-text-muted profile-support-row__preview">{{ th.lastMessagePreview }}</p>
-            <div class="ds-row ds-row--between profile-support-row__foot">
-              <div class="ds-chips">
-                <span v-if="th.unreadByUser" class="ds-badge ds-badge--accent">
-                  {{ t('contact.myThreadsUnreadBadge') }}
-                </span>
-                <span class="ds-badge">{{ getSupportStatusLabel(th.status) }}</span>
-                <span class="ds-text-muted profile-support-row__date">
-                  {{ t('contact.myThreadsCount', { count: th.messageCount }) }}
-                </span>
-              </div>
-              <span class="ds-btn ds-btn--sm">{{ t('contact.myThreadsOpenBtn') }}</span>
-            </div>
-          </router-link>
         </div>
       </div>
     </div>
@@ -1278,7 +1278,7 @@ onMounted(() => {
     <ContactModal
       :open="contactModalOpen"
       @close="contactModalOpen = false"
-      @submitted="loadMySupportThreads"
+      @submitted="loadMySupportThread(true)"
     />
   </section>
 </template>
@@ -1355,37 +1355,9 @@ onMounted(() => {
   color: var(--accent);
 }
 
-.profile-support-row {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  text-decoration: none;
-  color: var(--text-primary);
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.profile-support-row:hover {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-}
-
-.profile-support-row--unread {
-  border-inline-start: 3px solid var(--accent);
-}
-
-.profile-support-row__top,
-.profile-support-row__foot {
+.profile-support-head {
   flex-wrap: wrap;
   gap: var(--space-2);
-}
-
-.profile-support-row__preview {
-  margin: 0;
-  font-size: 0.85rem;
-}
-
-.profile-support-row__date {
-  font-size: 0.76rem;
 }
 
 .profile-section-title {

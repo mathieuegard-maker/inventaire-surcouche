@@ -168,6 +168,90 @@ export class ContactRepository {
     return this.db.get<ContactThreadRow>('SELECT * FROM contact_threads WHERE public_token = ?', [publicToken]);
   }
 
+  /**
+   * Retourne le fil de conversation unique canonique d'un participant (par user_id ou e-mail insensible à la casse).
+   */
+  findCanonicalThreadForParticipant(input: {
+    userId?: string | null;
+    email?: string | null;
+  }): ContactThreadRow | null {
+    const cleanUserId = input.userId?.trim() || null;
+    const cleanEmail = input.email?.trim().toLowerCase() || null;
+
+    if (cleanUserId && cleanEmail) {
+      return this.db.get<ContactThreadRow>(
+        `SELECT * FROM contact_threads
+         WHERE user_id = ? OR LOWER(sender_email) = ?
+         ORDER BY last_message_at DESC, created_at DESC, id DESC
+         LIMIT 1`,
+        [cleanUserId, cleanEmail]
+      );
+    }
+    if (cleanUserId) {
+      return this.db.get<ContactThreadRow>(
+        `SELECT * FROM contact_threads
+         WHERE user_id = ?
+         ORDER BY last_message_at DESC, created_at DESC, id DESC
+         LIMIT 1`,
+        [cleanUserId]
+      );
+    }
+    if (cleanEmail) {
+      return this.db.get<ContactThreadRow>(
+        `SELECT * FROM contact_threads
+         WHERE LOWER(sender_email) = ?
+         ORDER BY last_message_at DESC, created_at DESC, id DESC
+         LIMIT 1`,
+        [cleanEmail]
+      );
+    }
+    return null;
+  }
+
+  updateThreadMetadata(
+    threadId: string,
+    patch: {
+      userId?: string | null;
+      senderName?: string;
+      senderEmail?: string;
+      category?: string;
+      subject?: string;
+      pageUrl?: string;
+      now: string;
+    }
+  ): void {
+    const sets: string[] = [];
+    const params: Array<string | null> = [];
+    if (patch.userId !== undefined) {
+      sets.push('user_id = ?');
+      params.push(patch.userId);
+    }
+    if (patch.senderName !== undefined) {
+      sets.push('sender_name = ?');
+      params.push(patch.senderName);
+    }
+    if (patch.senderEmail !== undefined) {
+      sets.push('sender_email = ?');
+      params.push(patch.senderEmail.toLowerCase());
+    }
+    if (patch.category !== undefined) {
+      sets.push('category = ?');
+      params.push(patch.category);
+    }
+    if (patch.subject !== undefined) {
+      sets.push('subject = ?');
+      params.push(patch.subject);
+    }
+    if (patch.pageUrl !== undefined) {
+      sets.push('page_url = ?');
+      params.push(patch.pageUrl);
+    }
+    if (sets.length === 0) return;
+    sets.push('updated_at = ?');
+    params.push(patch.now, threadId);
+    this.db.run(`UPDATE contact_threads SET ${sets.join(', ')} WHERE id = ?`, params);
+  }
+
   listMessagesByThreadId(threadId: string): ContactMessageRow[] {
     return this.db.all<ContactMessageRow>(
       'SELECT * FROM contact_messages WHERE thread_id = ? ORDER BY created_at ASC, rowid ASC',

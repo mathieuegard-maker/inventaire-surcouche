@@ -57,6 +57,7 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(firstRun.applied).toContain('0009_daily_ai_quota.sql');
       expect(firstRun.applied).toContain('0010_global_ai_budget.sql');
       expect(firstRun.applied).toContain('0011_contact_threads.sql');
+      expect(firstRun.applied).toContain('0012_merge_contact_threads.sql');
       expect(firstRun.skipped).toBe(0);
 
       // Vérifie les colonnes ajoutées par les migrations 0002 à 0011
@@ -140,6 +141,63 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
           [now, now, now]
         )
       ).toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('fusionne les fils contact_threads doublons d’un même utilisateur lors de la migration 0012 en gardant le jeton le plus récent', () => {
+    const db = new SqliteDatabaseAdapter(':memory:');
+    try {
+      applySqlMigrations(db, migrationsDir);
+      // Simule un état pré-0012 (supprime la marque de 0012 et insère 2 fils doublons pour le même user)
+      db.run("DELETE FROM schema_migrations WHERE filename = '0012_merge_contact_threads.sql'");
+      const t1 = '2026-12-03T12:22:00.000Z';
+      const t2 = '2026-12-03T12:29:00.000Z';
+      db.run(
+        `INSERT INTO users (id, username, email, password_hash, gdpr_accepted_at, created_at, updated_at)
+         VALUES ('u_dup', 'test', 'test@exemple.fr', 'hash', ?, ?, ?)`,
+        [t1, t1, t1]
+      );
+      db.run(
+        `INSERT INTO contact_threads (id, public_token, user_id, sender_name, sender_email, category, subject, page_url, status, unread_by_admin, unread_by_user, last_message_at, created_at, updated_at)
+         VALUES ('cth_old', 'tok_old_111111111111111111111111', 'u_dup', 'test', 'test@exemple.fr', 'question', 'Premier', '/profile', 'open', 1, 0, ?, ?, ?)`,
+        [t1, t1, t1]
+      );
+      db.run(
+        `INSERT INTO contact_threads (id, public_token, user_id, sender_name, sender_email, category, subject, page_url, status, unread_by_admin, unread_by_user, last_message_at, created_at, updated_at)
+         VALUES ('cth_new', 'tok_new_222222222222222222222222', 'u_dup', 'test', 'test@exemple.fr', 'bug', 'Second', '/profile', 'replied', 0, 1, ?, ?, ?)`,
+        [t2, t2, t2]
+      );
+      db.run(
+        `INSERT INTO contact_messages (id, thread_id, author_role, author_user_id, author_name, body, created_at)
+         VALUES ('m1', 'cth_old', 'user', 'u_dup', 'test', 'Message 1', ?)`,
+        [t1]
+      );
+      db.run(
+        `INSERT INTO contact_messages (id, thread_id, author_role, author_user_id, author_name, body, created_at)
+         VALUES ('m2', 'cth_new', 'user', 'u_dup', 'test', 'Message 2', ?)`,
+        [t2]
+      );
+
+      const rerun = applySqlMigrations(db, migrationsDir);
+      expect(rerun.applied).toEqual(['0012_merge_contact_threads.sql']);
+
+      const remainingThreads = db.all<{ id: string; public_token: string; created_at: string }>(
+        'SELECT id, public_token, created_at FROM contact_threads'
+      );
+      expect(remainingThreads).toHaveLength(1);
+      expect(remainingThreads[0].id).toBe('cth_new');
+      expect(remainingThreads[0].public_token).toBe('tok_new_222222222222222222222222');
+      expect(remainingThreads[0].created_at).toBe(t1);
+
+      const msgs = db.all<{ id: string; thread_id: string }>(
+        'SELECT id, thread_id FROM contact_messages ORDER BY created_at ASC'
+      );
+      expect(msgs).toEqual([
+        { id: 'm1', thread_id: 'cth_new' },
+        { id: 'm2', thread_id: 'cth_new' }
+      ]);
     } finally {
       db.close();
     }

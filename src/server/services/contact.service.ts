@@ -344,8 +344,15 @@ export class ContactService {
     const pageUrl = sanitizeHeaderText(params.input.pageUrl ?? '/');
     const cleanMessage = params.input.message.trim();
 
-    const threadId = `cth_${crypto.randomBytes(6).toString('hex')}`;
-    const publicToken = crypto.randomBytes(16).toString('hex');
+    const linkedUserId =
+      params.viewerAuth?.userId ?? this.userRepo?.findByEmail(senderEmail)?.id ?? null;
+    const existingThread = this.contactRepo?.findCanonicalThreadForParticipant({
+      userId: linkedUserId,
+      email: senderEmail
+    }) ?? null;
+
+    const threadId = existingThread ? existingThread.id : `cth_${crypto.randomBytes(6).toString('hex')}`;
+    const publicToken = existingThread ? existingThread.public_token : crypto.randomBytes(16).toString('hex');
     const messageId = `cmsg_${crypto.randomBytes(6).toString('hex')}`;
     const threadSubject = customSubject || `${categoryLabel} — ${senderDisplay}`;
     const adminThreadUrl = this.buildAdminThreadUrl(threadId);
@@ -410,29 +417,65 @@ export class ContactService {
     }
 
     if (this.contactRepo) {
-      const linkedUserId =
-        params.viewerAuth?.userId ?? this.userRepo?.findByEmail(senderEmail)?.id ?? null;
       const nowIso = new Date(nowMs).toISOString();
-      this.contactRepo.createThreadWithInitialMessage({
-        threadId,
-        publicToken,
-        userId: linkedUserId,
-        senderName: senderDisplay,
-        senderEmail: senderEmail.toLowerCase(),
-        category,
-        subject: threadSubject,
-        pageUrl,
-        status: 'open',
-        unreadByAdmin: true,
-        unreadByUser: false,
-        messageId,
-        authorRole: 'user',
-        authorUserId: linkedUserId,
-        authorName: senderDisplay,
-        body: cleanMessage,
-        emailProviderId: result.providerId ?? (result.sent ? 'sent' : null),
-        now: nowIso
-      });
+      const emailProviderId = result.providerId ?? (result.sent ? 'sent' : null);
+      if (existingThread) {
+        const prefixParts: string[] = [];
+        if (category !== existingThread.category || customSubject) {
+          prefixParts.push(categoryLabel);
+        }
+        if (customSubject && customSubject.toLowerCase() !== existingThread.subject.trim().toLowerCase()) {
+          prefixParts.push(customSubject);
+        }
+        const storedBody =
+          prefixParts.length > 0 ? `[${prefixParts.join(' · ')}]\n${cleanMessage}` : cleanMessage;
+
+        this.contactRepo.appendMessage({
+          messageId,
+          threadId: existingThread.id,
+          authorRole: 'user',
+          authorUserId: linkedUserId,
+          authorName: senderDisplay,
+          body: storedBody,
+          emailProviderId,
+          nextStatus: 'open',
+          unreadByAdmin: true,
+          unreadByUser: false,
+          now: nowIso
+        });
+        this.contactRepo.updateThreadMetadata(existingThread.id, {
+          userId: existingThread.user_id ?? linkedUserId,
+          senderName:
+            existingThread.sender_name === 'Visiteur non connecté' && senderDisplay !== 'Visiteur non connecté'
+              ? senderDisplay
+              : undefined,
+          category,
+          subject: customSubject || undefined,
+          pageUrl,
+          now: nowIso
+        });
+      } else {
+        this.contactRepo.createThreadWithInitialMessage({
+          threadId,
+          publicToken,
+          userId: linkedUserId,
+          senderName: senderDisplay,
+          senderEmail: senderEmail.toLowerCase(),
+          category,
+          subject: threadSubject,
+          pageUrl,
+          status: 'open',
+          unreadByAdmin: true,
+          unreadByUser: false,
+          messageId,
+          authorRole: 'user',
+          authorUserId: linkedUserId,
+          authorName: senderDisplay,
+          body: cleanMessage,
+          emailProviderId,
+          now: nowIso
+        });
+      }
     }
 
     this.fireAdminPush({
@@ -577,6 +620,23 @@ export class ContactService {
     return repo.listThreadsForUser(viewerAuth.userId, viewerAuth.email).map(mapThreadSummary);
   }
 
+  getThreadForUser(
+    viewerAuth: AuthSessionContext,
+    options?: { markRead?: boolean }
+  ): PublicSupportThreadView | null {
+    const repo = this.requireRepo();
+    const row = repo.findCanonicalThreadForParticipant({
+      userId: viewerAuth.userId,
+      email: viewerAuth.email
+    });
+    if (!row) return null;
+    if (options?.markRead && row.unread_by_user === 1) {
+      repo.markReadByUser(row.id);
+    }
+    const messages = repo.listMessagesByThreadId(row.id);
+    return mapPublicThread(row, messages);
+  }
+
   listThreadsForAdmin(input?: {
     status?: ContactThreadStatus | 'all';
     search?: string;
@@ -697,8 +757,12 @@ export class ContactService {
     const cleanMessage = params.input.message.trim();
     const category = normalizeCategory(params.input.category);
 
-    const threadId = `cth_${crypto.randomBytes(6).toString('hex')}`;
-    const publicToken = crypto.randomBytes(16).toString('hex');
+    const existingThread = repo.findCanonicalThreadForParticipant({
+      userId: linkedUser?.id ?? null,
+      email: recipientEmail
+    });
+    const threadId = existingThread ? existingThread.id : `cth_${crypto.randomBytes(6).toString('hex')}`;
+    const publicToken = existingThread ? existingThread.public_token : crypto.randomBytes(16).toString('hex');
     const messageId = `cmsg_${crypto.randomBytes(6).toString('hex')}`;
 
     const mail = this.buildUserOutboundEmail({
@@ -707,7 +771,7 @@ export class ContactService {
       adminMessage: cleanMessage,
       publicToken,
       quotedUserMessage: null,
-      isReply: false
+      isReply: Boolean(existingThread)
     });
 
     let sendRes: { sent: boolean; providerId?: string };
@@ -729,26 +793,53 @@ export class ContactService {
     }
 
     const nowIso = new Date().toISOString();
-    const created = repo.createThreadWithInitialMessage({
-      threadId,
-      publicToken,
-      userId: linkedUser?.id ?? null,
-      senderName: recipientName,
-      senderEmail: recipientEmail,
-      category,
-      subject,
-      pageUrl: '/admin',
-      status: 'replied',
-      unreadByAdmin: false,
-      unreadByUser: true,
-      messageId,
-      authorRole: 'admin',
-      authorUserId: params.adminAuth.userId,
-      authorName: 'Ma Bibliothèque Cloud',
-      body: cleanMessage,
-      emailProviderId: sendRes.providerId ?? (sendRes.sent ? 'sent' : null),
-      now: nowIso
-    });
+    const emailProviderId = sendRes.providerId ?? (sendRes.sent ? 'sent' : null);
+
+    if (existingThread) {
+      const storedBody =
+        subject && subject.toLowerCase() !== existingThread.subject.trim().toLowerCase()
+          ? `[${subject}]\n${cleanMessage}`
+          : cleanMessage;
+      repo.appendMessage({
+        messageId,
+        threadId: existingThread.id,
+        authorRole: 'admin',
+        authorUserId: params.adminAuth.userId,
+        authorName: 'Ma Bibliothèque Cloud',
+        body: storedBody,
+        emailProviderId,
+        nextStatus: 'replied',
+        unreadByAdmin: false,
+        unreadByUser: true,
+        now: nowIso
+      });
+      repo.updateThreadMetadata(existingThread.id, {
+        userId: existingThread.user_id ?? linkedUser?.id ?? null,
+        subject: subject || undefined,
+        now: nowIso
+      });
+    } else {
+      repo.createThreadWithInitialMessage({
+        threadId,
+        publicToken,
+        userId: linkedUser?.id ?? null,
+        senderName: recipientName,
+        senderEmail: recipientEmail,
+        category,
+        subject,
+        pageUrl: '/admin',
+        status: 'replied',
+        unreadByAdmin: false,
+        unreadByUser: true,
+        messageId,
+        authorRole: 'admin',
+        authorUserId: params.adminAuth.userId,
+        authorName: 'Ma Bibliothèque Cloud',
+        body: cleanMessage,
+        emailProviderId,
+        now: nowIso
+      });
+    }
 
     if (linkedUser) {
       this.fireUserPush({
@@ -759,8 +850,9 @@ export class ContactService {
       });
     }
 
+    const finalThread = repo.findThreadById(threadId)!;
     return {
-      thread: mapThreadDetail(created.thread, [created.message], linkedUser?.username ?? null),
+      thread: mapThreadDetail(finalThread, repo.listMessagesByThreadId(threadId), linkedUser?.username ?? null),
       delivered: sendRes.sent
     };
   }

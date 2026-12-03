@@ -1695,6 +1695,8 @@ export const fr = {
     successToast: 'Message envoyé à l’administrateur.',
     closeAfterSuccessBtn: 'Fermer',
     openThreadLinkBtn: 'Suivre cette conversation',
+    myConversationTitle: 'Ma conversation avec l’administrateur',
+    myConversationStructuredBtn: 'Formulaire détaillé (bug / suggestion)',
     myThreadsTitle: 'Mes échanges récents ({count})',
     myThreadsUnreadBadge: 'Nouvelle réponse',
     myThreadsOpenBtn: 'Ouvrir',

@@ -342,25 +342,72 @@ describe('POST /api/contact & connecteur mail unifié (v2.8.0)', () => {
       `https://mabibliocloud.fr/admin?tab=messages&amp;thread=${sentPayload.threadId}`
     );
 
-    // 10. L'admin initie un nouveau message sortant (compose) puis supprime le 1er fil
-    const composeRes = await ctx.app.request('/api/admin/messages/compose', {
+    // 10. Un 2e envoi via POST /api/contact par la même utilisatrice s'ajoute dans la MÊME conversation unique
+    const secondContactRes = await ctx.app.request('/api/contact', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: userCookie, 'cf-connecting-ip': '203.0.113.56' },
+      body: JSON.stringify({
+        email: 'alice@exemple.fr',
+        category: 'suggestion',
+        subject: 'Nouvelle idée filtre',
+        message: 'Et aussi une autre idée pour filtrer par éditeur !',
+        pageUrl: '/collection'
+      })
+    });
+    expect(secondContactRes.status).toBe(200);
+    const secondPayload = (await secondContactRes.json()) as {
+      threadId: string;
+      publicToken: string;
+    };
+    expect(secondPayload.threadId).toBe(sentPayload.threadId);
+    expect(secondPayload.publicToken).toBe(sentPayload.publicToken);
+
+    const mySingleRes = await ctx.app.request('/api/contact/my-thread?markRead=1', {
+      headers: { cookie: userCookie }
+    });
+    expect(mySingleRes.status).toBe(200);
+    const mySingleJson = (await mySingleRes.json()) as {
+      thread: { id: string; messages: Array<{ body: string }> };
+    };
+    expect(mySingleJson.thread.id).toBe(sentPayload.threadId);
+    expect(mySingleJson.thread.messages).toHaveLength(4);
+    expect(mySingleJson.thread.messages[3].body).toContain('Nouvelle idée filtre');
+
+    // 11. L'admin compose vers Alice -> reste dans sa conversation unique ; vers un externe -> crée un fil séparé
+    const composeSameRes = await ctx.app.request('/api/admin/messages/compose', {
       method: 'POST',
       headers: { 'content-type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({
         recipientEmail: 'alice@exemple.fr',
         subject: 'Information importante',
-        message: 'Bonjour Alice, nous avons corrigé le souci sur votre import.'
+        message: 'Bonjour Alice, nous avons bien noté votre suggestion !'
       })
     });
-    expect(composeRes.status).toBe(201);
-    const composeJson = (await composeRes.json()) as {
+    expect(composeSameRes.status).toBe(201);
+    const composeSameJson = (await composeSameRes.json()) as {
       delivered: boolean;
-      thread: { id: string; publicToken: string; username: string | null };
+      thread: { id: string; publicToken: string; username: string | null; messages: Array<{ body: string }> };
     };
-    expect(composeJson.delivered).toBe(true);
-    expect(composeJson.thread.username).toBe('alice');
-    expect(sentEmails).toHaveLength(4);
-    expect(sentEmails[3].html).toContain(`/support/${composeJson.thread.publicToken}`);
+    expect(composeSameJson.delivered).toBe(true);
+    expect(composeSameJson.thread.id).toBe(sentPayload.threadId);
+    expect(composeSameJson.thread.publicToken).toBe(sentPayload.publicToken);
+    expect(composeSameJson.thread.messages).toHaveLength(5);
+
+    const composeOtherRes = await ctx.app.request('/api/admin/messages/compose', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        recipientEmail: 'externe@exemple.fr',
+        recipientName: 'Paul',
+        subject: 'Bienvenue',
+        message: 'Bonjour Paul, ravi de vous aider.'
+      })
+    });
+    expect(composeOtherRes.status).toBe(201);
+    const composeOtherJson = (await composeOtherRes.json()) as {
+      thread: { id: string; publicToken: string };
+    };
+    expect(composeOtherJson.thread.id).not.toBe(sentPayload.threadId);
 
     const delRes = await ctx.app.request(`/api/admin/messages/${sentPayload.threadId}`, {
       method: 'DELETE',
