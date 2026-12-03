@@ -1,7 +1,8 @@
 <!-- src/client/components/books/CoverPicker.vue -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
-import { Camera, Image as ImageIcon } from '@lucide/vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { Camera, Crop, Image as ImageIcon } from '@lucide/vue';
+import CoverCropModal from '../modals/CoverCropModal.vue';
 import { useLibraryStore, type CoverCandidateItem } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
 import { ApiClientError } from '../../api/client';
@@ -41,6 +42,12 @@ const urlInput = ref('');
 const candidates = ref<CoverCandidateItem[]>([]);
 const busy = ref(false);
 const searchingExternal = ref(false);
+
+// État de la modale de recadrage photo/couverture
+const cropModalOpen = ref(false);
+const cropModalSrc = ref<string | null>(null);
+const cropAllowSkip = ref(true);
+const pendingCropFile = ref<File | null>(null);
 
 // État de propagation d'édition dans la série
 const selectedEdition = ref<CoverCandidateEditionMeta | null>(null);
@@ -190,21 +197,20 @@ function triggerFileInput(): void {
   fileInputRef.value?.click();
 }
 
-async function handleFileChange(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file) return;
+function cleanupCropModalState(): void {
+  if (cropModalSrc.value && cropModalSrc.value.startsWith('blob:')) {
+    URL.revokeObjectURL(cropModalSrc.value);
+  }
+  cropModalSrc.value = null;
+  pendingCropFile.value = null;
+  cropModalOpen.value = false;
+}
 
+async function uploadProcessedCoverDataUrl(dataUrl: string): Promise<void> {
   busy.value = true;
   try {
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('FileReader error'));
-      reader.readAsDataURL(file);
-    });
     const stored = await libraryStore.uploadCoverDataUrl(dataUrl);
-    // Photo personnelle : propre à ce tome uniquement (zéro propagation multi-tomes trompeuse)
+    // Photo personnelle / recadrée : propre à ce tome uniquement (zéro propagation multi-tomes trompeuse)
     clearEditionPropagation();
     emit('update:modelValue', stored.coverKey);
     if (!candidates.value.some((c) => c.coverKey === stored.coverKey)) {
@@ -217,14 +223,65 @@ async function handleFileChange(event: Event): Promise<void> {
         edition: null
       });
     }
+    cleanupCropModalState();
     uiStore.pushToast(t('book.coverImportedToast'), 'success');
   } catch (err) {
     uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
   } finally {
     busy.value = false;
-    input.value = '';
   }
 }
+
+function handleFileChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+
+  cleanupCropModalState();
+  pendingCropFile.value = file;
+  cropModalSrc.value = URL.createObjectURL(file);
+  cropAllowSkip.value = true;
+  cropModalOpen.value = true;
+  input.value = '';
+}
+
+function openCropExistingCover(): void {
+  if (!props.modelValue || busy.value) return;
+  cleanupCropModalState();
+  pendingCropFile.value = null;
+  cropModalSrc.value = `/api/covers/${props.modelValue}`;
+  cropAllowSkip.value = false;
+  cropModalOpen.value = true;
+}
+
+async function handleCropConfirm(croppedDataUrl: string): Promise<void> {
+  await uploadProcessedCoverDataUrl(croppedDataUrl);
+}
+
+async function handleCropSkip(): Promise<void> {
+  const file = pendingCropFile.value;
+  if (!file) {
+    cleanupCropModalState();
+    return;
+  }
+  busy.value = true;
+  try {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('FileReader error'));
+      reader.readAsDataURL(file);
+    });
+    await uploadProcessedCoverDataUrl(dataUrl);
+  } catch (err) {
+    busy.value = false;
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+  }
+}
+
+onBeforeUnmount(() => {
+  cleanupCropModalState();
+});
 
 async function handleImportUrl(): Promise<void> {
   const cleanUrl = urlInput.value.trim();
@@ -343,9 +400,20 @@ onMounted(async () => {
       </div>
     </div>
 
-    <div class="ds-row">
-      <div v-if="modelValue" class="cover-preview">
-        <img :src="`/api/covers/${modelValue}`" :alt="t('book.coverSectionTitle')" />
+    <div class="ds-row cover-preview-row">
+      <div v-if="modelValue" class="cover-preview-col">
+        <div class="cover-preview">
+          <img :src="`/api/covers/${modelValue}`" :alt="t('book.coverSectionTitle')" />
+        </div>
+        <button
+          type="button"
+          class="ds-btn ds-btn--sm cover-crop-existing-btn"
+          :disabled="busy"
+          @click="openCropExistingCover"
+        >
+          <Crop :size="13" aria-hidden="true" />
+          <span>{{ t('book.coverCropBtn') }}</span>
+        </button>
       </div>
 
       <div class="cover-url-box ds-row">
@@ -531,6 +599,16 @@ onMounted(async () => {
         </label>
       </template>
     </div>
+
+    <CoverCropModal
+      :open="cropModalOpen"
+      :image-src="cropModalSrc"
+      :allow-skip="cropAllowSkip"
+      :uploading="busy"
+      @close="cleanupCropModalState"
+      @confirm="handleCropConfirm"
+      @skip="handleCropSkip"
+    />
   </div>
 </template>
 
@@ -550,6 +628,25 @@ onMounted(async () => {
 
 .cover-file-hidden {
   display: none;
+}
+
+.cover-preview-row {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.cover-preview-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.cover-crop-existing-btn {
+  padding-inline: var(--space-2);
+  font-size: 0.78rem;
 }
 
 .cover-preview {
