@@ -137,4 +137,18 @@ describe('import-report.util (Succès certains / Doutes / Échecs & export CSV)'
     expect(resInv.bucket).toBe('doubt');
     expect(resInv.doubtReasons).toContain('volume_mismatch');
   });
+
+  it('classe systématiquement tout ouvrage retrouvé par IA dans Doutes à vérifier (badge ai_rescued) jusqu’à validation utilisateur', () => {
+    const aiItem = makeItem({ resolutionChannel: 'ai_web_search' });
+    const doubt = classifyImportReportItem(aiItem, aiItem.snapshot);
+    expect(doubt.bucket).toBe('doubt');
+    expect(doubt.doubtReasons).toEqual(['ai_rescued']);
+
+    const csv = buildImportReportCsv([doubt], 'issues');
+    expect(csv).toContain('Retrouvé par IA');
+
+    const validated = classifyImportReportItem(aiItem, aiItem.snapshot, { verified: true });
+    expect(validated.bucket).toBe('certain');
+    expect(validated.doubtReasons).toEqual([]);
+  });
 });

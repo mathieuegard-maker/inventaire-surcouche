@@ -356,6 +356,7 @@ export interface CollectionImportComparisonItem {
 export type ImportReportBucket = 'certain' | 'doubt' | 'failed';
 
 export type ImportDoubtReason =
+  | 'ai_rescued'
   | 'volume_mismatch'
   | 'series_mismatch'
   | 'title_mismatch'

@@ -24,6 +24,7 @@ import type {
 } from '../types/domain.types';
 
 const DOUBT_REASON_LABELS_FR: Record<ImportDoubtReason, string> = {
+  ai_rescued: 'Retrouvé par IA',
   volume_mismatch: 'Tome différent',
   series_mismatch: 'Série différente',
   title_mismatch: 'Titre différent',
@@ -170,7 +171,17 @@ export function classifyImportReportItem(
   }
 
   const rawWarnings = computeImportComparisonWarnings(item, effective, { includeMissingCover: false });
-  const doubtReasons = rawWarnings.filter((w): w is ImportDoubtReason => w !== 'missing_cover');
+  const doubtReasons: ImportDoubtReason[] = rawWarnings.filter(
+    (w): w is Exclude<BenchmarkWarningCode, 'missing_cover'> => w !== 'missing_cover'
+  );
+
+  // Tout ouvrage retrouvé via le rattrapage IA passe systématiquement en « Doutes à vérifier »
+  // jusqu'à validation explicite par l'utilisateur (Valider les infos en ligne / Comparer & modifier).
+  const isAiRescued =
+    item.resolutionChannel === 'ai_catalog_rewrite' || item.resolutionChannel === 'ai_web_search';
+  if (isAiRescued && !doubtReasons.includes('ai_rescued')) {
+    doubtReasons.unshift('ai_rescued');
+  }
 
   const bucket: ImportReportBucket = verified || doubtReasons.length === 0 ? 'certain' : 'doubt';
 

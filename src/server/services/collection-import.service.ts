@@ -1783,18 +1783,38 @@ export class CollectionImportService {
     const rowTitle = (input.title ?? '').trim();
     const rowSeries = (input.series ?? '').trim();
     const rowAuthor = (input.author ?? '').trim();
-    const rowVolNorm = normalizeSeriesNumber(input.volumeNumber ?? '');
+    const rawVolStr = (input.volumeNumber ?? '').trim();
+
+    // 0. Rejet des plages multi-tomes explicites (ex. "1 à 22", "1-5") rattachées à un tome unitaire
+    if (/\b\d{1,3}\s*(?:a|à|-|au)\s*\d{1,3}\b/i.test(rawVolStr) && !book.isIntegral) {
+      return { ok: false, reason: 'volume_range_vs_single' };
+    }
+
+    const rowVolNorm = normalizeSeriesNumber(rawVolStr);
     const rowVolNum = rowVolNorm && /^\d+$/.test(rowVolNorm) ? parseInt(rowVolNorm, 10) : null;
 
     const bookTitle = (book.title ?? '').trim();
     const bookSeries = (book.seriesName ?? '').trim();
     const bookFullTitle = `${bookSeries} ${bookTitle}`.trim();
 
+    // 0b. Rejet des inversions de sous-épisode / partie / livre (ex. "épisode 1" vs "épisode 2")
+    const extractSubpart = (s: string): { kind: string; num: string } | null => {
+      const m = normalizeTextKey(s).match(/\b(episode|partie|livre|acte|chapitre)\s+(\d{1,2})\b/);
+      return m ? { kind: m[1], num: m[2] } : null;
+    };
+    const rowSubpart = extractSubpart(rowTitle);
+    const bookSubpart = extractSubpart(bookTitle);
+    if (rowSubpart && bookSubpart && rowSubpart.kind === bookSubpart.kind && rowSubpart.num !== bookSubpart.num) {
+      return { ok: false, reason: `subpart_mismatch_${rowSubpart.kind}_${rowSubpart.num}_vs_${bookSubpart.num}` };
+    }
+
     const rowAuthors = parseCreatorNames(rowAuthor);
     const hasAuthorComparison = rowAuthors.length > 0 && book.authors.length > 0;
     const authorMatch =
       !hasAuthorComparison ||
-      rowAuthors.some((ra) => book.authors.some((ba) => matchesAuthorName(ba, ra)));
+      rowAuthors.some((ra) =>
+        book.authors.some((ba) => matchesAuthorName(ba, ra) || fuzzyTokenOverlapRatio(ra, ba) >= 0.75)
+      );
 
     const seriesMatch =
       Boolean(rowSeries && bookSeries) &&
@@ -1807,9 +1827,19 @@ export class CollectionImportService {
         tokenOverlapRatio(rowSeries, bookTitle) >= 0.5 ||
         fuzzyTokenOverlapRatio(rowSeries, bookTitle) >= 0.65);
 
-    const hasDistinctiveTitle = Boolean(rowTitle && !isGenericVolumeTitle(rowTitle, rowSeries));
     const normRowTitle = normalizeTextKey(rowTitle);
     const normBookTitle = normalizeTextKey(bookTitle);
+    const rowTitleIsGenericVolume =
+      !rowTitle ||
+      isGenericVolumeTitle(rowTitle, rowSeries) ||
+      /^(?:episode|acte|livre|partie|chapitre|tome|vol(?:ume)?|n)\s*\d+(?:\s+\d+)?$/i.test(normRowTitle);
+    const hasDistinctiveTitle = Boolean(rowTitle && !rowTitleIsGenericVolume);
+
+    const bookTitleIsGenericOrSeries =
+      isGenericVolumeTitle(bookTitle, bookSeries || rowSeries) ||
+      (Boolean(rowSeries) &&
+        (isCompatibleSeriesName(rowSeries, bookTitle) || fuzzyTokenOverlapRatio(rowSeries, bookTitle) >= 0.7));
+
     const strongTitleMatch =
       hasDistinctiveTitle &&
       (titlesCompatibleForMatch(rowTitle, rowSeries, bookTitle) ||
@@ -1820,12 +1850,20 @@ export class CollectionImportService {
         tokenOverlapRatio(rowTitle, bookFullTitle) >= 0.55 ||
         fuzzyTokenOverlapRatio(rowTitle, bookFullTitle) >= 0.65);
 
-    // 1. Si un titre distinctif est fourni dans le fichier, il DOIT concorder avec le livre réel
-    if (hasDistinctiveTitle && !strongTitleMatch) {
+    // 1. Si un titre distinctif est fourni dans le fichier, il doit concorder — SAUF si la notice BnF porte
+    //    un titre purement générique ("01", "Jugurtha n° 14", "Mémoires de cendres") avec même série, même tome exact et auteur concordant
+    const genericCatalogVolumeOk =
+      bookTitleIsGenericOrSeries &&
+      (seriesMatch || seriesMatchesBookTitle) &&
+      rowVolNum !== null &&
+      book.volumeNumber === rowVolNum &&
+      authorMatch;
+
+    if (hasDistinctiveTitle && !strongTitleMatch && !genericCatalogVolumeOk) {
       return { ok: false, reason: 'title_incoherent' };
     }
 
-    // 2. Si aucun titre distinctif (seulement série + tome), la série DOIT concorder
+    // 2. Si aucun titre distinctif (seulement série + tome ou "Episode 5" / "Acte 3"), la série DOIT concorder
     if (!hasDistinctiveTitle && rowSeries && !seriesMatch && !seriesMatchesBookTitle) {
       return { ok: false, reason: 'series_incoherent' };
     }
@@ -1835,18 +1873,27 @@ export class CollectionImportService {
       rowVolNum !== null &&
       book.volumeNumber !== null &&
       rowVolNum !== book.volumeNumber &&
-      !(hasDistinctiveTitle && (normRowTitle === normBookTitle || tokenOverlapRatio(rowTitle, bookTitle) >= 0.65))
+      !(
+        hasDistinctiveTitle &&
+        (normRowTitle === normBookTitle ||
+          tokenOverlapRatio(rowTitle, bookTitle) >= 0.65 ||
+          fuzzyTokenOverlapRatio(rowTitle, bookTitle) >= 0.75)
+      )
     ) {
       return { ok: false, reason: `volume_mismatch_${rowVolNum}_vs_${book.volumeNumber}` };
     }
 
-    // 4. Contrôle auteur : si auteurs connus des deux côtés et totalement disjoints, exige une correspondance titre+série quasi exacte
+    // 4. Contrôle auteur : si auteurs connus des deux côtés et disjoints, exige une correspondance titre+série+tome forte
     if (hasAuthorComparison && !authorMatch) {
       const exactTitleAndSeries =
         hasDistinctiveTitle &&
         normRowTitle.length >= 8 &&
-        (normRowTitle === normBookTitle || tokenOverlapRatio(rowTitle, bookTitle) >= 0.75) &&
-        (!rowSeries || seriesMatch || seriesMatchesBookTitle);
+        (normRowTitle === normBookTitle ||
+          tokenOverlapRatio(rowTitle, bookTitle) >= 0.75 ||
+          fuzzyTokenOverlapRatio(rowTitle, bookTitle) >= 0.75 ||
+          (normBookTitle.length >= 8 && normRowTitle.includes(normBookTitle))) &&
+        (!rowSeries || seriesMatch || seriesMatchesBookTitle) &&
+        (rowVolNum === null || book.volumeNumber === null || rowVolNum === book.volumeNumber);
       if (!exactTitleAndSeries) {
         return { ok: false, reason: 'author_incoherent' };
       }

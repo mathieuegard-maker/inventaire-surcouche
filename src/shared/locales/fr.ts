@@ -1108,6 +1108,7 @@ export const fr = {
     importReportColMatched: 'Ouvrage importé',
     importReportVerifiedBadge: 'Vérifié',
     importReportMissingCoverBadge: 'Sans couverture',
+    importReportReason_ai_rescued: 'Retrouvé par IA',
     importReportReason_volume_mismatch: 'Tome différent',
     importReportReason_series_mismatch: 'Série différente',
     importReportReason_title_mismatch: 'Titre différent',

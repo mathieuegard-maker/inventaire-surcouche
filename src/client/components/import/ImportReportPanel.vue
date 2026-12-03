@@ -105,6 +105,8 @@ function parseLookupAuthors(raw: string | null | undefined): string[] {
 
 function doubtReasonLabel(code: ImportDoubtReason): string {
   switch (code) {
+    case 'ai_rescued':
+      return t('profile.importReportReason_ai_rescued');
     case 'volume_mismatch':
       return t('profile.importReportReason_volume_mismatch');
     case 'series_mismatch':

@@ -1158,6 +1158,7 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
         config: loadServerConfig({ NODE_ENV: 'test', DATA_DIR: tmpDir4, COVERS_DIR: tmpDir4, GEMINI_API_KEY: 'test-key' }),
         connectors: indieConnectors,
         geminiConnector: indieGemini,
+        coverFetchImpl: (async () => new Response('', { status: 404 })) as typeof fetch,
         rateLimitEnabled: false
       });
 

@@ -1366,7 +1366,8 @@ describe('Jalon 6 — Séries, Auteurs, Nouveautés & CRON Calendaire Idempotent
       const localApp = createApp({
         db: localDb,
         config: loadServerConfig({ NODE_ENV: 'test', COVERS_DIR: localCoversDir }),
-        connectors: customConnectors
+        connectors: customConnectors,
+        coverFetchImpl: (async () => new Response('', { status: 404 })) as typeof fetch
       });
 
       try {

@@ -1869,14 +1869,27 @@ describe('POST /api/me/import — Import CSV / JSON / Excel (.xlsx) à pivot ISB
         rescuedCount: number;
         pass1RescuedCount: number;
         pass2RescuedCount: number;
+        certainRescuedCount: number;
+        doubtRescuedCount: number;
         searchQueriesUsed: number;
       };
       expect(rescuePayload).toMatchObject({
         rescuedCount: 2,
         pass1RescuedCount: 1,
         pass2RescuedCount: 1,
+        certainRescuedCount: 0,
+        doubtRescuedCount: 2,
         searchQueriesUsed: 2
       });
+
+      // Tous les livres retrouvés par IA basculent dans « Doutes à vérifier » avec le badge `ai_rescued`
+      const doubtRep = (await (
+        await ctx4.app.request(`/api/me/imports/${importJob.id}/report?bucket=doubt`, { headers: { cookie: adminCookie } })
+      ).json()) as {
+        report: { summary: { certainCount: number; doubtCount: number; failedCount: number }; items: Array<{ doubtReasons: string[] }> };
+      };
+      expect(doubtRep.report.summary).toMatchObject({ certainCount: 0, doubtCount: 2, failedCount: 0 });
+      expect(doubtRep.report.items.every((it) => it.doubtReasons.includes('ai_rescued'))).toBe(true);
 
       // Vérifie la remontée du budget global mensuel dans GET /api/admin/overview (1/2 appels IA, 2/2 req. Search)
       const ovRes = await ctx4.app.request('/api/admin/overview', { headers: { cookie: adminCookie } });
