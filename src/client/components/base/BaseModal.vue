@@ -9,11 +9,13 @@ const props = withDefaults(
     open: boolean;
     title?: string;
     closable?: boolean;
+    hideHeader?: boolean;
     maxWidth?: string;
   }>(),
   {
     title: '',
     closable: true,
+    hideHeader: false,
     maxWidth: '520px'
   }
 );
@@ -82,7 +84,7 @@ onBeforeUnmount(() => {
       @click.self="handleBackdropClick"
     >
       <div class="base-modal__panel" :style="panelStyle">
-        <header v-if="title || closable" class="base-modal__header">
+        <header v-if="!hideHeader && (title || closable)" class="base-modal__header">
           <h2 v-if="title" class="base-modal__title">{{ title }}</h2>
           <span v-else />
           <button

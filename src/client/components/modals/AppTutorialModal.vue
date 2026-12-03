@@ -1,6 +1,6 @@
 <!-- src/client/components/modals/AppTutorialModal.vue -->
-<!-- Tutoriel interactif de prise en main en 6 écrans courts (zéro scroll mobile, points de progression,
-     navigation Précédent/Suivant, swipe tactile, clavier, 100 % Design Tokens et i18n). -->
+<!-- Tutoriel interactif de prise en main en 6 écrans courts et aérés (zéro scroll mobile,
+     points de progression, Précédent/Suivant, swipe tactile, clavier, 100 % Design Tokens et i18n). -->
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from 'vue';
 import {
@@ -9,18 +9,19 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
-  EyeOff,
+  Compass,
   FileSpreadsheet,
-  Filter,
   Gift,
   HandHeart,
   Home,
   Layers,
   Lock,
+  Mic,
+  PenLine,
   QrCode,
   ScanBarcode,
+  Search,
   Share2,
-  ShieldCheck,
   Sparkles,
   Users,
   WifiOff
@@ -39,7 +40,6 @@ interface TutorialSlide {
   heroIcon: Component;
   accentIcon: Component;
   titleKey: string;
-  subtitleKey: string;
   points: TutorialPoint[];
 }
 
@@ -49,35 +49,31 @@ const SLIDES: TutorialSlide[] = [
     heroIcon: BookOpen,
     accentIcon: Sparkles,
     titleKey: 'tutorial.s1Title',
-    subtitleKey: 'tutorial.s1Subtitle',
     points: [
       { icon: Layers, titleKey: 'tutorial.s1Point1Title', descKey: 'tutorial.s1Point1Desc' },
-      { icon: WifiOff, titleKey: 'tutorial.s1Point2Title', descKey: 'tutorial.s1Point2Desc' },
-      { icon: ShieldCheck, titleKey: 'tutorial.s1Point3Title', descKey: 'tutorial.s1Point3Desc' }
+      { icon: WifiOff, titleKey: 'tutorial.s1Point2Title', descKey: 'tutorial.s1Point2Desc' }
     ]
   },
   {
-    id: 'add',
+    id: 'add-capture',
     heroIcon: ScanBarcode,
     accentIcon: Camera,
     titleKey: 'tutorial.s2Title',
-    subtitleKey: 'tutorial.s2Subtitle',
     points: [
       { icon: ScanBarcode, titleKey: 'tutorial.s2Point1Title', descKey: 'tutorial.s2Point1Desc' },
       { icon: Camera, titleKey: 'tutorial.s2Point2Title', descKey: 'tutorial.s2Point2Desc' },
-      { icon: FileSpreadsheet, titleKey: 'tutorial.s2Point3Title', descKey: 'tutorial.s2Point3Desc' }
+      { icon: Mic, titleKey: 'tutorial.s2Point3Title', descKey: 'tutorial.s2Point3Desc' }
     ]
   },
   {
-    id: 'browse',
-    heroIcon: Filter,
-    accentIcon: Layers,
+    id: 'add-other',
+    heroIcon: Search,
+    accentIcon: FileSpreadsheet,
     titleKey: 'tutorial.s3Title',
-    subtitleKey: 'tutorial.s3Subtitle',
     points: [
-      { icon: Layers, titleKey: 'tutorial.s3Point1Title', descKey: 'tutorial.s3Point1Desc' },
-      { icon: Filter, titleKey: 'tutorial.s3Point2Title', descKey: 'tutorial.s3Point2Desc' },
-      { icon: BookOpen, titleKey: 'tutorial.s3Point3Title', descKey: 'tutorial.s3Point3Desc' }
+      { icon: Search, titleKey: 'tutorial.s3Point1Title', descKey: 'tutorial.s3Point1Desc' },
+      { icon: FileSpreadsheet, titleKey: 'tutorial.s3Point2Title', descKey: 'tutorial.s3Point2Desc' },
+      { icon: PenLine, titleKey: 'tutorial.s3Point3Title', descKey: 'tutorial.s3Point3Desc' }
     ]
   },
   {
@@ -85,23 +81,20 @@ const SLIDES: TutorialSlide[] = [
     heroIcon: Home,
     accentIcon: Users,
     titleKey: 'tutorial.s4Title',
-    subtitleKey: 'tutorial.s4Subtitle',
     points: [
       { icon: QrCode, titleKey: 'tutorial.s4Point1Title', descKey: 'tutorial.s4Point1Desc' },
-      { icon: Lock, titleKey: 'tutorial.s4Point2Title', descKey: 'tutorial.s4Point2Desc' },
-      { icon: Users, titleKey: 'tutorial.s4Point3Title', descKey: 'tutorial.s4Point3Desc' }
+      { icon: Lock, titleKey: 'tutorial.s4Point2Title', descKey: 'tutorial.s4Point2Desc' }
     ]
   },
   {
     id: 'friends',
-    heroIcon: Gift,
-    accentIcon: Share2,
+    heroIcon: Share2,
+    accentIcon: Gift,
     titleKey: 'tutorial.s5Title',
-    subtitleKey: 'tutorial.s5Subtitle',
     points: [
       { icon: Share2, titleKey: 'tutorial.s5Point1Title', descKey: 'tutorial.s5Point1Desc' },
-      { icon: Gift, titleKey: 'tutorial.s5Point2Title', descKey: 'tutorial.s5Point2Desc' },
-      { icon: EyeOff, titleKey: 'tutorial.s5Point3Title', descKey: 'tutorial.s5Point3Desc' }
+      { icon: Compass, titleKey: 'tutorial.s5Point2Title', descKey: 'tutorial.s5Point2Desc' },
+      { icon: Gift, titleKey: 'tutorial.s5Point3Title', descKey: 'tutorial.s5Point3Desc' }
     ]
   },
   {
@@ -109,7 +102,6 @@ const SLIDES: TutorialSlide[] = [
     heroIcon: Bell,
     accentIcon: HandHeart,
     titleKey: 'tutorial.s6Title',
-    subtitleKey: 'tutorial.s6Subtitle',
     points: [
       { icon: HandHeart, titleKey: 'tutorial.s6Point1Title', descKey: 'tutorial.s6Point1Desc' },
       { icon: Bell, titleKey: 'tutorial.s6Point2Title', descKey: 'tutorial.s6Point2Desc' },
@@ -178,7 +170,6 @@ function handleTouchEnd(event: TouchEvent): void {
   touchStartX.value = null;
   touchStartY.value = null;
 
-  // Déclenche uniquement sur un geste horizontal franc (évite tout conflit avec un léger mouvement vertical)
   if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
     if (dx < 0 && !isLastStep.value) {
       stepIndex.value += 1;
@@ -212,7 +203,8 @@ onBeforeUnmount(() => {
   <BaseModal
     :open="open"
     :title="t('tutorial.modalTitle')"
-    max-width="520px"
+    hide-header
+    max-width="480px"
     @close="emit('skip')"
   >
     <div
@@ -220,39 +212,32 @@ onBeforeUnmount(() => {
       @touchstart.passive="handleTouchStart"
       @touchend.passive="handleTouchEnd"
     >
-      <!-- Barre supérieure discrète : compteur + raccourci Passer -->
+      <!-- Action discrète unique en haut à droite : Passer ou Fermer -->
       <div class="tutorial-top">
-        <span class="ds-badge ds-badge--accent" aria-live="polite">
-          {{ t('tutorial.stepCounter', { current: stepIndex + 1, total: totalSteps }) }}
-        </span>
         <button
-          v-if="!isReplay"
           type="button"
           class="ds-btn ds-btn--ghost ds-btn--sm tutorial-skip-btn"
           :disabled="busy"
           @click="emit('skip')"
         >
-          {{ t('tutorial.skipBtn') }}
+          {{ isReplay ? t('tutorial.closeReplayBtn') : t('tutorial.skipBtn') }}
         </button>
       </div>
 
       <!-- Visuel compact adapté à tous les thèmes -->
       <div class="tutorial-hero" aria-hidden="true">
         <div class="tutorial-hero__circle">
-          <component :is="currentSlide.heroIcon" :size="30" />
+          <component :is="currentSlide.heroIcon" :size="28" />
         </div>
         <div class="tutorial-hero__badge">
-          <component :is="currentSlide.accentIcon" :size="15" />
+          <component :is="currentSlide.accentIcon" :size="14" />
         </div>
       </div>
 
-      <!-- Titre & sous-titre courts -->
-      <div class="tutorial-heading">
-        <h3 class="tutorial-heading__title">{{ t(currentSlide.titleKey) }}</h3>
-        <p class="ds-text-muted tutorial-heading__subtitle">{{ t(currentSlide.subtitleKey) }}</p>
-      </div>
+      <!-- Titre de la page -->
+      <h3 class="tutorial-title">{{ t(currentSlide.titleKey) }}</h3>
 
-      <!-- 3 points synthétiques calibrés pour tenir sur 1 écran mobile -->
+      <!-- Points synthétiques aérés -->
       <ul class="tutorial-points">
         <li v-for="pt in currentSlide.points" :key="pt.titleKey" class="tutorial-point">
           <span class="tutorial-point__icon" aria-hidden="true">
@@ -296,15 +281,6 @@ onBeforeUnmount(() => {
             <ChevronLeft :size="16" aria-hidden="true" />
             <span>{{ t('tutorial.prevBtn') }}</span>
           </button>
-          <button
-            v-else-if="!isReplay"
-            type="button"
-            class="ds-btn ds-btn--ghost ds-btn--sm"
-            :disabled="busy"
-            @click="emit('skip')"
-          >
-            {{ t('tutorial.skipBtn') }}
-          </button>
           <span v-else />
 
           <button
@@ -341,13 +317,13 @@ onBeforeUnmount(() => {
 .tutorial-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
+  justify-content: flex-end;
+  margin-top: calc(var(--space-2) * -1);
 }
 
 .tutorial-skip-btn {
-  font-size: 0.8rem;
-  padding-inline: var(--space-2);
+  font-size: 0.84rem;
+  color: var(--text-muted);
 }
 
 .tutorial-hero {
@@ -356,13 +332,13 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   margin-inline: auto;
-  width: 66px;
-  height: 66px;
+  width: 62px;
+  height: 62px;
 }
 
 .tutorial-hero__circle {
-  width: 62px;
-  height: 62px;
+  width: 58px;
+  height: 58px;
   border-radius: var(--radius-pill);
   background: var(--accent-soft);
   border: 1.5px solid var(--accent-border);
@@ -376,8 +352,8 @@ onBeforeUnmount(() => {
   position: absolute;
   right: -2px;
   bottom: -2px;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   border-radius: var(--radius-pill);
   background: var(--accent);
   color: var(--text-on-accent);
@@ -387,25 +363,13 @@ onBeforeUnmount(() => {
   justify-content: center;
 }
 
-.tutorial-heading {
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.tutorial-heading__title {
+.tutorial-title {
   margin: 0;
-  font-size: 1.08rem;
+  text-align: center;
+  font-size: 1.1rem;
   font-weight: 700;
   color: var(--text-primary);
   line-height: 1.25;
-}
-
-.tutorial-heading__subtitle {
-  margin: 0;
-  font-size: 0.85rem;
-  line-height: 1.35;
 }
 
 .tutorial-points {
@@ -420,8 +384,8 @@ onBeforeUnmount(() => {
 .tutorial-point {
   display: flex;
   align-items: flex-start;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  gap: var(--space-3);
+  padding: var(--space-3);
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
@@ -437,7 +401,6 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  margin-top: 1px;
 }
 
 .tutorial-point__text {
@@ -448,14 +411,14 @@ onBeforeUnmount(() => {
 }
 
 .tutorial-point__title {
-  font-size: 0.88rem;
+  font-size: 0.9rem;
   color: var(--text-primary);
   line-height: 1.25;
 }
 
 .tutorial-point__desc {
-  font-size: 0.8rem;
-  line-height: 1.35;
+  font-size: 0.82rem;
+  line-height: 1.38;
 }
 
 .tutorial-footer {
