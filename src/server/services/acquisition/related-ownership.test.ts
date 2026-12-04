@@ -763,4 +763,151 @@ describe('v1.8.0 — Couverture intégrale bidirectionnelle, alertes éditions/f
     expect(catalogRepo.findSeriesById('ser_fables_nomad')?.franchise_id).toBe('fr_fables');
     expect(JSON.parse(catalogRepo.findBookById('bk_adolf_big_1')!.included_volumes_json)).toEqual([]);
   });
+
+  it('ne déclenche aucun faux positif pagination sur les séries Roman/Essai et préserve les plages valides en retirant un outlier isolé', async () => {
+    const { ctx, user, lib, now } = setupApp();
+    const { catalogRepo, libraryRepo } = ctx.repos;
+
+    // 1. Série Roman / Essai à pagination naturellement variable (ex. Platon 801 p. vs 350 p., Harry Potter T.5 vs T.1)
+    const frProse = catalogRepo.createFranchise({
+      id: 'fr_prose',
+      canonicalName: 'Dialogues de Platon',
+      normalizedKey: 'dialogues de platon',
+      wikidataQid: null,
+      now
+    });
+    const serProse = catalogRepo.createSeries({
+      id: 'ser_prose',
+      franchiseId: frProse.id,
+      canonicalName: 'Dialogues de Platon',
+      normalizedKey: 'dialogues de platon',
+      editionSignature: '',
+      aliases: [],
+      primaryAuthors: ['Platon'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+    const ownedProse = catalogRepo.upsertBookAutomatic({
+      id: 'bk_platon_1',
+      workCanonicalId: 'isbn:9782081218109',
+      seriesId: serProse.id,
+      title: 'La République',
+      normalizedTitle: 'la republique',
+      volumeNumber: 2,
+      volumeLabel: '2',
+      sortOrder: 2,
+      isHorsSerie: false,
+      isIntegral: false,
+      includedVolumes: [],
+      authors: ['Platon'],
+      scriptwriters: [],
+      illustrators: [],
+      publisher: 'GF Flammarion',
+      collectionName: null,
+      publishYear: '2016',
+      pageCount: 801,
+      description: null,
+      language: 'fr',
+      mainCategory: 'Essai',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    libraryRepo.upsertLibraryBookStatus({ libraryId: lib.id, bookId: ownedProse.id, status: 'owned', now });
+
+    const missingProse = catalogRepo.upsertBookAutomatic({
+      id: 'bk_platon_2',
+      workCanonicalId: 'isbn:9780300032260',
+      seriesId: serProse.id,
+      title: 'Gorgias',
+      normalizedTitle: 'gorgias',
+      volumeNumber: 1,
+      volumeLabel: '1',
+      sortOrder: 1,
+      isHorsSerie: false,
+      isIntegral: false,
+      includedVolumes: [],
+      authors: ['Platon'],
+      scriptwriters: [],
+      illustrators: [],
+      publisher: 'GF Flammarion',
+      collectionName: null,
+      publishYear: '2010',
+      pageCount: 350,
+      description: null,
+      language: 'fr',
+      mainCategory: 'Essai',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    catalogRepo.upsertBookEdition({
+      isbn13: '9780300032260',
+      bookId: missingProse.id,
+      publisher: 'GF Flammarion',
+      collectionName: null,
+      publishYear: '2010',
+      pageCount: 350,
+      coverKey: null,
+      source: 'bnf',
+      now
+    });
+
+    const resProse = await ctx.services.ingestionService.resolveIsbns({
+      rawIsbns: ['9780300032260'],
+      channel: 'quick_check',
+      action: 'preview',
+      userId: user.id,
+      libraryId: lib.id
+    });
+    expect(resProse.results[0].book?.relatedOwnership).toBeNull();
+
+    // 2. Backfill intégrale avec plage valide + outlier isolé (ex. Les Bidochon ["1","2","3","4","40"] -> ["1","2","3","4"])
+    const bidochon = catalogRepo.upsertBookAutomatic({
+      id: 'bk_bidochon_int1',
+      workCanonicalId: 'isbn:9782858150001',
+      seriesId: null,
+      title: 'Les Bidochon',
+      normalizedTitle: 'les bidochon',
+      volumeNumber: null,
+      volumeLabel: 'Int. 1',
+      sortOrder: null,
+      isHorsSerie: false,
+      isIntegral: true,
+      includedVolumes: ['1', '2', '3', '4', '40'],
+      authors: ['Christian Binet'],
+      scriptwriters: [],
+      illustrators: [],
+      publisher: 'Fluide Glacial',
+      collectionName: null,
+      publishYear: '2017',
+      pageCount: 200,
+      description: null,
+      language: 'fr',
+      mainCategory: 'BD',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    expect(bidochon.id).toBe('bk_bidochon_int1');
+
+    const report = ctx.services.adminService.backfillIntegralsAndFranchises({ dryRun: false });
+    expect(report.cleanedIncludedVolumes).toBe(1);
+    expect(JSON.parse(catalogRepo.findBookById('bk_bidochon_int1')!.included_volumes_json)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4'
+    ]);
+  });
 });

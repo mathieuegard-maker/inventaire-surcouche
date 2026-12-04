@@ -527,6 +527,9 @@ export class IngestionService {
     }
 
     // 5. Priorité 3a — Autre découpage éditorial possédé dans une série sœur de la même franchise (ex. Fables Nomad)
+    const isGraphicMedia =
+      view.mainCategory === 'BD' || view.mainCategory === 'Manga' || view.mainCategory === 'Comics';
+
     for (const sib of matchingSiblingSummaries) {
       if (sib.series_id === view.seriesId || sib.series_id === bookRow.series_id) continue;
       if (sib.owned_count <= 0) continue;
@@ -542,7 +545,7 @@ export class IngestionService {
         }))
       );
       const pageRatio =
-        view.pageCount && sibMedianPages && view.pageCount > 0 && sibMedianPages > 0
+        isGraphicMedia && view.pageCount && sibMedianPages && view.pageCount > 0 && sibMedianPages > 0
           ? Math.max(view.pageCount, sibMedianPages) / Math.min(view.pageCount, sibMedianPages)
           : 1;
       const hasCutTagDiff =
@@ -562,8 +565,9 @@ export class IngestionService {
       }
     }
 
-    // 6. Priorité 3b — Même série, mais autre découpage éditorial par pagination divergente (ex. 3 Adolf 2 vol. 610-732 p. vs 4 vol. 287 p.)
-    if (!effectiveIsIntegral && view.pageCount && view.pageCount > 0) {
+    // 6. Priorité 3b — Même série illustrée (BD/Manga/Comics uniquement — jamais les romans/essais !),
+    //    mais autre découpage éditorial par pagination divergente (ex. 3 Adolf 2 vol. 610-732 p. vs 4 vol. 287 p.)
+    if (isGraphicMedia && !effectiveIsIntegral && view.pageCount && view.pageCount > 0) {
       const sameSeriesIds = new Set<string>(
         [view.seriesId, bookRow.series_id].filter((id): id is string => Boolean(id))
       );

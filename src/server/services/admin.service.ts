@@ -1052,7 +1052,10 @@ export class AdminService {
       }
 
       if (storedIsIntegral) {
-        const storedNums = storedIncluded.map((v) => parseFloat(v)).filter((n) => Number.isFinite(n));
+        const storedNums = storedIncluded
+          .map((v) => parseFloat(v))
+          .filter((n) => Number.isFinite(n))
+          .sort((a, b) => a - b);
         const hasWildJumpWithoutBacking =
           storedNums.length >= 2 &&
           bestStrict.length === 0 &&
@@ -1062,7 +1065,23 @@ export class AdminService {
         const needsPopulate = storedIncluded.length === 0 && bestStrict.length >= 2;
 
         if (needsCleanup || needsPopulate) {
-          const nextVols = bestStrict.length >= 2 ? bestStrict : [];
+          let nextVols: string[] = bestStrict.length >= 2 ? bestStrict : [];
+          // Préserver une plage contiguë légitime si seul un outlier isolé s'y était glissé
+          // (ex. "Les Bidochon" ["1","2","3","4","40"] issu de "40 ans" -> ["1","2","3","4"],
+          // alors que ["1","47"] sur "47 cordes" ou ["11","44"] sur "Airborne 44" n'ont pas de plage -> []).
+          if (hasWildJumpWithoutBacking && nextVols.length === 0) {
+            const densePrefix: number[] = [storedNums[0]];
+            for (let i = 1; i < storedNums.length; i++) {
+              if (storedNums[i] - densePrefix[densePrefix.length - 1] <= 2) {
+                densePrefix.push(storedNums[i]);
+              } else {
+                break;
+              }
+            }
+            if (densePrefix.length >= 2 && densePrefix.length < storedNums.length) {
+              nextVols = densePrefix.map((n) => String(n));
+            }
+          }
           if (JSON.stringify(storedIncluded) !== JSON.stringify(nextVols)) {
             cleanedIncludedVolumes++;
             if (integralSamples.length < sampleLimit) {
