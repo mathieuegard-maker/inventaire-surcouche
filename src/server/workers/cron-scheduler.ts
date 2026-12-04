@@ -9,6 +9,7 @@ import type { JobRepository } from '../repositories/job.repo';
 import type { LogRepository } from '../repositories/log.repo';
 import type { NotificationRepository } from '../repositories/notification.repo';
 import type { CoverService } from '../services/cover.service';
+import type { CollectiveService } from '../services/collective.service';
 import type { ManualBookMatchService } from '../services/manual-book-match.service';
 import type { NotificationService } from '../services/notification.service';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
@@ -33,6 +34,8 @@ export interface NightlyCronReport {
   coverCatchupJobsEnqueued: number;
   manualMatchesChecked?: number;
   manualMatchesFound?: number;
+  collectiveAutoApplied?: number;
+  collectivePending?: number;
 }
 
 export class CronScheduler {
@@ -44,6 +47,7 @@ export class CronScheduler {
   private readonly coverService: CoverService;
   private readonly catalogRepo?: CatalogRepository;
   private readonly manualBookMatchService?: ManualBookMatchService;
+  private readonly collectiveService?: CollectiveService;
   private readonly securityMonitor?: SecurityMonitorService;
   private readonly securityRepo?: SecurityRepository;
   private readonly onJobEnqueued?: () => void;
@@ -58,6 +62,7 @@ export class CronScheduler {
     coverService: CoverService;
     catalogRepo?: CatalogRepository;
     manualBookMatchService?: ManualBookMatchService;
+    collectiveService?: CollectiveService;
     securityMonitor?: SecurityMonitorService;
     securityRepo?: SecurityRepository;
     onJobEnqueued?: () => void;
@@ -70,6 +75,7 @@ export class CronScheduler {
     this.coverService = deps.coverService;
     this.catalogRepo = deps.catalogRepo;
     this.manualBookMatchService = deps.manualBookMatchService;
+    this.collectiveService = deps.collectiveService;
     this.securityMonitor = deps.securityMonitor;
     this.securityRepo = deps.securityRepo;
     this.onJobEnqueued = deps.onJobEnqueued;
@@ -213,6 +219,23 @@ export class CronScheduler {
       }
     }
 
+    // Intelligence collective (Couche 1.5) : strictement en sommeil sous 10 foyers actifs (>= 10 livres),
+    // puis agrégation nocturne + digeste hebdomadaire Admin (dimanche, 0 e-mail si vide).
+    let collectiveAutoApplied = 0;
+    let collectivePending = 0;
+    if (this.collectiveService) {
+      try {
+        const sweep = this.collectiveService.runEvaluationPass({ nowDate });
+        if (!sweep.skipped) {
+          collectiveAutoApplied = sweep.autoAppliedCount;
+          collectivePending = sweep.pendingUpsertedCount;
+        }
+        await this.collectiveService.runWeeklyAdminDigest(nowDate);
+      } catch {
+        // non bloquant pour la passe nocturne
+      }
+    }
+
     const summary = {
       librariesChecked: libraryIds.length,
       newAlertsCount,
@@ -220,7 +243,9 @@ export class CronScheduler {
       orphanCoversDeleted: coverPurge.deletedCount,
       coverCatchupJobsEnqueued,
       manualMatchesChecked,
-      manualMatchesFound
+      manualMatchesFound,
+      collectiveAutoApplied,
+      collectivePending
     };
 
     this.jobRepo.upsertCronRun({

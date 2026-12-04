@@ -29,6 +29,7 @@ import type { ReadingRepository } from '../repositories/reading.repo';
 import type { ComparisonTableService } from './acquisition/comparison-table.service';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { SeriesExpansionReport, SeriesGraphService } from './acquisition/series-graph.service';
+import type { CollectiveService } from './collective.service';
 import { mapLoanRowToView } from './loan.service';
 import { AppError } from '../middleware/error.middleware';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
@@ -99,6 +100,7 @@ export class SeriesManagementService {
   private readonly comparisonService?: ComparisonTableService;
   private readonly connectors?: BibliographicConnectors;
   private readonly jobRepo?: JobRepository;
+  private readonly collectiveService?: CollectiveService;
   private readonly onJobEnqueued?: () => void;
   private readonly onJobChanged?: (row: BackgroundJobRow | null) => void;
 
@@ -113,6 +115,7 @@ export class SeriesManagementService {
     comparisonService?: ComparisonTableService;
     connectors?: BibliographicConnectors;
     jobRepo?: JobRepository;
+    collectiveService?: CollectiveService;
     onJobEnqueued?: () => void;
     onJobChanged?: (row: BackgroundJobRow | null) => void;
   }) {
@@ -126,6 +129,7 @@ export class SeriesManagementService {
     this.comparisonService = deps.comparisonService;
     this.connectors = deps.connectors;
     this.jobRepo = deps.jobRepo;
+    this.collectiveService = deps.collectiveService;
     this.onJobEnqueued = deps.onJobEnqueued;
     this.onJobChanged = deps.onJobChanged;
   }
@@ -551,10 +555,14 @@ export class SeriesManagementService {
 
   /**
    * Rattache ou fusionne des livres (ou toute une série source) vers une série cible en Couche 3 Foyer.
+   * Si l'appelant est administrateur (`isAdmin === true`) avec `propagateToCentral === true` sur un rattachement
+   * individuel (hors fusion complète de série, qui reste strictement locale), met aussi à jour la Couche 2.
    */
   attachBooksToSeries(input: {
     libraryId: string;
     userId: string;
+    isAdmin?: boolean;
+    propagateToCentral?: boolean;
     bookIds: string[];
     targetSeriesId?: string;
     newSeriesName?: string;
@@ -706,9 +714,46 @@ export class SeriesManagementService {
         }
 
         this.libraryRepo.setLibraryBookOverrides(input.libraryId, bookId, nextOverrides, now);
+
+        // Propagation Admin Couche 2 uniquement pour un rattachement individuel (jamais sur fusion complète de série)
+        if (input.isAdmin && input.propagateToCentral && !input.mergeEntireSourceSeriesId && !bookRow.private_library_id) {
+          const factualPatch: Partial<LibraryBookOverrides> = { seriesId: targetId };
+          if (bookIdSet.size === 1) {
+            if (input.volumeType === 'hors_serie') {
+              factualPatch.isHorsSerie = true;
+              factualPatch.isIntegral = false;
+            } else if (input.volumeType === 'integrale') {
+              factualPatch.isIntegral = true;
+              factualPatch.isHorsSerie = false;
+            } else if (input.volumeType === 'standard') {
+              factualPatch.isHorsSerie = false;
+              factualPatch.isIntegral = false;
+            } else if (input.volumeType === 'unnumbered') {
+              factualPatch.volumeNumber = null;
+              factualPatch.volumeLabel = null;
+            }
+            if (input.volumeLabel !== undefined) factualPatch.volumeLabel = input.volumeLabel;
+            if (input.sortOrder !== undefined) factualPatch.sortOrder = input.sortOrder;
+          }
+          const diff = this.catalogRepo.computeFactualBookDiff(bookRow, factualPatch);
+          if (diff.changedFields.length > 0) {
+            this.catalogRepo.applyLockedBookFields(bookId, 'admin', diff.patch, now);
+          }
+        }
         updatedCount++;
       }
     });
+
+    if (input.mergeEntireSourceSeriesId && input.mergeEntireSourceSeriesId !== targetId) {
+      this.collectiveService?.recordSignal({
+        libraryId: input.libraryId,
+        userId: input.userId,
+        targetType: 'series',
+        targetId: input.mergeEntireSourceSeriesId,
+        actionType: 'merge_series',
+        payload: { sourceSeriesId: input.mergeEntireSourceSeriesId, targetSeriesId: targetId }
+      });
+    }
 
     return { targetSeriesId: targetId, updatedCount };
   }
@@ -1013,6 +1058,18 @@ export class SeriesManagementService {
         );
       }
     });
+
+    // Signal collectif passif (toujours soumis au digeste Admin, jamais auto)
+    for (const srcId of sourceSet) {
+      this.collectiveService?.recordSignal({
+        libraryId: input.libraryId,
+        userId: input.userId,
+        targetType: 'series',
+        targetId: srcId,
+        actionType: 'merge_series',
+        payload: { sourceSeriesId: srcId, targetSeriesId: targetId }
+      });
+    }
 
     return {
       targetSeriesId: targetId,

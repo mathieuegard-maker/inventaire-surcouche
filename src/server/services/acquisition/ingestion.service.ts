@@ -656,6 +656,7 @@ export class IngestionService {
           bookRow.is_integral === 1 &&
           parseJsonStringArray(bookRow.included_volumes_json).length === 0 &&
           !parseJsonStringArray(bookRow.locked_fields_json).includes('includedVolumes') &&
+          !parseJsonStringArray(bookRow.collective_locked_fields_json).includes('includedVolumes') &&
           !this.incompleteIntegralRefreshAttempted.has(isbn13)
       );
       let enqueuedSeriesExpandJobId: string | null = null;

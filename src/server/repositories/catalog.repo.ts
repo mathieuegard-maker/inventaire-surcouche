@@ -2,7 +2,9 @@
 // Repository SQL pur pour l'Espace 1 — Catalogue Central (franchises, series, books, book_editions, covers).
 
 import type { DatabaseAdapter } from '../db/database.adapter';
-import type { BookMainCategory, BookSourceOrigin } from '../../shared/types/domain.types';
+import type { BookMainCategory, BookSourceOrigin, LibraryBookOverrides } from '../../shared/types/domain.types';
+import { extractFactualAdminOverrides } from '../../shared/bibliographic/collective-consensus.util';
+import { parseIncludedVolumeNumbers } from '../../shared/bibliographic/integral.util';
 import {
   extractFranchiseBaseName,
   matchesAuthorName,
@@ -78,8 +80,28 @@ export interface BookRow {
   source_origin: BookSourceOrigin;
   private_library_id?: string | null;
   locked_fields_json: string;
+  collective_locked_fields_json?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface LockedBookFieldPatch {
+  title?: string;
+  authors?: string[];
+  scriptwriters?: string[];
+  illustrators?: string[];
+  colorists?: string[];
+  seriesId?: string | null;
+  volumeNumber?: number | null;
+  volumeLabel?: string | null;
+  sortOrder?: number | null;
+  isHorsSerie?: boolean;
+  isIntegral?: boolean;
+  includedVolumes?: string[];
+  publisher?: string | null;
+  publishYear?: string | null;
+  pageCount?: number | null;
+  mainCategory?: BookMainCategory;
 }
 
 export interface BookEditionRow {
@@ -769,8 +791,12 @@ export class CatalogRepository {
       return this.findBookById(input.id)!;
     }
 
-    // Respect strict de Couche 2 Admin (locked_fields_json) : un champ verrouillé n'est JAMAIS écrasé par les robots.
-    const locked = new Set(parseJsonStringArray(existing.locked_fields_json));
+    // Respect strict de Couche 2 Admin (locked_fields_json) et Couche 1.5 Collectif (collective_locked_fields_json) :
+    // un champ verrouillé n'est JAMAIS écrasé par les robots (Couche 1).
+    const locked = new Set([
+      ...parseJsonStringArray(existing.locked_fields_json),
+      ...parseJsonStringArray(existing.collective_locked_fields_json)
+    ]);
 
     const pick = <T>(field: string, currentVal: T, incomingVal: T, preferIncomingWhenPresent = true): T => {
       if (locked.has(field)) return currentVal;
@@ -905,13 +931,264 @@ export class CatalogRepository {
   }
 
   /**
+   * Applique proprement un patch factuel sur le Catalogue Central en Couche 2 (Admin) ou Couche 1.5 (Collectif).
+   * - Couche 1.5 (`collective`) ne peut JAMAIS écraser un champ déjà verrouillé en Couche 2 (`locked_fields_json`)
+   *   ni toucher un livre privé manuel (`private_library_id IS NOT NULL`).
+   * - Recalcule automatiquement `known_volumes_count` des séries impactées.
+   */
+  applyLockedBookFields(
+    bookId: string,
+    layer: 'admin' | 'collective',
+    patch: LockedBookFieldPatch,
+    now: string
+  ): { updated: boolean; appliedFields: string[]; skippedAdminLockedFields: string[] } {
+    const existing = this.findBookById(bookId);
+    if (!existing) {
+      return { updated: false, appliedFields: [], skippedAdminLockedFields: [] };
+    }
+    if (existing.private_library_id) {
+      return { updated: false, appliedFields: [], skippedAdminLockedFields: [] };
+    }
+
+    const adminLocked = new Set(parseJsonStringArray(existing.locked_fields_json));
+    const collectiveLocked = new Set(parseJsonStringArray(existing.collective_locked_fields_json));
+    const sets: string[] = [];
+    const vals: Array<string | number | null> = [];
+    const appliedFields: string[] = [];
+    const skippedAdminLockedFields: string[] = [];
+    const touchedSeriesIds = new Set<string>();
+
+    const canWrite = (field: string): boolean => {
+      if (layer === 'collective' && adminLocked.has(field)) {
+        skippedAdminLockedFields.push(field);
+        return false;
+      }
+      return true;
+    };
+
+    if (patch.title !== undefined && patch.title.trim()) {
+      const clean = patch.title.trim();
+      if (canWrite('title')) {
+        sets.push('title = ?', 'normalized_title = ?');
+        vals.push(clean, normalizeTextKey(clean));
+        appliedFields.push('title');
+      }
+    }
+    if (patch.authors !== undefined && canWrite('authors')) {
+      sets.push('authors_json = ?');
+      vals.push(JSON.stringify(patch.authors));
+      appliedFields.push('authors');
+    }
+    if (patch.scriptwriters !== undefined && canWrite('scriptwriters')) {
+      sets.push('scriptwriters_json = ?');
+      vals.push(JSON.stringify(patch.scriptwriters));
+      appliedFields.push('scriptwriters');
+    }
+    if (patch.illustrators !== undefined && canWrite('illustrators')) {
+      sets.push('illustrators_json = ?');
+      vals.push(JSON.stringify(patch.illustrators));
+      appliedFields.push('illustrators');
+    }
+    if (patch.colorists !== undefined && canWrite('colorists')) {
+      sets.push('colorists_json = ?');
+      vals.push(JSON.stringify(patch.colorists));
+      appliedFields.push('colorists');
+    }
+    if (patch.seriesId !== undefined && canWrite('seriesId')) {
+      if (existing.series_id) touchedSeriesIds.add(existing.series_id);
+      if (patch.seriesId) touchedSeriesIds.add(patch.seriesId);
+      sets.push('series_id = ?');
+      vals.push(patch.seriesId);
+      appliedFields.push('seriesId');
+    }
+    if (patch.volumeNumber !== undefined && canWrite('volumeNumber')) {
+      sets.push('volume_number = ?');
+      vals.push(patch.volumeNumber);
+      appliedFields.push('volumeNumber');
+    }
+    if (patch.volumeLabel !== undefined && canWrite('volumeLabel')) {
+      sets.push('volume_label = ?');
+      vals.push(patch.volumeLabel);
+      appliedFields.push('volumeLabel');
+    }
+    if (patch.sortOrder !== undefined && canWrite('sortOrder')) {
+      sets.push('sort_order = ?');
+      vals.push(patch.sortOrder);
+      appliedFields.push('sortOrder');
+    }
+    if (patch.isHorsSerie !== undefined && canWrite('isHorsSerie')) {
+      sets.push('is_hors_serie = ?');
+      vals.push(patch.isHorsSerie ? 1 : 0);
+      appliedFields.push('isHorsSerie');
+    }
+    if (patch.isIntegral !== undefined && canWrite('isIntegral')) {
+      if (existing.series_id) touchedSeriesIds.add(existing.series_id);
+      if (patch.seriesId) touchedSeriesIds.add(patch.seriesId);
+      sets.push('is_integral = ?');
+      vals.push(patch.isIntegral ? 1 : 0);
+      appliedFields.push('isIntegral');
+    }
+    if (patch.includedVolumes !== undefined && canWrite('includedVolumes')) {
+      sets.push('included_volumes_json = ?');
+      vals.push(JSON.stringify(patch.includedVolumes));
+      appliedFields.push('includedVolumes');
+    }
+    if (patch.publisher !== undefined && canWrite('publisher')) {
+      sets.push('publisher = ?');
+      vals.push(patch.publisher);
+      appliedFields.push('publisher');
+    }
+    if (patch.publishYear !== undefined && canWrite('publishYear')) {
+      sets.push('publish_year = ?');
+      vals.push(patch.publishYear);
+      appliedFields.push('publishYear');
+    }
+    if (patch.pageCount !== undefined && canWrite('pageCount')) {
+      sets.push('page_count = ?');
+      vals.push(patch.pageCount);
+      appliedFields.push('pageCount');
+    }
+    if (patch.mainCategory !== undefined && canWrite('mainCategory')) {
+      sets.push('main_category = ?');
+      vals.push(patch.mainCategory);
+      appliedFields.push('mainCategory');
+    }
+
+    if (appliedFields.length === 0) {
+      return { updated: false, appliedFields: [], skippedAdminLockedFields };
+    }
+
+    if (layer === 'admin') {
+      for (const f of appliedFields) adminLocked.add(f);
+      sets.push('locked_fields_json = ?');
+      vals.push(JSON.stringify(Array.from(adminLocked)));
+    } else {
+      for (const f of appliedFields) collectiveLocked.add(f);
+      sets.push('collective_locked_fields_json = ?');
+      vals.push(JSON.stringify(Array.from(collectiveLocked)));
+    }
+
+    sets.push('updated_at = ?');
+    vals.push(now, bookId);
+
+    this.db.run(`UPDATE books SET ${sets.join(', ')} WHERE id = ?`, vals);
+    for (const sid of touchedSeriesIds) {
+      this.recountSeriesVolumes(sid, now);
+    }
+
+    return { updated: true, appliedFields, skippedAdminLockedFields };
+  }
+
+  /**
+   * Calcule le différentiel strict des seuls champs bibliographiques FACTUELS entre une fiche
+   * du Catalogue Central (`bookRow`) et un ensemble d'overrides (exclut strictement couverture,
+   * sous-genres et `hiddenSeriesIds`, ainsi que tout `seriesId` introuvable).
+   * Garantit qu'on ne verrouille en Couche 2 QUE les champs réellement modifiés par l'Admin.
+   */
+  computeFactualBookDiff(
+    bookRow: BookRow,
+    overrides: Partial<LibraryBookOverrides>
+  ): { patch: LockedBookFieldPatch; changedFields: string[] } {
+    const factual = extractFactualAdminOverrides(overrides);
+    const patch: LockedBookFieldPatch = {};
+    const changedFields: string[] = [];
+
+    if (factual.title !== undefined && factual.title.trim() && factual.title.trim() !== bookRow.title) {
+      patch.title = factual.title.trim();
+      changedFields.push('title');
+    }
+    if (factual.authors !== undefined && JSON.stringify(factual.authors) !== bookRow.authors_json) {
+      patch.authors = factual.authors;
+      changedFields.push('authors');
+    }
+    if (factual.scriptwriters !== undefined && JSON.stringify(factual.scriptwriters) !== bookRow.scriptwriters_json) {
+      patch.scriptwriters = factual.scriptwriters;
+      changedFields.push('scriptwriters');
+    }
+    if (factual.illustrators !== undefined && JSON.stringify(factual.illustrators) !== bookRow.illustrators_json) {
+      patch.illustrators = factual.illustrators;
+      changedFields.push('illustrators');
+    }
+    if (factual.colorists !== undefined && JSON.stringify(factual.colorists) !== (bookRow.colorists_json ?? '[]')) {
+      patch.colorists = factual.colorists;
+      changedFields.push('colorists');
+    }
+
+    let nextSeriesId: string | null | undefined = undefined;
+    if (factual.oneShotForced === true) {
+      nextSeriesId = null;
+    } else if (factual.seriesId !== undefined) {
+      if (factual.seriesId === null) {
+        nextSeriesId = null;
+      } else if (this.findSeriesById(factual.seriesId)) {
+        nextSeriesId = factual.seriesId;
+      }
+    }
+    if (nextSeriesId !== undefined && nextSeriesId !== bookRow.series_id) {
+      patch.seriesId = nextSeriesId;
+      changedFields.push('seriesId');
+    }
+
+    if (factual.volumeNumber !== undefined && factual.volumeNumber !== bookRow.volume_number) {
+      patch.volumeNumber = factual.volumeNumber;
+      changedFields.push('volumeNumber');
+    }
+    if (factual.volumeLabel !== undefined && factual.volumeLabel !== bookRow.volume_label) {
+      patch.volumeLabel = factual.volumeLabel;
+      changedFields.push('volumeLabel');
+    }
+    if (factual.sortOrder !== undefined && factual.sortOrder !== bookRow.sort_order) {
+      patch.sortOrder = factual.sortOrder;
+      changedFields.push('sortOrder');
+    }
+    if (factual.isHorsSerie !== undefined && Boolean(factual.isHorsSerie) !== (bookRow.is_hors_serie === 1)) {
+      patch.isHorsSerie = Boolean(factual.isHorsSerie);
+      changedFields.push('isHorsSerie');
+    }
+    if (factual.isIntegral !== undefined && Boolean(factual.isIntegral) !== (bookRow.is_integral === 1)) {
+      patch.isIntegral = Boolean(factual.isIntegral);
+      changedFields.push('isIntegral');
+    }
+    if (factual.includedVolumes !== undefined || factual.isIntegral === false) {
+      const nextVols =
+        factual.isIntegral === false ? [] : parseIncludedVolumeNumbers(factual.includedVolumes ?? []);
+      const currentVols = parseIncludedVolumeNumbers(parseJsonStringArray(bookRow.included_volumes_json));
+      if (JSON.stringify(nextVols) !== JSON.stringify(currentVols)) {
+        patch.includedVolumes = nextVols;
+        changedFields.push('includedVolumes');
+      }
+    }
+    if (factual.publisher !== undefined && factual.publisher !== bookRow.publisher) {
+      patch.publisher = factual.publisher;
+      changedFields.push('publisher');
+    }
+    if (factual.publishYear !== undefined && factual.publishYear !== bookRow.publish_year) {
+      patch.publishYear = factual.publishYear;
+      changedFields.push('publishYear');
+    }
+    if (factual.pageCount !== undefined && factual.pageCount !== bookRow.page_count) {
+      patch.pageCount = factual.pageCount;
+      changedFields.push('pageCount');
+    }
+    if (factual.mainCategory !== undefined && factual.mainCategory !== bookRow.main_category) {
+      patch.mainCategory = factual.mainCategory;
+      changedFields.push('mainCategory');
+    }
+
+    return { patch, changedFields };
+  }
+
+  /**
    * Harmonise la couverture par défaut d'un livre vers celle de l'édition dominante de sa série
-   * uniquement si `coverKey` n'est pas verrouillé en Couche 2 Admin.
+   * uniquement si `coverKey` n'est pas verrouillé en Couche 2 Admin ou Couche 1.5 Collectif.
    */
   updateBookCoverAutomaticIfUnlocked(bookId: string, coverKey: string, now: string): boolean {
     const existing = this.findBookById(bookId);
     if (!existing || existing.cover_key === coverKey) return false;
-    const locked = new Set(parseJsonStringArray(existing.locked_fields_json));
+    const locked = new Set([
+      ...parseJsonStringArray(existing.locked_fields_json),
+      ...parseJsonStringArray(existing.collective_locked_fields_json)
+    ]);
     if (locked.has('coverKey')) return false;
     this.db.run('UPDATE books SET cover_key = ?, updated_at = ? WHERE id = ?', [coverKey, now, bookId]);
     return true;

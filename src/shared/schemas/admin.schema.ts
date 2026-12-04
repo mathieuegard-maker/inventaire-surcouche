@@ -31,7 +31,9 @@ export const adminMaintenanceTaskSchema = z.enum([
   'purge_logs',
   'backfill_creator_roles',
   'backfill_integrals_and_franchises',
-  'manual_book_matches'
+  'manual_book_matches',
+  'promote_admin_overrides',
+  'collective_sweep'
 ]);
 
 export const adminResetCatalogSchema = z.object({

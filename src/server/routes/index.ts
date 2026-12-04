@@ -27,6 +27,7 @@ import type { SocialService } from '../services/social.service';
 import type { StatsExportService } from '../services/stats-export.service';
 import type { CollectionImportService } from '../services/collection-import.service';
 import type { AdminService } from '../services/admin.service';
+import type { CollectiveService } from '../services/collective.service';
 import type { ContactService } from '../services/contact.service';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
 import {
@@ -75,6 +76,7 @@ export interface ApiRouterDeps {
   statsExportService: StatsExportService;
   collectionImportService: CollectionImportService;
   adminService: AdminService;
+  collectiveService?: CollectiveService;
   contactService: ContactService;
   securityMonitor?: SecurityMonitorService;
   rateLimitEnabled?: boolean;
@@ -217,6 +219,7 @@ export function createApiRouter(deps: ApiRouterDeps) {
     '/admin',
     createAdminRoutes({
       adminService: deps.adminService,
+      collectiveService: deps.collectiveService,
       contactService: deps.contactService,
       config: deps.config,
       requireAuth,

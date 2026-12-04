@@ -36,6 +36,8 @@ const EXPECTED_TABLES = [
   'manual_book_matches',
   'contact_threads',
   'contact_messages',
+  'collective_proposals',
+  'collective_signals',
   'schema_migrations'
 ];
 
@@ -60,6 +62,7 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(firstRun.applied).toContain('0012_merge_contact_threads.sql');
       expect(firstRun.applied).toContain('0013_dedupe_main_category_subgenres.sql');
       expect(firstRun.applied).toContain('0014_user_tutorial_seen.sql');
+      expect(firstRun.applied).toContain('0015_collective_intelligence.sql');
       expect(firstRun.skipped).toBe(0);
 
       // Vérifie les colonnes ajoutées par les migrations 0002 à 0011
@@ -87,6 +90,7 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       const bookCols = db.all<{ name: string }>('PRAGMA table_info(books)').map((c) => c.name);
       expect(bookCols).toContain('colorists_json');
       expect(bookCols).toContain('private_library_id');
+      expect(bookCols).toContain('collective_locked_fields_json');
       const resetCols = db.all<{ name: string }>('PRAGMA table_info(password_reset_tokens)').map((c) => c.name);
       expect(resetCols).toContain('failed_attempts');
       const seededDefaultGenres = db

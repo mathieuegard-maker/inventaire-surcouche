@@ -38,6 +38,7 @@ import type { IngestionService } from './acquisition/ingestion.service';
 import type { ComparisonTableService } from './acquisition/comparison-table.service';
 import type { SeriesGraphService } from './acquisition/series-graph.service';
 import type { CoverService } from './cover.service';
+import type { CollectiveService } from './collective.service';
 import { mapLoanRowToView, type LoanContactSuggestion, type LoanService } from './loan.service';
 import { AppError } from '../middleware/error.middleware';
 
@@ -109,6 +110,7 @@ export class LibraryService {
   private readonly seriesGraphService: SeriesGraphService;
   private readonly coverService: CoverService;
   private readonly loanService: LoanService;
+  private readonly collectiveService?: CollectiveService;
   private readonly connectors?: BibliographicConnectors;
   private readonly onJobEnqueued?: () => void;
 
@@ -125,6 +127,7 @@ export class LibraryService {
     seriesGraphService: SeriesGraphService;
     coverService: CoverService;
     loanService: LoanService;
+    collectiveService?: CollectiveService;
     connectors?: BibliographicConnectors;
     onJobEnqueued?: () => void;
   }) {
@@ -140,6 +143,7 @@ export class LibraryService {
     this.seriesGraphService = deps.seriesGraphService;
     this.coverService = deps.coverService;
     this.loanService = deps.loanService;
+    this.collectiveService = deps.collectiveService;
     this.connectors = deps.connectors;
     this.onJobEnqueued = deps.onJobEnqueued;
   }
@@ -849,14 +853,17 @@ export class LibraryService {
 
   /**
    * Met à jour les surcharges souveraines Couche 3 du foyer (`library_books.overrides_json`).
-   * Ne modifie JAMAIS le Catalogue Central (`books` — séparation stricte Moi ≠ Admin).
+   * Si l'appelant est administrateur (`options?.isAdmin === true`) ET a laissé cochée l'option `propagateToCentral`,
+   * les SEULS champs bibliographiques factuels effectivement modifiés (hors couverture, sous-genres et `hiddenSeriesIds`,
+   * et hors livres privés manuels) sont également promus en Couche 2 (`books.locked_fields_json`), sans jamais toucher
+   * aux surcharges Couche 3 des autres foyers.
    */
   updateBookOverrides(
     libraryId: string,
     userId: string,
     bookId: string,
-    patch: LibraryBookOverrides & { propagateGenresToSeries?: boolean },
-    options?: { skipIntegralCoverage?: boolean }
+    patch: LibraryBookOverrides & { propagateGenresToSeries?: boolean; propagateToCentral?: boolean },
+    options?: { skipIntegralCoverage?: boolean; isAdmin?: boolean }
   ): BookView {
     const bookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
     if (!bookRow) {
@@ -865,11 +872,45 @@ export class LibraryService {
 
     const now = new Date().toISOString();
     const existingLib = this.libraryRepo.findLibraryBook(libraryId, bookId);
-    const { propagateGenresToSeries, ...fields } = patch;
+    const { propagateGenresToSeries, propagateToCentral, ...fields } = patch;
     const nextOverrides = this.computeMergedBookOverrides(bookRow, existingLib, fields, now);
+    const shouldPropagateToCentral = Boolean(
+      options?.isAdmin && propagateToCentral && !bookRow.private_library_id
+    );
+
+    // Construit le patch factuel uniquement sur les champs explicitement soumis dans cette requête
+    const factualCandidate: Partial<LibraryBookOverrides> = {};
+    if (fields.title !== undefined) factualCandidate.title = nextOverrides.title;
+    if (fields.authors !== undefined) factualCandidate.authors = nextOverrides.authors;
+    if (fields.scriptwriters !== undefined) factualCandidate.scriptwriters = nextOverrides.scriptwriters;
+    if (fields.illustrators !== undefined) factualCandidate.illustrators = nextOverrides.illustrators;
+    if (fields.colorists !== undefined) factualCandidate.colorists = nextOverrides.colorists;
+    if (fields.oneShotForced !== undefined) factualCandidate.oneShotForced = nextOverrides.oneShotForced;
+    if (fields.seriesId !== undefined || fields.seriesName !== undefined) {
+      factualCandidate.seriesId = nextOverrides.seriesId;
+    }
+    if (fields.volumeNumber !== undefined) factualCandidate.volumeNumber = nextOverrides.volumeNumber;
+    if (fields.volumeLabel !== undefined) factualCandidate.volumeLabel = nextOverrides.volumeLabel;
+    if (fields.sortOrder !== undefined) factualCandidate.sortOrder = nextOverrides.sortOrder;
+    if (fields.isHorsSerie !== undefined) factualCandidate.isHorsSerie = nextOverrides.isHorsSerie;
+    if (fields.isIntegral !== undefined) factualCandidate.isIntegral = nextOverrides.isIntegral;
+    if (fields.includedVolumes !== undefined || fields.isIntegral !== undefined) {
+      factualCandidate.includedVolumes = nextOverrides.includedVolumes;
+    }
+    if (fields.publisher !== undefined) factualCandidate.publisher = nextOverrides.publisher;
+    if (fields.publishYear !== undefined) factualCandidate.publishYear = nextOverrides.publishYear;
+    if (fields.pageCount !== undefined) factualCandidate.pageCount = nextOverrides.pageCount;
+    if (fields.mainCategory !== undefined) factualCandidate.mainCategory = nextOverrides.mainCategory;
 
     this.db.transaction(() => {
       this.libraryRepo.setLibraryBookOverrides(libraryId, bookId, nextOverrides, now);
+
+      if (shouldPropagateToCentral) {
+        const diff = this.catalogRepo.computeFactualBookDiff(bookRow, factualCandidate);
+        if (diff.changedFields.length > 0) {
+          this.catalogRepo.applyLockedBookFields(bookId, 'admin', diff.patch, now);
+        }
+      }
 
       // Propagation optionnelle du genre principal et des thèmes Couche 3 aux autres tomes possédés/souhaités de la même série
       if (
@@ -902,12 +943,27 @@ export class LibraryService {
               },
               now
             );
+            // Pour l'Admin uniquement : propager le genre principal factuel (jamais les sous-genres perso)
+            if (
+              shouldPropagateToCentral &&
+              fields.mainCategory !== undefined &&
+              !sib.private_library_id &&
+              sib.main_category !== fields.mainCategory
+            ) {
+              this.catalogRepo.applyLockedBookFields(
+                sib.id,
+                'admin',
+                { mainCategory: fields.mainCategory },
+                now
+              );
+            }
           }
         }
       }
     });
 
-    return this.enrichSingleBookView(libraryId, userId, bookRow, options);
+    const refreshedBookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId) ?? bookRow;
+    return this.enrichSingleBookView(libraryId, userId, refreshedBookRow, options);
   }
 
   /**
@@ -1691,6 +1747,18 @@ export class LibraryService {
 
     if (input.overrides && Object.keys(input.overrides).length > 0) {
       this.updateBookOverrides(input.libraryId, input.userId, keepBookId, input.overrides);
+    }
+
+    // Signal collectif passif pour les doublons publics (toujours soumis au digeste Admin, jamais auto)
+    if (!keepBook.private_library_id && !dropBook.private_library_id) {
+      this.collectiveService?.recordSignal({
+        libraryId: input.libraryId,
+        userId: input.userId,
+        targetType: 'book',
+        targetId: dropBookId,
+        actionType: 'merge_books',
+        payload: { keepBookId, dropBookId }
+      });
     }
 
     const detail = this.getBookDetail(input.libraryId, input.userId, keepBookId);

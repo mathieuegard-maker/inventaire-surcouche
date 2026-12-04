@@ -48,6 +48,7 @@ const pageCount = ref<string>('');
 const mainCategory = ref<BookMainCategory>('BD');
 const genres = ref<string[]>([]);
 const propagateGenresToSeries = ref(false);
+const propagateToCentral = ref(true);
 
 function hydrateForm(b: BookView): void {
   title.value = b.title;
@@ -121,7 +122,8 @@ async function handleSave(): Promise<void> {
       pageCount: parsedPages,
       mainCategory: mainCategory.value,
       genres: genres.value,
-      propagateGenresToSeries: propagateGenresToSeries.value
+      propagateGenresToSeries: propagateGenresToSeries.value,
+      propagateToCentral: authStore.user?.isAdmin ? propagateToCentral.value : undefined
     });
 
     await returnToBookCleanly(book.value.id);
@@ -245,6 +247,14 @@ onMounted(() => {
         </template>
       </GenresPicker>
 
+      <div v-if="authStore.user?.isAdmin" class="ds-panel edit-admin-central-box">
+        <label class="ds-checkbox">
+          <input v-model="propagateToCentral" type="checkbox" />
+          <span><strong>{{ t('book.propagateToCentralCheckbox') }}</strong></span>
+        </label>
+        <p class="ds-text-muted edit-admin-central-hint">{{ t('book.propagateToCentralHint') }}</p>
+      </div>
+
       <div class="ds-row edit-actions-end">
         <button type="button" class="ds-btn" @click="book && returnToBookCleanly(book.id)">
           {{ t('app.cancel') }}
@@ -316,5 +326,16 @@ onMounted(() => {
 
 .edit-actions-end {
   justify-content: flex-end;
+}
+
+.edit-admin-central-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.edit-admin-central-hint {
+  margin: 0;
+  font-size: 0.8rem;
 }
 </style>

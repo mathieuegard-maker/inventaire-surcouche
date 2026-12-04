@@ -25,6 +25,7 @@ import BaseModal from '../components/base/BaseModal.vue';
 import HelpTooltip from '../components/base/HelpTooltip.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
 import AdminMessagesPanel from '../components/admin/AdminMessagesPanel.vue';
+import AdminCollectivePanel from '../components/admin/AdminCollectivePanel.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
 import CreatorsFields, { mergeCreatorFields } from '../components/books/CreatorsFields.vue';
 import GenresPicker from '../components/books/GenresPicker.vue';
@@ -44,7 +45,7 @@ import {
   type BookMainCategory
 } from '../../shared/types/domain.types';
 
-type AdminTab = 'stats' | 'messages' | 'catalog' | 'users' | 'logs';
+type AdminTab = 'stats' | 'messages' | 'catalog' | 'collectif' | 'users' | 'logs';
 type AdminOverview = AdminOverviewView;
 type AdminUserItem = AdminUserView;
 
@@ -92,6 +93,11 @@ const uiStore = useUiStore();
 const activeTab = ref<AdminTab>('stats');
 const selectedMessageThreadId = ref<string | null>(null);
 const liveMessageCounts = ref<{ openCount: number; unreadCount: number } | null>(null);
+const liveCollectivePending = ref<number | null>(null);
+
+const collectivePendingCount = computed(
+  () => liveCollectivePending.value ?? overview.value?.pendingCollectiveProposalsCount ?? 0
+);
 
 const messagesBadgeCount = computed(() => {
   if (liveMessageCounts.value) {
@@ -109,7 +115,14 @@ const hasUnreadMessages = computed(() => {
 });
 
 function parseAdminTab(raw: unknown): AdminTab | null {
-  if (raw === 'stats' || raw === 'messages' || raw === 'catalog' || raw === 'users' || raw === 'logs') {
+  if (
+    raw === 'stats' ||
+    raw === 'messages' ||
+    raw === 'catalog' ||
+    raw === 'collectif' ||
+    raw === 'users' ||
+    raw === 'logs'
+  ) {
     return raw;
   }
   return null;
@@ -978,6 +991,22 @@ onMounted(() => {
         type="button"
         role="tab"
         class="admin-tab-btn"
+        :class="{ 'admin-tab-btn--active': activeTab === 'collectif' }"
+        :aria-selected="activeTab === 'collectif'"
+        @click="selectTab('collectif')"
+      >
+        <span>{{ t('admin.tabCollective') }}</span>
+        <span
+          v-if="collectivePendingCount > 0"
+          class="admin-tab-badge admin-tab-badge--unread"
+        >
+          {{ collectivePendingCount }}
+        </span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="admin-tab-btn"
         :class="{ 'admin-tab-btn--active': activeTab === 'users' }"
         :aria-selected="activeTab === 'users'"
         @click="selectTab('users')"
@@ -1002,6 +1031,12 @@ onMounted(() => {
       :initial-thread-id="selectedMessageThreadId"
       @counts-changed="handleMessageCountsChanged"
       @thread-selected="handleMessageThreadSelected"
+    />
+
+    <!-- ==================== ONGLET INTELLIGENCE COLLECTIVE (COUCHE 1.5) ==================== -->
+    <AdminCollectivePanel
+      v-if="activeTab === 'collectif'"
+      @pending-changed="(cnt) => (liveCollectivePending = cnt)"
     />
 
     <!-- ==================== ONGLET 1 : STATISTIQUES, ACTIVITÉ & CRON ==================== -->

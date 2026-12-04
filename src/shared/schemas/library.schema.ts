@@ -24,7 +24,9 @@ export const libraryBookOverridePatchSchema = z.object({
   coverKey: z.string().trim().max(80).nullable().optional(),
   hiddenSeriesIds: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
   oneShotForced: z.boolean().optional(),
-  propagateGenresToSeries: z.boolean().optional()
+  propagateGenresToSeries: z.boolean().optional(),
+  /** Réservé au compte Administrateur (vérifié côté serveur sur `auth.isAdmin`) : propage les champs factuels en Couche 2. */
+  propagateToCentral: z.boolean().optional()
 });
 
 export const batchStatusSchema = z.object({

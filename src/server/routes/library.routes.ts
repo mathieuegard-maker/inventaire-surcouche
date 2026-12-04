@@ -66,7 +66,9 @@ export function createLibraryRoutes(deps: {
     const auth = c.get('auth')!;
     const bookId = c.req.param('bookId');
     const patch = c.req.valid('json');
-    const book = deps.libraryService.updateBookOverrides(auth.libraryId, auth.userId, bookId, patch);
+    const book = deps.libraryService.updateBookOverrides(auth.libraryId, auth.userId, bookId, patch, {
+      isAdmin: auth.isAdmin
+    });
     return c.json({ ok: true, book });
   });
 

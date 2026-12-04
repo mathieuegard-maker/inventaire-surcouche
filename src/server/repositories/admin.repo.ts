@@ -345,9 +345,10 @@ export class AdminRepository {
     included_volumes_json: string;
     description: string | null;
     locked_fields_json: string;
+    collective_locked_fields_json: string;
   }> {
     return this.db.all(
-      `SELECT id, title, is_integral, included_volumes_json, description, locked_fields_json
+      `SELECT id, title, is_integral, included_volumes_json, description, locked_fields_json, collective_locked_fields_json
        FROM books
        ORDER BY id ASC`
     );
@@ -694,7 +695,31 @@ export class AdminRepository {
    * tout en préservant les comptes utilisateurs, sessions, foyers, amis et préférences.
    * Horodate `catalog_reset` dans `cron_runs` pour purger automatiquement les caches IndexedDB clients.
    */
+  listBookIdsMutatedByUser(userId: string): Set<string> {
+    const rows = this.db.all<{ payload_json: string | null; summary: string }>(
+      `SELECT payload_json, summary
+       FROM pipeline_logs
+       WHERE user_id = ?
+         AND status = 'ok'
+         AND stage IN ('library', 'books', 'series')`,
+      [userId]
+    );
+    const out = new Set<string>();
+    const BOOK_ID_RE = /\bbk_[a-zA-Z0-9_-]+\b/g;
+    for (const r of rows) {
+      for (const src of [r.payload_json ?? '', r.summary ?? '']) {
+        const matches = src.match(BOOK_ID_RE);
+        if (matches) {
+          for (const m of matches) out.add(m);
+        }
+      }
+    }
+    return out;
+  }
+
   clearBookCatalogKeepingAccounts(nowIso: string): { deletedBooks: number; deletedSeries: number } {
+    this.db.run('DELETE FROM collective_proposals');
+    this.db.run('DELETE FROM collective_signals');
     this.db.run('DELETE FROM wishlist_reservations');
     this.db.run('DELETE FROM series_release_alerts');
     this.db.run('DELETE FROM loans');

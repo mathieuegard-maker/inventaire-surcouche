@@ -9,7 +9,9 @@ export const attachSeriesSchema = z
     mergeEntireSourceSeriesId: z.string().trim().optional(),
     volumeType: z.enum(['standard', 'hors_serie', 'integrale', 'unnumbered']).optional(),
     volumeLabel: z.string().trim().max(40).nullable().optional(),
-    sortOrder: z.number().nullable().optional()
+    sortOrder: z.number().nullable().optional(),
+    /** Réservé au compte Administrateur (vérifié côté serveur sur `auth.isAdmin`, jamais sur fusion complète). */
+    propagateToCentral: z.boolean().optional()
   })
   .refine((d) => d.bookIds.length > 0 || Boolean(d.mergeEntireSourceSeriesId), {
     message: 'Au moins un livre ou une série source est requis.'

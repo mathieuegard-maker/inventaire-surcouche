@@ -53,6 +53,7 @@ export function createSeriesRoutes(deps: {
     const result = deps.seriesManagementService.attachBooksToSeries({
       libraryId: auth.libraryId,
       userId: auth.userId,
+      isAdmin: auth.isAdmin,
       ...body
     });
     return c.json({ ok: true, ...result });

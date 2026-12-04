@@ -17,16 +17,19 @@ import {
 import {
   ADMIN_CATALOG_SORT_KEYS,
   type AdminCatalogSortKey,
+  type CollectiveProposalStatus,
   type ContactThreadStatus
 } from '../../shared/types/domain.types';
 import type { ServerConfig } from '../config';
 import type { AppVariables } from '../middleware/auth.middleware';
 import type { AdminService } from '../services/admin.service';
+import type { CollectiveService } from '../services/collective.service';
 import type { ContactService } from '../services/contact.service';
 import { AppError } from '../middleware/error.middleware';
 
 export function createAdminRoutes(deps: {
   adminService: AdminService;
+  collectiveService?: CollectiveService;
   contactService?: ContactService;
   config?: ServerConfig;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
@@ -127,15 +130,19 @@ export function createAdminRoutes(deps: {
   });
 
   router.post('/maintenance/:task', async (c) => {
+    const auth = c.get('auth')!;
     const parsed = adminMaintenanceTaskSchema.safeParse(c.req.param('task'));
     if (!parsed.success) {
       throw new AppError(400, 'INVALID_MAINTENANCE_TASK', 'Tâche de maintenance inconnue.');
     }
     const dryRun = c.req.query('dryRun') === '1' || c.req.query('dryRun') === 'true';
     const cacheOnly = c.req.query('cacheOnly') === '1' || c.req.query('cacheOnly') === 'true';
+    const ignoreActivationGate = c.req.query('ignoreGate') === '1' || c.req.query('ignoreGate') === 'true';
     const result = await deps.adminService.runMaintenanceTask(parsed.data, {
       dryRun,
-      allowNetworkFetch: !cacheOnly
+      allowNetworkFetch: !cacheOnly,
+      adminUserId: auth.userId,
+      ignoreActivationGate
     });
     return c.json({ ok: true, task: parsed.data, result });
   });
@@ -293,6 +300,66 @@ export function createAdminRoutes(deps: {
     const threadId = c.req.param('threadId');
     requireContactService().deleteThreadForAdmin(threadId);
     return c.json({ ok: true, deleted: true });
+  });
+
+  // ==================== INTELLIGENCE COLLECTIVE (COUCHE 1.5) & PROMOTION ADMIN ====================
+
+  const requireCollectiveService = () => {
+    if (!deps.collectiveService) {
+      throw new AppError(503, 'COLLECTIVE_UNAVAILABLE', 'Service intelligence collective indisponible.');
+    }
+    return deps.collectiveService;
+  };
+
+  router.get('/collective/status', (c) => {
+    const rawStatus = c.req.query('status');
+    const status: CollectiveProposalStatus | 'all' =
+      rawStatus === 'pending' ||
+      rawStatus === 'auto_applied' ||
+      rawStatus === 'admin_approved' ||
+      rawStatus === 'admin_rejected'
+        ? rawStatus
+        : 'all';
+    const svc = requireCollectiveService();
+    return c.json({
+      ok: true,
+      status: svc.getStatus(),
+      proposals: svc.listProposals({ status, limit: 100 })
+    });
+  });
+
+  router.post('/collective/simulate', (c) => {
+    const svc = requireCollectiveService();
+    const ignoreActivationGate = c.req.query('ignoreGate') !== '0';
+    const report = svc.runEvaluationPass({
+      dryRun: true,
+      ignoreActivationGate
+    });
+    return c.json({ ok: true, report });
+  });
+
+  router.post('/collective/proposals/:proposalId/approve', (c) => {
+    const auth = c.get('auth')!;
+    const proposalId = c.req.param('proposalId');
+    const proposal = requireCollectiveService().approveProposal(proposalId, auth.userId);
+    return c.json({ ok: true, proposal });
+  });
+
+  router.post('/collective/proposals/:proposalId/reject', (c) => {
+    const auth = c.get('auth')!;
+    const proposalId = c.req.param('proposalId');
+    const proposal = requireCollectiveService().rejectProposal(proposalId, auth.userId);
+    return c.json({ ok: true, proposal });
+  });
+
+  router.post('/collective/promote-admin-overrides', (c) => {
+    const auth = c.get('auth')!;
+    const dryRun = c.req.query('dryRun') === '1' || c.req.query('dryRun') === 'true';
+    const report = deps.adminService.promoteAdminOverrides({
+      adminUserId: auth.userId,
+      dryRun
+    });
+    return c.json({ ok: true, report });
   });
 
   return router;

@@ -31,6 +31,7 @@ import { AdminRepository } from './repositories/admin.repo';
 import { ContactRepository } from './repositories/contact.repo';
 import { SecurityRepository } from './repositories/security.repo';
 import { ManualBookMatchRepository } from './repositories/manual-match.repo';
+import { CollectiveRepository } from './repositories/collective.repo';
 import { AuthService } from './services/auth.service';
 import { CoverService } from './services/cover.service';
 import { CollectionGuardService } from './services/acquisition/collection-guard.service';
@@ -56,6 +57,7 @@ import { SocialService } from './services/social.service';
 import { StatsExportService } from './services/stats-export.service';
 import { CollectionImportService } from './services/collection-import.service';
 import { AdminService } from './services/admin.service';
+import { CollectiveService } from './services/collective.service';
 import { ContactService } from './services/contact.service';
 import { SecurityMonitorService } from './services/security-monitor.service';
 import { BackgroundWorker } from './workers/background-worker';
@@ -139,6 +141,7 @@ export function createApp(options: CreateAppOptions) {
   const contactRepo = new ContactRepository(options.db);
   const securityRepo = new SecurityRepository(options.db);
   const manualMatchRepo = new ManualBookMatchRepository(options.db);
+  const collectiveRepo = new CollectiveRepository(options.db);
 
   // Référence différée vers securityMonitor (instancié après notificationService) et déconnexion SSE au ban (BB-07)
   let securityMonitorRef: SecurityMonitorService | null = null;
@@ -286,6 +289,16 @@ export function createApp(options: CreateAppOptions) {
 
   const loanService = new LoanService({ loanRepo, libraryRepo, catalogRepo });
   const readingService = new ReadingService({ readingRepo, catalogRepo });
+  const collectiveService = new CollectiveService({
+    db: options.db,
+    config: options.config,
+    collectiveRepo,
+    catalogRepo,
+    jobRepo,
+    logRepo,
+    userRepo,
+    mailSender
+  });
   const libraryService = new LibraryService({
     db: options.db,
     catalogRepo,
@@ -299,6 +312,7 @@ export function createApp(options: CreateAppOptions) {
     seriesGraphService,
     coverService,
     loanService,
+    collectiveService,
     connectors,
     onJobEnqueued: () => worker.nudge()
   });
@@ -357,6 +371,7 @@ export function createApp(options: CreateAppOptions) {
     comparisonService,
     connectors,
     jobRepo,
+    collectiveService,
     onJobEnqueued: () => worker.nudge(),
     onJobChanged: (row) => worker.notifyJobRow(row)
   });
@@ -483,6 +498,7 @@ export function createApp(options: CreateAppOptions) {
     coverService,
     catalogRepo,
     manualBookMatchService,
+    collectiveService,
     securityMonitor,
     securityRepo,
     onJobEnqueued: () => worker.nudge()
@@ -538,6 +554,7 @@ export function createApp(options: CreateAppOptions) {
     coverService,
     cronScheduler,
     manualBookMatchService,
+    collectiveService,
     connectors,
     reportsDir: path.resolve(path.dirname(options.config.coversDir), 'benchmark-reports'),
     onCatalogReset: () => worker.cancelActiveJobs(),
@@ -749,6 +766,7 @@ export function createApp(options: CreateAppOptions) {
     statsExportService,
     collectionImportService,
     adminService,
+    collectiveService,
     contactService,
     securityMonitor,
     rateLimitEnabled: options.rateLimitEnabled ?? options.config.nodeEnv !== 'test',
@@ -776,7 +794,7 @@ export function createApp(options: CreateAppOptions) {
 
   return {
     app,
-    repos: { userRepo, libraryRepo, catalogRepo, jobRepo, logRepo, loanRepo, readingRepo, notifRepo, socialRepo, adminRepo, contactRepo, securityRepo },
+    repos: { userRepo, libraryRepo, catalogRepo, jobRepo, logRepo, loanRepo, readingRepo, notifRepo, socialRepo, adminRepo, contactRepo, securityRepo, collectiveRepo },
     services: {
       authService,
       coverService,
@@ -798,6 +816,7 @@ export function createApp(options: CreateAppOptions) {
       statsExportService,
       collectionImportService,
       adminService,
+      collectiveService,
       contactService,
       securityMonitor
     },

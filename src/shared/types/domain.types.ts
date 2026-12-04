@@ -985,6 +985,7 @@ export interface AdminOverviewView {
   activeImportsCount: number;
   openMessagesCount?: number;
   unreadMessagesCount?: number;
+  pendingCollectiveProposalsCount?: number;
   cronRuns: Array<{
     job_name: string;
     last_run_key: string;
@@ -1085,4 +1086,80 @@ export interface AdminUserView {
   lastImportImportedCount: number | null;
   lastImportAt: string | null;
   lastActivityAt: string | null;
+}
+
+// ==================== INTELLIGENCE COLLECTIVE (COUCHE 1.5) & PROMOTION ADMIN ====================
+
+export type CollectiveProposalMode = 'auto' | 'admin_review';
+export type CollectiveProposalStatus = 'pending' | 'auto_applied' | 'admin_approved' | 'admin_rejected';
+
+export interface CollectiveProposalView {
+  id: string;
+  targetType: 'book' | 'series';
+  targetId: string;
+  targetTitle: string;
+  fieldKey: string;
+  proposedValue: unknown;
+  currentValue: unknown;
+  votesFor: number;
+  votesAgainstExplicit: number;
+  votesAgainstImplicit: number;
+  activeLibrariesCount: number;
+  ratio: number;
+  wilsonLowerBound: number;
+  mode: CollectiveProposalMode;
+  status: CollectiveProposalStatus;
+  rejectedVotesFor: number | null;
+  digestedAt: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CollectiveStatusView {
+  isActive: boolean;
+  activeLibrariesCount: number;
+  minActiveLibraries: number;
+  activeLibraryMinBooks: number;
+  pendingCount: number;
+  autoAppliedCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  lastRunAt: string | null;
+  lastDigestAt: string | null;
+}
+
+export interface CollectiveSweepReport {
+  skipped: boolean;
+  reason?: string;
+  dryRun: boolean;
+  ignoreActivationGate: boolean;
+  activeLibrariesCount: number;
+  minActiveLibraries: number;
+  booksScanned: number;
+  autoAppliedCount: number;
+  pendingUpsertedCount: number;
+  skippedLockedByAdminCount: number;
+  skippedRejectedCooldownCount: number;
+  proposals: CollectiveProposalView[];
+}
+
+export interface AdminPromoteOverrideItemPreview {
+  bookId: string;
+  title: string;
+  changedFields: string[];
+  confirmedByAuditLog: boolean;
+  overridesUpdatedAt: string | null;
+}
+
+export interface AdminPromoteOverridesReport {
+  dryRun: boolean;
+  adminLibraryId: string | null;
+  scannedOverridesCount: number;
+  eligibleBooksCount: number;
+  promotedBooksCount: number;
+  confirmedByAuditLogCount: number;
+  skippedPrivateBooksCount: number;
+  skippedNoFactualDiffCount: number;
+  samples: AdminPromoteOverrideItemPreview[];
 }

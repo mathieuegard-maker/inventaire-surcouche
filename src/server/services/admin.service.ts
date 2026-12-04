@@ -39,6 +39,8 @@ import type {
   AdminCatalogEvolutionPoint,
   AdminCatalogSortKey,
   AdminOverviewView,
+  AdminPromoteOverrideItemPreview,
+  AdminPromoteOverridesReport,
   AdminRecentActivityItem,
   AdminUserView,
   BenchmarkGradedActualState,
@@ -64,6 +66,7 @@ import type { ReadingRepository } from '../repositories/reading.repo';
 import type { UserRepository } from '../repositories/user.repo';
 import type { CollectionImportResultPayload } from './collection-import.service';
 import type { CoverService } from './cover.service';
+import type { CollectiveService } from './collective.service';
 import type { ManualBookMatchService } from './manual-book-match.service';
 import type { CronScheduler } from '../workers/cron-scheduler';
 
@@ -162,6 +165,7 @@ export class AdminService {
   private readonly coverService: CoverService;
   private readonly cronScheduler: CronScheduler;
   private readonly manualBookMatchService?: ManualBookMatchService;
+  private readonly collectiveService?: CollectiveService;
   private readonly connectors?: BibliographicConnectors;
   private readonly reportsDir: string;
   private readonly onCatalogReset?: () => void;
@@ -181,6 +185,7 @@ export class AdminService {
     coverService: CoverService;
     cronScheduler: CronScheduler;
     manualBookMatchService?: ManualBookMatchService;
+    collectiveService?: CollectiveService;
     connectors?: BibliographicConnectors;
     reportsDir?: string;
     onCatalogReset?: () => void;
@@ -199,6 +204,7 @@ export class AdminService {
     this.coverService = deps.coverService;
     this.cronScheduler = deps.cronScheduler;
     this.manualBookMatchService = deps.manualBookMatchService;
+    this.collectiveService = deps.collectiveService;
     this.connectors = deps.connectors;
     this.reportsDir = path.resolve(deps.reportsDir ?? path.join(process.cwd(), 'data', 'benchmark-reports'));
     this.onCatalogReset = deps.onCatalogReset;
@@ -292,12 +298,14 @@ export class AdminService {
     const dailyUserQuota = this.config?.dailyAiQuota ?? this.config?.monthlyAiQuota ?? 5;
     const aiBudgetSnap = this.aiBudgetRepo?.getMonthlySnapshot(monthKey, aiCallsCap, searchQueriesCap);
     const contactCounts = this.contactRepo?.getAdminBadgeCounts();
+    const pendingCollectiveProposalsCount = this.collectiveService?.getStatus().pendingCount ?? 0;
 
     return {
       ...base,
       activeImportsCount: this.adminRepo.countActiveCollectionImports(),
       openMessagesCount: contactCounts?.openCount ?? 0,
       unreadMessagesCount: contactCounts?.unreadCount ?? 0,
+      pendingCollectiveProposalsCount,
       rollingActivity,
       catalogHealth,
       categoryBreakdown,
@@ -638,8 +646,15 @@ export class AdminService {
       | 'purge_logs'
       | 'backfill_creator_roles'
       | 'backfill_integrals_and_franchises'
-      | 'manual_book_matches',
-    options?: { dryRun?: boolean; allowNetworkFetch?: boolean }
+      | 'manual_book_matches'
+      | 'promote_admin_overrides'
+      | 'collective_sweep',
+    options?: {
+      dryRun?: boolean;
+      allowNetworkFetch?: boolean;
+      adminUserId?: string;
+      ignoreActivationGate?: boolean;
+    }
   ): Promise<unknown> {
     if (task === 'release_sweep') {
       return this.cronScheduler.runNightlyPass(new Date(), { force: true });
@@ -667,8 +682,158 @@ export class AdminService {
         dryRun: options?.dryRun
       });
     }
+    if (task === 'promote_admin_overrides') {
+      return this.promoteAdminOverrides({
+        adminUserId: options?.adminUserId,
+        dryRun: options?.dryRun
+      });
+    }
+    if (task === 'collective_sweep') {
+      if (!this.collectiveService) {
+        return { skipped: true, reason: 'service_unavailable' };
+      }
+      return this.collectiveService.runEvaluationPass({
+        dryRun: options?.dryRun,
+        ignoreActivationGate: options?.ignoreActivationGate
+      });
+    }
     // sister_editions : rapport synthétique d'état des éditions sœurs
     return { editionsIndexed: this.adminRepo.countEditions() };
+  }
+
+  /**
+   * Passe rétroactive ponctuelle : promeut vers la Couche 2 (`books.locked_fields_json`) les corrections
+   * bibliographiques FACTUELLES déjà effectuées dans le foyer de l'administrateur avant l'activation
+   * de la propagation au fil de l'eau.
+   * - Exclut strictement : couvertures (`coverKey`), sous-genres (`genres`), exclusions séries (`hiddenSeriesIds`)
+   *   et livres privés manuels (`private_library_id IS NOT NULL`).
+   * - Croise avec `pipeline_logs` pour indiquer les fiches explicitement tracées sous le `user_id` de l'Admin.
+   * - Ne touche jamais aux surcharges Couche 3 des autres foyers.
+   */
+  promoteAdminOverrides(options?: {
+    adminUserId?: string;
+    dryRun?: boolean;
+    sampleLimit?: number;
+  }): AdminPromoteOverridesReport {
+    const dryRun = Boolean(options?.dryRun);
+    const sampleLimit = Math.max(10, Math.min(250, options?.sampleLimit ?? 100));
+
+    let targetAdminUserId = options?.adminUserId ?? null;
+    if (!targetAdminUserId) {
+      const firstAdmin = this.userRepo.listAdminUsers().find((u) => !u.banned_at);
+      targetAdminUserId = firstAdmin?.id ?? null;
+    }
+
+    const adminLibrary =
+      targetAdminUserId && this.libraryRepo ? this.libraryRepo.findLibraryByUserId(targetAdminUserId) : null;
+
+    if (!adminLibrary || !this.libraryRepo) {
+      return {
+        dryRun,
+        adminLibraryId: null,
+        scannedOverridesCount: 0,
+        eligibleBooksCount: 0,
+        promotedBooksCount: 0,
+        confirmedByAuditLogCount: 0,
+        skippedPrivateBooksCount: 0,
+        skippedNoFactualDiffCount: 0,
+        samples: []
+      };
+    }
+
+    const overrideRows = this.libraryRepo.listLibraryBooksWithOverrides(adminLibrary.id);
+    const auditConfirmedBookIds = targetAdminUserId
+      ? this.adminRepo.listBookIdsMutatedByUser(targetAdminUserId)
+      : new Set<string>();
+
+    const now = new Date().toISOString();
+    let eligibleBooksCount = 0;
+    let promotedBooksCount = 0;
+    let confirmedByAuditLogCount = 0;
+    let skippedPrivateBooksCount = 0;
+    let skippedNoFactualDiffCount = 0;
+    const samples: AdminPromoteOverrideItemPreview[] = [];
+
+    const runCore = () => {
+      for (const row of overrideRows) {
+        const bookRow = this.catalogRepo.findBookById(row.book_id);
+        if (!bookRow) continue;
+        if (bookRow.private_library_id) {
+          skippedPrivateBooksCount++;
+          continue;
+        }
+
+        let parsedOv: LibraryBookOverrides = {};
+        try {
+          const parsed = JSON.parse(row.overrides_json);
+          if (parsed && typeof parsed === 'object') parsedOv = parsed as LibraryBookOverrides;
+        } catch {
+          continue;
+        }
+
+        const diff = this.catalogRepo.computeFactualBookDiff(bookRow, parsedOv);
+        if (diff.changedFields.length === 0) {
+          skippedNoFactualDiffCount++;
+          continue;
+        }
+
+        eligibleBooksCount++;
+        const confirmedByAuditLog = auditConfirmedBookIds.has(bookRow.id);
+        if (confirmedByAuditLog) confirmedByAuditLogCount++;
+
+        if (samples.length < sampleLimit) {
+          samples.push({
+            bookId: bookRow.id,
+            title: bookRow.title,
+            changedFields: diff.changedFields,
+            confirmedByAuditLog,
+            overridesUpdatedAt: row.overrides_updated_at
+          });
+        }
+
+        if (!dryRun) {
+          const applied = this.catalogRepo.applyLockedBookFields(bookRow.id, 'admin', diff.patch, now);
+          if (applied.updated) promotedBooksCount++;
+        }
+      }
+    };
+
+    if (dryRun) {
+      runCore();
+    } else {
+      this.db.transaction(() => {
+        runCore();
+      });
+      this.logRepo.safeAppend({
+        traceId: `adm_prom_${crypto.randomBytes(4).toString('hex')}`,
+        userId: targetAdminUserId,
+        channel: 'admin',
+        stage: 'promote_admin_overrides',
+        step: 'complete',
+        status: 'ok',
+        summary: `Promotion rétroactive Admin : ${promotedBooksCount} fiche(s) promue(s) en Couche 2 (sur ${overrideRows.length} surcharges inspectées).`,
+        payload: {
+          adminLibraryId: adminLibrary.id,
+          scannedOverridesCount: overrideRows.length,
+          eligibleBooksCount,
+          promotedBooksCount,
+          confirmedByAuditLogCount
+        },
+        now
+      });
+    }
+
+    return {
+      dryRun,
+      adminLibraryId: adminLibrary.id,
+      scannedOverridesCount: overrideRows.length,
+      eligibleBooksCount,
+      promotedBooksCount,
+      confirmedByAuditLogCount,
+      skippedPrivateBooksCount,
+      skippedNoFactualDiffCount,
+      samples
+    };
   }
 
   /**
@@ -1017,7 +1182,10 @@ export class AdminService {
       /\b(int[ée]grale|coffret|omnibus|compendium|tomes?|actes?|vol\.?|volumes?|livres?|albums?)\b/i;
 
     for (const book of books) {
-      const locked = new Set(parseJsonArray(book.locked_fields_json));
+      const locked = new Set([
+        ...parseJsonArray(book.locked_fields_json),
+        ...parseJsonArray(book.collective_locked_fields_json)
+      ]);
       if (locked.has('isIntegral') || locked.has('includedVolumes')) {
         skippedLockedBooks++;
         continue;

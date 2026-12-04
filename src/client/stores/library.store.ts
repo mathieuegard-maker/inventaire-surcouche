@@ -443,7 +443,7 @@ export const useLibraryStore = defineStore('library', () => {
 
   async function saveBookOverrides(
     bookId: string,
-    patch: LibraryBookOverrides & { propagateGenresToSeries?: boolean }
+    patch: LibraryBookOverrides & { propagateGenresToSeries?: boolean; propagateToCentral?: boolean }
   ): Promise<BookView> {
     const res = await apiRequest<{ ok: true; book: BookView }>(
       `/api/library/books/${encodeURIComponent(bookId)}`,

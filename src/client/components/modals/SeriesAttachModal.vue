@@ -3,6 +3,7 @@
 import { computed, ref, watch } from 'vue';
 import BaseModal from '../base/BaseModal.vue';
 import { apiRequest } from '../../api/client';
+import { useAuthStore } from '../../stores/auth.store';
 import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
 import { ApiClientError } from '../../api/client';
@@ -23,6 +24,7 @@ const emit = defineEmits<{
   (e: 'attached', targetSeriesId: string): void;
 }>();
 
+const authStore = useAuthStore();
 const libraryStore = useLibraryStore();
 const uiStore = useUiStore();
 
@@ -30,6 +32,7 @@ const filterText = ref('');
 const selectedSeriesId = ref('');
 const newSeriesName = ref('');
 const mergeEntireSource = ref(false);
+const propagateToCentral = ref(true);
 const volumeType = ref<'standard' | 'hors_serie' | 'integrale' | 'unnumbered'>('standard');
 const volumeLabel = ref('');
 const sortOrder = ref('');
@@ -43,6 +46,7 @@ watch(
       selectedSeriesId.value = '';
       newSeriesName.value = '';
       mergeEntireSource.value = Boolean(props.defaultMergeEntire && props.sourceSeriesId);
+      propagateToCentral.value = true;
       volumeType.value = 'standard';
       volumeLabel.value = '';
       sortOrder.value = '';
@@ -93,7 +97,9 @@ async function handleSubmit(): Promise<void> {
         mergeEntireSourceSeriesId: mergeEntireSource.value && props.sourceSeriesId ? props.sourceSeriesId : undefined,
         volumeType: props.bookIds.length === 1 ? volumeType.value : undefined,
         volumeLabel: props.bookIds.length === 1 && volumeLabel.value.trim() ? volumeLabel.value.trim() : undefined,
-        sortOrder: props.bookIds.length === 1 && parsedSort !== undefined && Number.isFinite(parsedSort) ? parsedSort : undefined
+        sortOrder: props.bookIds.length === 1 && parsedSort !== undefined && Number.isFinite(parsedSort) ? parsedSort : undefined,
+        propagateToCentral:
+          authStore.user?.isAdmin && !mergeEntireSource.value ? propagateToCentral.value : undefined
       }
     });
     await libraryStore.syncNow();
@@ -179,6 +185,14 @@ async function handleSubmit(): Promise<void> {
           </div>
         </div>
       </template>
+
+      <div v-if="authStore.user?.isAdmin && !mergeEntireSource" class="ds-panel attach-admin-central-box">
+        <label class="ds-checkbox">
+          <input v-model="propagateToCentral" type="checkbox" />
+          <span><strong>{{ t('book.propagateToCentralCheckbox') }}</strong></span>
+        </label>
+        <p class="ds-text-muted attach-admin-central-hint">{{ t('book.propagateToCentralHint') }}</p>
+      </div>
     </form>
 
     <template #footer>
@@ -218,5 +232,16 @@ async function handleSubmit(): Promise<void> {
 .attach-series-row--active {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+.attach-admin-central-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.attach-admin-central-hint {
+  margin: 0;
+  font-size: 0.8rem;
 }
 </style>
