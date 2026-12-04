@@ -16,6 +16,7 @@ import { applySqlMigrations } from '../db/migrator';
 import { loadServerConfig } from '../config';
 import { createApp } from '../app';
 import type { MailSender } from '../connectors/resend.connector';
+import { compactAlnumKey, extractFranchiseBaseName } from '../../shared/bibliographic/text-normalize.util';
 
 function extractCookie(res: Response): string {
   const raw = res.headers.get('set-cookie') ?? '';
@@ -567,5 +568,123 @@ describe('Intelligence collective (Couche 1.5) & Propagation Admin Couche 2', ()
     const b2After = ctx.repos.catalogRepo.findBookById(b2.id)!;
     expect(b2After.cover_key).toBeNull();
     expect(JSON.parse(b2After.locked_fields_json)).toEqual([]);
+  });
+
+  it('normalise "Album de ..." et ": série classique", protège Abélard Intégrale et fusionne livres/séries sans perte', async () => {
+    // 1. Normalisation générique des variantes BnF
+    expect(extractFranchiseBaseName('Album de Boule & Bill').normalizedKey).toBe('boule et bill');
+    expect(extractFranchiseBaseName('Les albums de Gaston').normalizedKey).toBe('gaston');
+    expect(extractFranchiseBaseName('Les Schtroumpfs: série classique').normalizedKey).toBe('les schtroumpfs');
+    expect(compactAlnumKey('Bwouf allô Bill ?')).toBe(compactAlnumKey('Bwoufallo Bill ?'));
+
+    // 2. Garde-fou Abélard : ne jamais effacer `includedVolumes: ["1","2"]` par `[]` si `isIntegral` reste `true`
+    const now = '2026-12-04T19:00:00.000Z';
+    const abelard = ctx.repos.catalogRepo.upsertBookAutomatic({
+      id: 'bk_abelard_int1',
+      workCanonicalId: 'work:abelard:int1',
+      seriesId: null,
+      title: 'Abélard, Intégrale 1',
+      normalizedTitle: 'abelard integrale 1',
+      volumeNumber: 1,
+      volumeLabel: 'Int. 1',
+      sortOrder: 10001,
+      isHorsSerie: false,
+      isIntegral: true,
+      includedVolumes: ['1', '2'],
+      authors: ['Régis Hautière'],
+      scriptwriters: [],
+      illustrators: [],
+      publisher: 'Dargaud',
+      collectionName: null,
+      publishYear: '2015',
+      pageCount: 112,
+      description: null,
+      language: 'fr',
+      mainCategory: 'BD',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    const diffKeep = ctx.repos.catalogRepo.computeFactualBookDiff(abelard, {
+      isIntegral: true,
+      includedVolumes: []
+    });
+    expect(diffKeep.changedFields).not.toContain('includedVolumes');
+    const diffUnset = ctx.repos.catalogRepo.computeFactualBookDiff(abelard, {
+      isIntegral: false,
+      includedVolumes: []
+    });
+    expect(diffUnset.changedFields).toEqual(expect.arrayContaining(['isIntegral', 'includedVolumes']));
+
+    // 3. Fusion catalogue Admin de livres et séries sans aucune perte pour 2 foyers
+    const u1 = await registerUser('UserA', 'admin@biblio.test');
+    const u2 = await registerUser('UserB', 'userb@biblio.test');
+    const serKeep = seedSeries('ser_keep', 'Boule et Bill');
+    const serDrop = seedSeries('ser_drop', 'Album de Boule & Bill');
+    const bKeep = seedPublicBook('bk_keep', { title: 'Tu te rappelles, Bill ?', seriesId: serKeep.id, volumeNumber: 6 });
+    const bDrop = seedPublicBook('bk_drop', { title: 'Tu te rappelles, Bill ?', seriesId: serDrop.id, volumeNumber: 17 });
+    ctx.repos.catalogRepo.upsertBookEdition({
+      isbn13: '9782800106892',
+      bookId: bDrop.id,
+      publisher: 'Dupuis',
+      collectionName: null,
+      publishYear: '1980',
+      pageCount: 48,
+      coverKey: null,
+      source: 'auto',
+      now
+    });
+
+    // u1 possède bKeep et a masqué bDrop dans serDrop ; u2 possède bDrop avec sous-genre perso
+    ctx.repos.libraryRepo.upsertLibraryBookStatus({
+      libraryId: u1.profile.library.id,
+      bookId: bKeep.id,
+      status: 'owned',
+      wishedByUserId: null,
+      now
+    });
+    ctx.repos.libraryRepo.setLibraryBookOverrides(
+      u1.profile.library.id,
+      bDrop.id,
+      { hiddenSeriesIds: [serDrop.id] },
+      now
+    );
+    ctx.repos.libraryRepo.upsertLibraryBookStatus({
+      libraryId: u2.profile.library.id,
+      bookId: bDrop.id,
+      status: 'owned',
+      wishedByUserId: null,
+      now
+    });
+    ctx.repos.libraryRepo.setLibraryBookOverrides(
+      u2.profile.library.id,
+      bDrop.id,
+      { genres: ['Humour'], coverKey: 'cov_u2_1980' },
+      now
+    );
+
+    const serRes = ctx.repos.catalogRepo.mergeCatalogSeriesAdmin(serKeep.id, serDrop.id, now);
+    expect(serRes.merged).toBe(true);
+    expect(ctx.repos.catalogRepo.findSeriesById(serDrop.id)).toBeNull();
+
+    const bookRes = ctx.repos.catalogRepo.mergeCatalogBooksAdmin(bKeep.id, bDrop.id, now);
+    expect(bookRes.merged).toBe(true);
+    expect(bookRes.movedEditions).toBe(1);
+    expect(ctx.repos.catalogRepo.findBookById(bDrop.id)).toBeNull();
+    expect(ctx.repos.catalogRepo.findBookByIsbn13('9782800106892')?.id).toBe(bKeep.id);
+
+    // u1 possède toujours bKeep et il n'est PAS masqué dans serKeep
+    const u1Lb = ctx.repos.libraryRepo.findLibraryBook(u1.profile.library.id, bKeep.id)!;
+    expect(u1Lb.status).toBe('owned');
+    expect(JSON.parse(u1Lb.overrides_json).hiddenSeriesIds ?? []).not.toContain(serKeep.id);
+
+    // u2 possède toujours bKeep avec sa couverture perso et ses sous-genres intacts !
+    const u2Lb = ctx.repos.libraryRepo.findLibraryBook(u2.profile.library.id, bKeep.id)!;
+    expect(u2Lb.status).toBe('owned');
+    expect(JSON.parse(u2Lb.overrides_json).coverKey).toBe('cov_u2_1980');
+    expect(JSON.parse(u2Lb.overrides_json).genres).toEqual(['Humour']);
   });
 });

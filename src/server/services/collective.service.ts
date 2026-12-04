@@ -765,11 +765,21 @@ export class CollectiveService {
     this.db.transaction(() => {
       if (row.target_type === 'book') {
         const fieldKey = row.field_key as CollectiveFieldKey;
-        if (fieldKey !== 'merge_books') {
+        if (fieldKey === 'merge_books') {
+          const obj = proposedValue as { keepBookId?: string; dropBookId?: string } | null;
+          if (obj?.keepBookId && obj?.dropBookId) {
+            this.catalogRepo.mergeCatalogBooksAdmin(obj.keepBookId, obj.dropBookId, now);
+          }
+        } else {
           const patch = this.buildBookPatchFromProposalValue(fieldKey, proposedValue);
           if (patch) {
             this.catalogRepo.applyLockedBookFields(row.target_id, 'admin', patch, now);
           }
+        }
+      } else if (row.target_type === 'series' && row.field_key === 'merge_series') {
+        const obj = proposedValue as { sourceSeriesId?: string; targetSeriesId?: string } | null;
+        if (obj?.targetSeriesId && obj?.sourceSeriesId) {
+          this.catalogRepo.mergeCatalogSeriesAdmin(obj.targetSeriesId, obj.sourceSeriesId, now);
         }
       }
 

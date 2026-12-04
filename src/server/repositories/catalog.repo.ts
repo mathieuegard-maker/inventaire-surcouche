@@ -1150,10 +1150,14 @@ export class CatalogRepository {
       changedFields.push('isIntegral');
     }
     if (factual.includedVolumes !== undefined || factual.isIntegral === false) {
-      const nextVols =
-        factual.isIntegral === false ? [] : parseIncludedVolumeNumbers(factual.includedVolumes ?? []);
+      const effectiveIsIntegral =
+        factual.isIntegral !== undefined ? Boolean(factual.isIntegral) : bookRow.is_integral === 1;
+      const nextVols = !effectiveIsIntegral ? [] : parseIncludedVolumeNumbers(factual.includedVolumes ?? []);
       const currentVols = parseIncludedVolumeNumbers(parseJsonStringArray(bookRow.included_volumes_json));
-      if (JSON.stringify(nextVols) !== JSON.stringify(currentVols)) {
+      // Garde-fou anti-régression (ex. Abélard Intégrale 1) : ne jamais écraser une plage renseignée
+      // par `[]` lorsqu'un ancien override laisse `isIntegral = true` avec `includedVolumes: []`.
+      const wouldEraseIntegralRange = effectiveIsIntegral && nextVols.length === 0 && currentVols.length > 0;
+      if (!wouldEraseIntegralRange && JSON.stringify(nextVols) !== JSON.stringify(currentVols)) {
         patch.includedVolumes = nextVols;
         changedFields.push('includedVolumes');
       }
@@ -1176,6 +1180,332 @@ export class CatalogRepository {
     }
 
     return { patch, changedFields };
+  }
+
+  /**
+   * Réaffecte un ISBN d'édition (`book_editions`) vers un autre ouvrage du Catalogue Central
+   * (utile pour démêler des ISBN de tomes différents fusionnés à tort sous un ancien titre générique).
+   */
+  reassignBookEditionIsbn(isbn13: string, targetBookId: string): boolean {
+    const res = this.db.run('UPDATE book_editions SET book_id = ? WHERE isbn13 = ?', [targetBookId, isbn13]);
+    return res.changes > 0;
+  }
+
+  /**
+   * Fusionne définitivement deux œuvres doublons du Catalogue Central (`dropBookId` -> `keepBookId`)
+   * sans AUCUNE perte pour aucun foyer : transfère éditions ISBN, statuts/surcharges foyers
+   * (`owned > wish > none`, couvertures perso & sous-genres préservés), prêts, lectures,
+   * réservations cadeaux, alertes nouveautés et correspondances manuelles.
+   */
+  mergeCatalogBooksAdmin(
+    keepBookId: string,
+    dropBookId: string,
+    now: string
+  ): { merged: boolean; movedEditions: number; mergedLibraries: number } {
+    if (!keepBookId || !dropBookId || keepBookId === dropBookId) {
+      return { merged: false, movedEditions: 0, mergedLibraries: 0 };
+    }
+    const keep = this.findBookById(keepBookId);
+    const drop = this.findBookById(dropBookId);
+    if (!keep || !drop) {
+      return { merged: false, movedEditions: 0, mergedLibraries: 0 };
+    }
+
+    const movedEditions = this.db.run('UPDATE book_editions SET book_id = ? WHERE book_id = ?', [
+      keepBookId,
+      dropBookId
+    ]).changes;
+
+    // Hérite les identifiants/couverture manquants sur la fiche conservée si absents
+    const nextCoverKey = keep.cover_key ?? drop.cover_key;
+    const nextWikidataQid = keep.wikidata_qid ?? drop.wikidata_qid;
+    const nextInventaireUri = keep.inventaire_uri ?? drop.inventaire_uri;
+    if (
+      nextCoverKey !== keep.cover_key ||
+      nextWikidataQid !== keep.wikidata_qid ||
+      nextInventaireUri !== keep.inventaire_uri
+    ) {
+      this.db.run(
+        'UPDATE books SET cover_key = ?, wikidata_qid = ?, inventaire_uri = ?, updated_at = ? WHERE id = ?',
+        [nextCoverKey, nextWikidataQid, nextInventaireUri, now, keepBookId]
+      );
+    }
+
+    // Fusion sans perte de `library_books` pour tous les foyers
+    const dropLibRows = this.db.all<{
+      library_id: string;
+      status: 'none' | 'wish' | 'owned';
+      wished_by_user_id: string | null;
+      overrides_json: string;
+      overrides_updated_at: string | null;
+      added_at: string;
+      deleted_at: string | null;
+    }>('SELECT * FROM library_books WHERE book_id = ?', [dropBookId]);
+
+    let mergedLibraries = 0;
+    const parseOv = (raw: string | null | undefined): LibraryBookOverrides => {
+      if (!raw) return {};
+      try {
+        const p = JSON.parse(raw);
+        return p && typeof p === 'object' ? (p as LibraryBookOverrides) : {};
+      } catch {
+        return {};
+      }
+    };
+    const statusRank = (st: string, del: string | null): number => {
+      if (del || st === 'none') return 0;
+      if (st === 'wish') return 1;
+      return 2;
+    };
+
+    for (const dlb of dropLibRows) {
+      const klb = this.db.get<{
+        library_id: string;
+        status: 'none' | 'wish' | 'owned';
+        wished_by_user_id: string | null;
+        overrides_json: string;
+        overrides_updated_at: string | null;
+        added_at: string;
+        deleted_at: string | null;
+      }>('SELECT * FROM library_books WHERE library_id = ? AND book_id = ? LIMIT 1', [
+        dlb.library_id,
+        keepBookId
+      ]);
+
+      const dOv = parseOv(dlb.overrides_json);
+      if (!klb) {
+        this.db.run(
+          `INSERT INTO library_books (
+             library_id, book_id, status, wished_by_user_id, overrides_json, overrides_updated_at, added_at, updated_at, deleted_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            dlb.library_id,
+            keepBookId,
+            dlb.status,
+            dlb.wished_by_user_id,
+            dlb.overrides_json,
+            dlb.overrides_updated_at,
+            dlb.added_at,
+            now,
+            dlb.deleted_at
+          ]
+        );
+      } else {
+        const kOv = parseOv(klb.overrides_json);
+        const kRank = statusRank(klb.status, klb.deleted_at);
+        const dRank = statusRank(dlb.status, dlb.deleted_at);
+        const bestStatus = kRank >= dRank ? (kRank === 0 ? 'none' : klb.status) : dlb.status;
+        const bestDeleted = bestStatus === 'none' ? (klb.deleted_at ?? dlb.deleted_at) : null;
+        const bestWishedBy =
+          bestStatus === 'wish' ? (klb.wished_by_user_id ?? dlb.wished_by_user_id) : null;
+        const mergedGenres = Array.from(new Set([...(kOv.genres ?? []), ...(dOv.genres ?? [])]));
+        const mergedOv: LibraryBookOverrides = {
+          ...dOv,
+          ...kOv,
+          ...(kOv.coverKey !== undefined ? { coverKey: kOv.coverKey } : dOv.coverKey !== undefined ? { coverKey: dOv.coverKey } : {}),
+          ...(mergedGenres.length > 0 ? { genres: mergedGenres } : {})
+        };
+        // Garde-fou : un ouvrage possédé/souhaité ne doit jamais rester masqué de sa propre série après fusion d'un doublon
+        if ((bestStatus === 'owned' || bestStatus === 'wish') && keep.series_id && Array.isArray(mergedOv.hiddenSeriesIds)) {
+          mergedOv.hiddenSeriesIds = mergedOv.hiddenSeriesIds.filter((sid) => sid !== keep.series_id);
+        }
+        const mergedOvJson = JSON.stringify(mergedOv);
+        this.db.run(
+          `UPDATE library_books
+           SET status = ?,
+               wished_by_user_id = ?,
+               overrides_json = ?,
+               overrides_updated_at = COALESCE(?, overrides_updated_at),
+               deleted_at = ?,
+               updated_at = ?
+           WHERE library_id = ? AND book_id = ?`,
+          [
+            bestStatus,
+            bestWishedBy,
+            mergedOvJson,
+            mergedOvJson !== '{}' ? now : null,
+            bestDeleted,
+            now,
+            dlb.library_id,
+            keepBookId
+          ]
+        );
+      }
+      mergedLibraries++;
+    }
+    this.db.run('DELETE FROM library_books WHERE book_id = ?', [dropBookId]);
+
+    // Prêts
+    this.db.run('UPDATE loans SET book_id = ?, updated_at = ? WHERE book_id = ?', [keepBookId, now, dropBookId]);
+
+    // États de lecture personnels (PK user_id, book_id)
+    this.db.run(
+      `INSERT INTO user_reading_states (user_id, book_id, status, rating, notes, updated_at)
+       SELECT user_id, ?, status, rating, notes, updated_at
+       FROM user_reading_states
+       WHERE book_id = ?
+       ON CONFLICT (user_id, book_id) DO NOTHING`,
+      [keepBookId, dropBookId]
+    );
+    this.db.run('DELETE FROM user_reading_states WHERE book_id = ?', [dropBookId]);
+
+    // Réservations cadeaux wishlist (PK library_id, book_id)
+    this.db.run(
+      `INSERT INTO wishlist_reservations (library_id, book_id, reserved_by_user_id, reserved_at)
+       SELECT library_id, ?, reserved_by_user_id, reserved_at
+       FROM wishlist_reservations
+       WHERE book_id = ?
+       ON CONFLICT (library_id, book_id) DO NOTHING`,
+      [keepBookId, dropBookId]
+    );
+    this.db.run('DELETE FROM wishlist_reservations WHERE book_id = ?', [dropBookId]);
+
+    // Alertes nouveautés (UNIQUE library_id, book_id)
+    this.db.run(
+      `DELETE FROM series_release_alerts
+       WHERE book_id = ?
+         AND EXISTS (
+           SELECT 1 FROM series_release_alerts ex
+           WHERE ex.library_id = series_release_alerts.library_id AND ex.book_id = ?
+         )`,
+      [dropBookId, keepBookId]
+    );
+    this.db.run('UPDATE series_release_alerts SET book_id = ? WHERE book_id = ?', [keepBookId, dropBookId]);
+
+    // Rattrapage manuel (PK library_id, manual_book_id)
+    this.db.run(
+      `DELETE FROM manual_book_matches
+       WHERE manual_book_id = ?
+         AND EXISTS (
+           SELECT 1 FROM manual_book_matches ex
+           WHERE ex.library_id = manual_book_matches.library_id AND ex.manual_book_id = ?
+         )`,
+      [dropBookId, keepBookId]
+    );
+    this.db.run('UPDATE manual_book_matches SET manual_book_id = ?, updated_at = ? WHERE manual_book_id = ?', [
+      keepBookId,
+      now,
+      dropBookId
+    ]);
+
+    this.db.run('DELETE FROM books WHERE id = ?', [dropBookId]);
+
+    if (keep.series_id) this.recountSeriesVolumes(keep.series_id, now);
+    if (drop.series_id && drop.series_id !== keep.series_id) {
+      this.recountSeriesVolumes(drop.series_id, now);
+    }
+
+    return { merged: true, movedEditions, mergedLibraries };
+  }
+
+  /**
+   * Fusionne définitivement deux séries doublons du Catalogue Central (`dropSeriesId` -> `keepSeriesId`),
+   * réaligne proprement les surcharges Couche 3 des foyers qui référençaient `dropSeriesId`
+   * (en conservant 100 % des couvertures perso, sous-genres et statuts) et supprime la série/franchise vide.
+   */
+  mergeCatalogSeriesAdmin(
+    keepSeriesId: string,
+    dropSeriesId: string,
+    now: string
+  ): { merged: boolean; movedBooks: number; updatedLibraryOverrides: number } {
+    if (!keepSeriesId || !dropSeriesId || keepSeriesId === dropSeriesId) {
+      return { merged: false, movedBooks: 0, updatedLibraryOverrides: 0 };
+    }
+    const keep = this.findSeriesById(keepSeriesId);
+    const drop = this.findSeriesById(dropSeriesId);
+    if (!keep || !drop) {
+      return { merged: false, movedBooks: 0, updatedLibraryOverrides: 0 };
+    }
+
+    const aliases = Array.from(
+      new Set([
+        ...parseJsonStringArray(keep.aliases_json),
+        ...parseJsonStringArray(drop.aliases_json),
+        drop.canonical_name
+      ].filter((a) => a && a !== keep.canonical_name))
+    );
+    const authors = Array.from(
+      new Set([...parseJsonStringArray(keep.primary_authors_json), ...parseJsonStringArray(drop.primary_authors_json)])
+    );
+    const bnfIds = Array.from(
+      new Set([...parseJsonStringArray(keep.bnf_ensemble_ids_json), ...parseJsonStringArray(drop.bnf_ensemble_ids_json)])
+    );
+    const nextWikidataQid = keep.wikidata_qid ?? drop.wikidata_qid;
+
+    this.db.run(
+      `UPDATE series
+       SET aliases_json = ?,
+           primary_authors_json = ?,
+           bnf_ensemble_ids_json = ?,
+           wikidata_qid = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [JSON.stringify(aliases), JSON.stringify(authors), JSON.stringify(bnfIds), nextWikidataQid, now, keepSeriesId]
+    );
+
+    const movedBooks = this.db.run('UPDATE books SET series_id = ?, updated_at = ? WHERE series_id = ?', [
+      keepSeriesId,
+      now,
+      dropSeriesId
+    ]).changes;
+
+    // Réaligne les overrides Couche 3 des foyers pointant encore vers `dropSeriesId`
+    const affectedOverrides = this.db.all<{ library_id: string; book_id: string; overrides_json: string }>(
+      `SELECT library_id, book_id, overrides_json
+       FROM library_books
+       WHERE overrides_json LIKE ?`,
+      [`%${dropSeriesId}%`]
+    );
+    let updatedLibraryOverrides = 0;
+    for (const row of affectedOverrides) {
+      try {
+        const ov = JSON.parse(row.overrides_json) as LibraryBookOverrides;
+        let touched = false;
+        const book = this.findBookById(row.book_id);
+        if (ov.seriesId === dropSeriesId) {
+          if (book && book.series_id === keepSeriesId) {
+            delete ov.seriesId;
+            delete ov.seriesName;
+            if (ov.oneShotForced === false) delete ov.oneShotForced;
+          } else {
+            ov.seriesId = keepSeriesId;
+            ov.seriesName = keep.canonical_name;
+          }
+          touched = true;
+        }
+        if (Array.isArray(ov.hiddenSeriesIds) && ov.hiddenSeriesIds.includes(dropSeriesId)) {
+          ov.hiddenSeriesIds = Array.from(
+            new Set(ov.hiddenSeriesIds.map((id) => (id === dropSeriesId ? keepSeriesId : id)))
+          );
+          touched = true;
+        }
+        if (touched) {
+          this.db.run(
+            'UPDATE library_books SET overrides_json = ?, updated_at = ? WHERE library_id = ? AND book_id = ?',
+            [JSON.stringify(ov), now, row.library_id, row.book_id]
+          );
+          updatedLibraryOverrides++;
+        }
+      } catch {
+        // ignorer JSON invalide
+      }
+    }
+
+    this.db.run('UPDATE series_release_alerts SET series_id = ? WHERE series_id = ?', [keepSeriesId, dropSeriesId]);
+    this.db.run('DELETE FROM series WHERE id = ?', [dropSeriesId]);
+
+    if (drop.franchise_id && drop.franchise_id !== keep.franchise_id) {
+      const rem = Number(
+        this.db.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM series WHERE franchise_id = ?', [drop.franchise_id])
+          ?.cnt ?? 0
+      );
+      if (rem === 0) {
+        this.db.run('DELETE FROM franchises WHERE id = ?', [drop.franchise_id]);
+      }
+    }
+
+    this.recountSeriesVolumes(keepSeriesId, now);
+    return { merged: true, movedBooks, updatedLibraryOverrides };
   }
 
   /**

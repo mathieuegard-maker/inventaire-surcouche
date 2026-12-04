@@ -18,6 +18,7 @@ import {
 } from '../../../shared/bibliographic/integral.util';
 import { isbnUtil } from '../../../shared/bibliographic/isbn.util';
 import {
+  compactAlnumKey,
   extractFranchiseBaseName,
   hasDistinctEditionCutTag,
   isGenericVolumeTitle,
@@ -761,10 +762,13 @@ export class IngestionService {
             // (ex. Tintin en Amérique #2 Casterman <-> #3 Wikidata), jamais un titre générique (3 Adolf) ni deux parties distinctes (Naheulbeuk).
             const draftNonGeneric = !isGenericVolumeTitle(draft.title, seriesLabelForConflict);
             const candNonGeneric = !isGenericVolumeTitle(candidate.title, seriesLabelForConflict);
+            const draftCompact = compactAlnumKey(draft.title);
+            const candCompact = compactAlnumKey(candidate.title);
             const sameDistinctiveTitle =
               draftNonGeneric &&
               candNonGeneric &&
               ((Boolean(draft.normalizedTitle) && candidate.normalized_title === draft.normalizedTitle) ||
+                (draftCompact.length >= 8 && draftCompact === candCompact) ||
                 (Boolean(extractFranchiseBaseName(draft.title).normalizedKey) &&
                   extractFranchiseBaseName(candidate.title).normalizedKey ===
                     extractFranchiseBaseName(draft.title).normalizedKey) ||
@@ -800,11 +804,13 @@ export class IngestionService {
               matchReason = 'series_exact_title';
             } else {
               const strippedIn = extractFranchiseBaseName(draft.title).normalizedKey;
+              const compactIn = compactAlnumKey(draft.title);
               const seriesBooks = this.catalogRepo.listBooksBySeriesId(resolvedSeriesId);
               existingWork =
                 seriesBooks.find((b) => {
                   if (hasVolumeOrNatureConflict(b)) return false;
                   if (isGenericVolumeTitle(b.title, seriesLabel)) return false;
+                  if (compactIn.length >= 8 && compactAlnumKey(b.title) === compactIn) return true;
                   if (strippedIn && extractFranchiseBaseName(b.title).normalizedKey === strippedIn) return true;
                   return tokenOverlapRatio(draft.title, b.title) >= 0.8 && tokenOverlapRatio(b.title, draft.title) >= 0.8;
                 }) ?? null;
@@ -926,10 +932,15 @@ export class IngestionService {
             : baseCanonicalId);
         const effectiveWikidataWorkQid = canonicalSharedWithOtherVolume ? null : draft.wikidataWorkQid;
 
-        // Si l'œuvre canonique existe déjà avec un Q-ID Wikidata et un n° de tome établi,
-        // une réédition à numérotation décalée (ex. Tintin Casterman vs Wikidata) ne doit pas écraser son n° de tome canonique.
+        // Si l'œuvre canonique existe déjà avec un n° de tome établi (Q-ID Wikidata ou correspondance
+        // par titre distinctif dans la même série), une réédition à ancienne numérotation (ex. Dupuis 1974
+        // ou Tintin Casterman vs Wikidata) ne doit jamais écraser son n° de tome canonique.
         const preserveCanonicalVol = Boolean(
-          existingWork?.wikidata_qid && existingWork.volume_number !== null && !draft.wikidataWorkQid
+          existingWork &&
+            existingWork.volume_number !== null &&
+            ((existingWork.wikidata_qid && !draft.wikidataWorkQid) ||
+              matchReason === 'series_exact_title' ||
+              matchReason === 'series_fuzzy_title')
         );
 
         // Secours Étage 3 : si une intégrale BnF liste les titres des albums réunis (`748$a` / `300$a Réunit : "Marie" ; "Serge" ; "Les hommes"`)

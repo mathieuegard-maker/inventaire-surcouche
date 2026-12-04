@@ -12,7 +12,8 @@ const STOP_WORDS = new Set([
 const UNIMARC_100_CODED_RE = /^\d{8}[a-z|]\d{4}|y0frey\d{2}/i;
 const GENERIC_VOLUME_TITLE_RE = /^(?:tome|vol\.?|volume|t\.?|n°|#)?\s*\d+(?:\s*[-–]\s*\d+)?$/i;
 const SERIES_PREFIX_NOISE_RE =
-  /^(?:les\s+aventures\s+d(?:e\s+|es\s+|u\s+|['’]\s*)|une\s+aventure\s+d(?:e\s+|es\s+|u\s+|['’]\s*)|(?:les\s+)?(?:\d+\s+)?gags\s+d(?:e\s+|es\s+|u\s+|['’]\s*)|la\s+s[ée]rie\s+|(?:l['’])?int[ée]grale\s+(?:d(?:e\s+|es\s+|u\s+|['’]\s*)|des\s+aventures\s+d(?:e\s+|es\s+|u\s+|['’]\s*))?)/i;
+  /^(?:les\s+aventures\s+d(?:e\s+|es\s+|u\s+|['’]\s*)|une\s+aventure\s+d(?:e\s+|es\s+|u\s+|['’]\s*)|(?:(?:un|les?)\s+)?albums?\s+d(?:e\s+|es\s+|u\s+|['’]\s*)|(?:les\s+)?(?:\d+\s+)?gags\s+d(?:e\s+|es\s+|u\s+|['’]\s*)|la\s+s[ée]rie\s+|(?:l['’])?int[ée]grale\s+(?:d(?:e\s+|es\s+|u\s+|['’]\s*)|des\s+aventures\s+d(?:e\s+|es\s+|u\s+|['’]\s*))?)/i;
+const SERIES_CLASSIC_SUFFIX_RE = /\s*:\s*s[ée]rie\s+(?:classique|principale|originale)\s*$/i;
 const SERIES_INTEGRAL_SUFFIX_RE = /\s*[-–—,:]?\s*(?:l['’])?int[ée]grale(?:\s+.*)?$/i;
 const COMPILATION_SERIES_PREFIX_RE =
   /^(?:(?:la\s+)?collection\s+|diptyque\s+|triptyque\s+|coffret\s+|(?:l['’])?int[ée]grale\s+|les\s+archives\s+|anthologie\s+|best\s+of\s+)/i;
@@ -31,6 +32,11 @@ export function normalizeTextKey(value: string): string {
     .replace(/['’"«»“”.,:;!?()[\]/&+=\\\-–—…_™®©]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/** Clé alphanumérique compacte sans espaces (ex. "Bwouf allô Bill ?" === "Bwoufallo Bill ?"). */
+export function compactAlnumKey(value: string): string {
+  return normalizeTextKey(value).replace(/\s+/g, '');
 }
 
 export function stripLeadingArticles(value: string): string {
@@ -253,7 +259,7 @@ export function hasDistinctEditionCutTag(rawLabel?: string | null): boolean {
  * "Les Aventures d'Astérix" -> "asterix") sans liste éditoriale codée en dur.
  */
 export function extractFranchiseBaseName(rawSeriesName: string): { baseName: string; normalizedKey: string } {
-  const cleaned = cleanSeriesName(rawSeriesName);
+  const cleaned = cleanSeriesName(rawSeriesName).replace(SERIES_CLASSIC_SUFFIX_RE, '').trim();
   const head = cleaned.split(/\s*[,—–]\s*/)[0].trim();
   const withoutPrefix = head.replace(SERIES_PREFIX_NOISE_RE, '').trim();
   const stripped = withoutPrefix.replace(SERIES_INTEGRAL_SUFFIX_RE, '').trim();
