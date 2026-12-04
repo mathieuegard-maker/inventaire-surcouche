@@ -25,7 +25,7 @@ import { useLibraryStore, type BookSeriesContext } from '../stores/library.store
 import { useScanStore } from '../stores/scan.store';
 import { useUiStore } from '../stores/ui.store';
 import { apiRequest, ApiClientError } from '../api/client';
-import { formatIntegralRangeLabel } from '../../shared/bibliographic/integral.util';
+import { formatIncludedVolumeNumbers, formatIntegralRangeLabel } from '../../shared/bibliographic/integral.util';
 import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import type { BookView, ReadingStatus } from '../../shared/types/domain.types';
 import { t } from '../../shared/locales';
@@ -170,6 +170,65 @@ const contextualNav = computed<{
 const isLongDescription = computed(() => {
   const desc = book.value?.description ?? '';
   return desc.length > 200 || desc.split('\n').length > 4;
+});
+
+const relatedOwnershipBanner = computed<{
+  bannerClass: string;
+  message: string;
+  linkTo: string | null;
+  linkLabel: string;
+} | null>(() => {
+  const b = book.value;
+  const rel = b?.relatedOwnership;
+  if (!b || !rel || b.ownershipStatus === 'owned' || b.ownedViaIntegral) return null;
+
+  if (rel.kind === 'integral_volumes_owned') {
+    const volsLabel = formatIncludedVolumeNumbers(rel.ownedVolumes ?? []) || (rel.ownedVolumes ?? []).join(', ');
+    if (rel.isFullyCovered) {
+      return {
+        bannerClass: 'ds-banner--success',
+        message: t('book.relatedIntegralAllOwnedBanner', { volumes: volsLabel }),
+        linkTo: b.seriesId ? `/series/${encodeURIComponent(b.seriesId)}` : null,
+        linkLabel: t('book.openRelatedSeriesBtn')
+      };
+    }
+    return {
+      bannerClass: 'ds-banner--warning',
+      message: t('book.relatedIntegralPartialBanner', {
+        owned: rel.ownedVolumes?.length ?? 0,
+        total: rel.totalIncludedVolumes ?? 0,
+        volumes: volsLabel
+      }),
+      linkTo: b.seriesId ? `/series/${encodeURIComponent(b.seriesId)}` : null,
+      linkLabel: t('book.openRelatedSeriesBtn')
+    };
+  }
+
+  if (rel.kind === 'same_volume_other_edition') {
+    return {
+      bannerClass: 'ds-banner--warning',
+      message: t('book.relatedSameVolumeBanner', {
+        volume: rel.matchedVolumeLabel || '?',
+        title: rel.matchedBookTitle || ''
+      }),
+      linkTo: rel.matchedBookId ? `/book/${encodeURIComponent(rel.matchedBookId)}` : null,
+      linkLabel: t('book.openOwnedMatchBtn')
+    };
+  }
+
+  if (rel.kind === 'other_edition_in_franchise') {
+    return {
+      bannerClass: 'ds-banner--warning',
+      message: t('book.relatedOtherCutBanner', {
+        count: rel.ownedCountInRelatedSeries ?? 0,
+        series: rel.relatedSeriesName || b.seriesName || ''
+      }),
+      linkTo: rel.relatedSeriesId ? `/series/${encodeURIComponent(rel.relatedSeriesId)}` : null,
+      linkLabel: t('book.openRelatedSeriesBtn')
+    };
+  }
+
+  return null;
 });
 
 function syncReadingForm(b: BookView | null): void {
@@ -390,6 +449,22 @@ async function confirmResetOverrides(): Promise<void> {
               {{ t('book.includedIn', { title: book.ownedViaIntegral.title }) }}
             </span>
             <span v-else class="ds-badge">{{ t('book.statusUnowned') }}</span>
+          </div>
+
+          <div
+            v-if="relatedOwnershipBanner"
+            class="ds-banner book-related-banner"
+            :class="relatedOwnershipBanner.bannerClass"
+            role="status"
+          >
+            <span>{{ relatedOwnershipBanner.message }}</span>
+            <router-link
+              v-if="relatedOwnershipBanner.linkTo"
+              :to="relatedOwnershipBanner.linkTo"
+              class="ds-btn ds-btn--sm"
+            >
+              {{ relatedOwnershipBanner.linkLabel }}
+            </router-link>
           </div>
 
           <h1 class="book-hero__title">{{ book.title }}</h1>
@@ -976,5 +1051,14 @@ async function confirmResetOverrides(): Promise<void> {
 
 .detail-actions-end {
   justify-content: flex-end;
+}
+
+.book-related-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: 0.88rem;
 }
 </style>

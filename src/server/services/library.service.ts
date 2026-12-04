@@ -628,25 +628,11 @@ export class LibraryService {
       merged.wishedByName = names.get(libRow.wished_by_user_id) ?? null;
     }
 
-    // Calcul ciblé de la couverture par intégrale possédée dans le foyer (ne scanne QUE les intégrales possédées)
-    if (!options?.skipIntegralCoverage && !merged.isIntegral && (merged.seriesId || merged.seriesName)) {
-      const integralLibRows = this.libraryRepo.listOwnedIntegralLibraryBooks(libraryId);
-      if (integralLibRows.length > 0) {
-        const ownedIntegrals: BookView[] = [];
-        for (const lr of integralLibRows) {
-          const br = this.catalogRepo.findBookById(lr.book_id);
-          if (!br) continue;
-          const mv = this.ingestionService.buildMergedBookView(br, lr);
-          if (mv.isIntegral && mv.includedVolumes.length > 0) {
-            ownedIntegrals.push(mv);
-          }
-        }
-        if (ownedIntegrals.length > 0) {
-          const [annotated] = annotateIntegralCoverage([merged], ownedIntegrals);
-          merged.ownedViaIntegral = annotated.ownedViaIntegral;
-        }
-      }
-    }
+    // Enrichissement unifié DRY : couverture intégrale bidirectionnelle + autres éditions/franchises possédées
+    this.ingestionService.enrichBookOwnershipContext(libraryId, bookRow, merged, {
+      libBook: libRow,
+      skipIntegralCoverage: options?.skipIntegralCoverage
+    });
 
     return merged;
   }
@@ -803,14 +789,20 @@ export class LibraryService {
                   (id) => id !== foundByKey.id
                 );
               } else {
+                const seriesAuthors = nextOverrides.authors ?? parseJsonStringArray(bookRow.authors_json);
+                const inferredFranchiseId = this.catalogRepo.inferFranchiseIdForSeries({
+                  seriesName: baseName || cleanSer,
+                  authors: seriesAuthors,
+                  sourceFranchiseIds: existingBookSeries?.franchise_id ? [existingBookSeries.franchise_id] : []
+                });
                 const createdSeries = this.catalogRepo.createSeries({
                   id: `ser_${crypto.randomBytes(6).toString('hex')}`,
-                  franchiseId: null,
+                  franchiseId: inferredFranchiseId,
                   canonicalName: baseName || cleanSer,
                   normalizedKey: normKey,
                   editionSignature: '',
                   aliases: cleanSer !== (baseName || cleanSer) ? [cleanSer] : [],
-                  primaryAuthors: nextOverrides.authors ?? parseJsonStringArray(bookRow.authors_json),
+                  primaryAuthors: seriesAuthors,
                   wikidataQid: null,
                   bnfEnsembleIds: [],
                   now

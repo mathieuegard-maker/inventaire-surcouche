@@ -11,24 +11,35 @@ import {
   selectBestEditionForLineage,
   type EditionLineage
 } from '../../../shared/bibliographic/edition-lineage.util';
+import {
+  annotateIntegralCoverage,
+  extractIncludedVolumesFromTitle,
+  findOwnedVolumesCoveredByIntegral
+} from '../../../shared/bibliographic/integral.util';
 import { isbnUtil } from '../../../shared/bibliographic/isbn.util';
 import {
   extractFranchiseBaseName,
+  hasDistinctEditionCutTag,
   isGenericVolumeTitle,
   matchesAuthorName,
+  normalizeSeriesNumber,
+  normalizeTextKey,
   stripCompilationSeriesPrefix,
+  stripEditionCutSuffix,
   tokenOverlapRatio
 } from '../../../shared/bibliographic/text-normalize.util';
 import type { AcquisitionChannel, BookView, LibraryBookOverrides } from '../../../shared/types/domain.types';
 import type { BibliographicConnectors } from '../../connectors/types';
 import type { BookRow, CatalogRepository, SeriesRow } from '../../repositories/catalog.repo';
 import type { LibraryBookRow, LibraryRepository } from '../../repositories/library.repo';
+import type { LoanRepository } from '../../repositories/loan.repo';
 import type { BackgroundJobRow, JobRepository } from '../../repositories/job.repo';
 import type { LogRepository } from '../../repositories/log.repo';
 import type { CoverService } from '../cover.service';
+import { mapLoanRowToView } from '../loan.service';
 import type { BookIdentifierService, DiscoveredEditionCandidate } from './book-identifier.service';
 import type { ComparisonTableService } from './comparison-table.service';
-import { compareSameVolumeContent, type SeriesGraphService } from './series-graph.service';
+import { compareSameVolumeContent, computeMedianPageCount, type SeriesGraphService } from './series-graph.service';
 
 export interface SeriesVolumeEnrichmentReport {
   seriesId: string;
@@ -75,6 +86,7 @@ function parseOverrides(raw: string | null | undefined): LibraryBookOverrides {
 export class IngestionService {
   private readonly catalogRepo: CatalogRepository;
   private readonly libraryRepo: LibraryRepository;
+  private readonly loanRepo?: LoanRepository;
   private readonly jobRepo: JobRepository;
   private readonly logRepo: LogRepository;
   private readonly comparisonService: ComparisonTableService;
@@ -88,6 +100,7 @@ export class IngestionService {
   constructor(deps: {
     catalogRepo: CatalogRepository;
     libraryRepo: LibraryRepository;
+    loanRepo?: LoanRepository;
     jobRepo: JobRepository;
     logRepo: LogRepository;
     comparisonService: ComparisonTableService;
@@ -100,6 +113,7 @@ export class IngestionService {
   }) {
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
+    this.loanRepo = deps.loanRepo;
     this.jobRepo = deps.jobRepo;
     this.logRepo = deps.logRepo;
     this.comparisonService = deps.comparisonService;
@@ -288,12 +302,304 @@ export class IngestionService {
       ownershipStatus: libBook?.deleted_at ? 'none' : (libBook?.status ?? 'none'),
       wishedByName: null,
       ownedViaIntegral: null,
+      relatedOwnership: null,
       activeLoan: null,
       readingState: null,
       hasUserOverrides,
       hiddenSeriesIds: overrides.hiddenSeriesIds ?? [],
       updatedAt: libBook?.updated_at && libBook.updated_at > book.updated_at ? libBook.updated_at : book.updated_at
     };
+  }
+
+  /**
+   * Enrichit un `BookView` avec son contexte complet de possession du Foyer (DRY partagé entre
+   * `resolveIsbns`, `LibraryService.enrichSingleBookView` et `SearchService`) :
+   * 1. Prêt actif (`activeLoan`) & demandeur wishlist (`wishedByName`),
+   * 2. Sens 1 intégrale : tome unitaire couvert par une intégrale possédée (`ownedViaIntegral`),
+   * 3. Sens 2 intégrale : intégrale scannée dont les tomes unitaires sont déjà possédés (`relatedOwnership: integral_volumes_owned`),
+   * 4. Même tome déjà possédé sous un autre titre / doublon dans la série ou la franchise (`same_volume_other_edition`),
+   * 5. Autre édition / découpage éditorial de la même franchise ou de la même série (`other_edition_in_franchise`).
+   */
+  enrichBookOwnershipContext(
+    libraryId: string,
+    bookRow: BookRow,
+    view: BookView,
+    options?: { libBook?: LibraryBookRow | null; skipIntegralCoverage?: boolean }
+  ): BookView {
+    const libBook =
+      options?.libBook !== undefined ? options.libBook : this.libraryRepo.findLibraryBook(libraryId, bookRow.id);
+
+    if (!view.activeLoan && this.loanRepo) {
+      const activeLoan = this.loanRepo.findActiveLoanByBook(libraryId, bookRow.id);
+      view.activeLoan = activeLoan ? mapLoanRowToView(activeLoan) : null;
+    }
+
+    if (!view.wishedByName && libBook?.wished_by_user_id) {
+      const names = this.libraryRepo.mapUsernamesByIds([libBook.wished_by_user_id]);
+      view.wishedByName = names.get(libBook.wished_by_user_id) ?? null;
+    }
+
+    // Déjà possédé directement -> aucune alerte redondante
+    if (view.ownershipStatus === 'owned') {
+      view.ownedViaIntegral = null;
+      view.relatedOwnership = null;
+      return view;
+    }
+
+    // 1. Sens 1 intégrale : tome unitaire déjà couvert par une intégrale possédée du foyer
+    if (!options?.skipIntegralCoverage && !view.isIntegral && (view.seriesId || view.seriesName)) {
+      const integralLibRows = this.libraryRepo.listOwnedIntegralLibraryBooks(libraryId);
+      if (integralLibRows.length > 0) {
+        const ownedIntegrals: BookView[] = [];
+        for (const lr of integralLibRows) {
+          const br = this.catalogRepo.findBookById(lr.book_id);
+          if (!br) continue;
+          const mv = this.buildMergedBookView(br, lr, { skipEditions: true });
+          if (mv.isIntegral && mv.includedVolumes.length > 0) {
+            ownedIntegrals.push(mv);
+          }
+        }
+        if (ownedIntegrals.length > 0) {
+          const [annotated] = annotateIntegralCoverage([view], ownedIntegrals);
+          view.ownedViaIntegral = annotated.ownedViaIntegral;
+        }
+      }
+      if (view.ownedViaIntegral) {
+        view.relatedOwnership = null;
+        return view;
+      }
+    }
+
+    // 2. Contexte série + franchise pour détection bidirectionnelle intégrales & autres découpages possédés
+    const overrides = parseOverrides(libBook?.overrides_json);
+    const effectiveSeriesRow = view.seriesId ? this.catalogRepo.findSeriesById(view.seriesId) : null;
+    const catalogSeriesRow =
+      bookRow.series_id && bookRow.series_id !== view.seriesId
+        ? this.catalogRepo.findSeriesById(bookRow.series_id)
+        : effectiveSeriesRow;
+
+    const effectiveSeriesLabel =
+      view.seriesName ?? effectiveSeriesRow?.canonical_name ?? catalogSeriesRow?.canonical_name ?? '';
+    const effectiveFranchiseId =
+      view.franchiseId ?? effectiveSeriesRow?.franchise_id ?? catalogSeriesRow?.franchise_id ?? null;
+
+    if (!view.seriesId && !bookRow.series_id && !effectiveSeriesLabel) {
+      view.relatedOwnership = null;
+      return view;
+    }
+
+    const baseCutKey = effectiveSeriesLabel ? stripEditionCutSuffix(effectiveSeriesLabel).normalizedKey : '';
+    const baseFranchiseKey = effectiveSeriesLabel ? extractFranchiseBaseName(effectiveSeriesLabel).normalizedKey : '';
+    const viewAuthors = view.authors ?? [];
+
+    const ownedSummaries = this.libraryRepo.listOwnedSeriesSummaries(libraryId);
+    const matchingSiblingSummaries = ownedSummaries.filter((s) => {
+      if (effectiveFranchiseId && s.franchise_id === effectiveFranchiseId) return true;
+      if (s.series_id === view.seriesId || s.series_id === bookRow.series_id) return true;
+      if (!baseCutKey && !baseFranchiseKey) return false;
+
+      const sCut = stripEditionCutSuffix(s.canonical_name);
+      const sBase = extractFranchiseBaseName(s.canonical_name).normalizedKey;
+      const sAuthors = parseJsonStringArray(s.primary_authors_json);
+      const authorsCompatible =
+        viewAuthors.length === 0 ||
+        sAuthors.length === 0 ||
+        sAuthors.some((sa) => viewAuthors.some((va) => matchesAuthorName(sa, va)));
+
+      if (!authorsCompatible) return false;
+
+      if (baseCutKey && baseCutKey.length >= 3 && (sCut.normalizedKey === baseCutKey || sBase === baseCutKey)) {
+        return true;
+      }
+      if (baseFranchiseKey && baseFranchiseKey.length >= 4) {
+        const sUnified = ` ${normalizeTextKey(s.canonical_name.replace(/\s*&\s*/g, ' et '))} `;
+        if (sUnified.includes(` ${baseFranchiseKey} `) && viewAuthors.length > 0 && sAuthors.length > 0) {
+          return true;
+        }
+      }
+      return false;
+    });
+
+    const relatedSeriesIds = new Set<string>();
+    if (view.seriesId) relatedSeriesIds.add(view.seriesId);
+    if (bookRow.series_id) relatedSeriesIds.add(bookRow.series_id);
+    for (const s of matchingSiblingSummaries) relatedSeriesIds.add(s.series_id);
+
+    const ownedLibRows = this.libraryRepo.listOwnedLibraryBooksForSeriesContext(
+      libraryId,
+      Array.from(relatedSeriesIds),
+      effectiveFranchiseId
+    );
+
+    const ownedRowsWithCatalog: Array<{ bookRow: BookRow; view: BookView }> = [];
+    for (const lr of ownedLibRows) {
+      if (lr.book_id === view.id) continue;
+      const br = this.catalogRepo.findBookById(lr.book_id);
+      if (!br) continue;
+      const mv = this.buildMergedBookView(br, lr, { skipEditions: true });
+      if (mv.ownershipStatus !== 'owned') continue;
+      const inRelated =
+        (mv.seriesId && relatedSeriesIds.has(mv.seriesId)) ||
+        (br.series_id && relatedSeriesIds.has(br.series_id)) ||
+        (effectiveFranchiseId && mv.franchiseId === effectiveFranchiseId);
+      if (inRelated) {
+        ownedRowsWithCatalog.push({ bookRow: br, view: mv });
+      }
+    }
+
+    if (ownedRowsWithCatalog.length === 0) {
+      view.relatedOwnership = null;
+      return view;
+    }
+
+    // 3. Priorité 1 — Sens 2 intégrale : intégrale scannée dont les tomes sont déjà possédés dans le foyer
+    const hasExplicitIntegralOverride = overrides.isIntegral !== undefined || overrides.includedVolumes !== undefined;
+    let effectiveIsIntegral = view.isIntegral;
+    let effectiveIncluded = view.includedVolumes;
+    if (!hasExplicitIntegralOverride && (!effectiveIsIntegral || effectiveIncluded.length === 0)) {
+      const titleRange = extractIncludedVolumesFromTitle(view.title);
+      if (
+        titleRange.length >= 2 &&
+        /\b(int[ée]grale|coffret|omnibus|compendium|tomes?|actes?|vol\.?|volumes?|livres?|albums?)\b/i.test(view.title)
+      ) {
+        effectiveIsIntegral = true;
+        effectiveIncluded = titleRange;
+      }
+    }
+
+    if (effectiveIsIntegral && effectiveIncluded.length > 0) {
+      const directSeriesIds = new Set<string>(
+        [view.seriesId, bookRow.series_id].filter((id): id is string => Boolean(id))
+      );
+      const sameSeriesOwnedViews = ownedRowsWithCatalog
+        .filter(({ bookRow: br, view: mv }) => {
+          if (mv.seriesId && directSeriesIds.has(mv.seriesId)) return true;
+          if (br.series_id && directSeriesIds.has(br.series_id)) return true;
+          return Boolean(
+            effectiveSeriesLabel &&
+              mv.seriesName &&
+              normalizeTextKey(mv.seriesName) === normalizeTextKey(effectiveSeriesLabel)
+          );
+        })
+        .map(({ view: mv }) => ({
+          ...mv,
+          // Aligne temporairement `seriesId` si le livre possédé a été déplacé en Couche 3 mais partage le même `bookRow.series_id`
+          seriesId: view.seriesId ?? mv.seriesId
+        }));
+
+      const integralCoverage = findOwnedVolumesCoveredByIntegral(
+        { ...view, isIntegral: true, includedVolumes: effectiveIncluded },
+        sameSeriesOwnedViews
+      );
+      if (integralCoverage) {
+        view.relatedOwnership = integralCoverage;
+        return view;
+      }
+    }
+
+    // 4. Priorité 2 — Même numéro de tome déjà possédé sous une autre fiche / un autre titre (ex. Boule & Bill T.6)
+    if (!effectiveIsIntegral && view.volumeNumber !== null) {
+      const targetVol = normalizeSeriesNumber(view.volumeNumber);
+      if (targetVol) {
+        for (const { bookRow: br, view: mv } of ownedRowsWithCatalog) {
+          if (mv.isIntegral) continue;
+          const candVol = normalizeSeriesNumber(mv.volumeNumber ?? mv.volumeLabel ?? br.volume_number);
+          if (candVol !== targetVol) continue;
+          const pageRatio =
+            view.pageCount && mv.pageCount && view.pageCount > 0 && mv.pageCount > 0
+              ? Math.max(view.pageCount, mv.pageCount) / Math.min(view.pageCount, mv.pageCount)
+              : 1;
+          const sameSeriesOrCompatibleCut =
+            pageRatio < 1.65 &&
+            !hasDistinctEditionCutTag(mv.seriesName) &&
+            !hasDistinctEditionCutTag(view.seriesName);
+          if (sameSeriesOrCompatibleCut) {
+            view.relatedOwnership = {
+              kind: 'same_volume_other_edition',
+              matchedBookId: mv.id,
+              matchedBookTitle: mv.title,
+              matchedVolumeLabel: mv.volumeLabel ?? (mv.volumeNumber !== null ? String(mv.volumeNumber) : null)
+            };
+            return view;
+          }
+        }
+      }
+    }
+
+    // 5. Priorité 3a — Autre découpage éditorial possédé dans une série sœur de la même franchise (ex. Fables Nomad)
+    for (const sib of matchingSiblingSummaries) {
+      if (sib.series_id === view.seriesId || sib.series_id === bookRow.series_id) continue;
+      if (sib.owned_count <= 0) continue;
+
+      const sibOwnedBooks = ownedRowsWithCatalog
+        .filter(({ view: mv }) => mv.seriesId === sib.series_id)
+        .map(({ view: mv }) => mv);
+      const sibMedianPages = computeMedianPageCount(
+        sibOwnedBooks.map((b) => ({
+          pageCount: b.pageCount,
+          isIntegral: b.isIntegral,
+          isHorsSerie: b.isHorsSerie
+        }))
+      );
+      const pageRatio =
+        view.pageCount && sibMedianPages && view.pageCount > 0 && sibMedianPages > 0
+          ? Math.max(view.pageCount, sibMedianPages) / Math.min(view.pageCount, sibMedianPages)
+          : 1;
+      const hasCutTagDiff =
+        hasDistinctEditionCutTag(sib.canonical_name) ||
+        hasDistinctEditionCutTag(sib.edition_signature) ||
+        hasDistinctEditionCutTag(view.seriesName) ||
+        hasDistinctEditionCutTag(view.collectionName);
+
+      if (pageRatio >= 1.55 || hasCutTagDiff) {
+        view.relatedOwnership = {
+          kind: 'other_edition_in_franchise',
+          relatedSeriesId: sib.series_id,
+          relatedSeriesName: sib.canonical_name,
+          ownedCountInRelatedSeries: sib.owned_count
+        };
+        return view;
+      }
+    }
+
+    // 6. Priorité 3b — Même série, mais autre découpage éditorial par pagination divergente (ex. 3 Adolf 2 vol. 610-732 p. vs 4 vol. 287 p.)
+    if (!effectiveIsIntegral && view.pageCount && view.pageCount > 0) {
+      const sameSeriesIds = new Set<string>(
+        [view.seriesId, bookRow.series_id].filter((id): id is string => Boolean(id))
+      );
+      const sameSeriesOwnedUnitary = ownedRowsWithCatalog
+        .filter(
+          ({ bookRow: br, view: mv }) =>
+            !mv.isIntegral &&
+            ((mv.seriesId && sameSeriesIds.has(mv.seriesId)) || (br.series_id && sameSeriesIds.has(br.series_id)))
+        )
+        .map(({ view: mv }) => mv);
+
+      const ownedMedianPages = computeMedianPageCount(
+        sameSeriesOwnedUnitary.map((b) => ({
+          pageCount: b.pageCount,
+          isIntegral: b.isIntegral,
+          isHorsSerie: b.isHorsSerie
+        }))
+      );
+
+      if (sameSeriesOwnedUnitary.length > 0 && ownedMedianPages && ownedMedianPages > 0) {
+        const pageRatio = Math.max(view.pageCount, ownedMedianPages) / Math.min(view.pageCount, ownedMedianPages);
+        const isSubstantialRecutVolume = ownedMedianPages >= 150 || view.pageCount >= 320;
+        if (pageRatio >= 1.65 && isSubstantialRecutVolume) {
+          view.relatedOwnership = {
+            kind: 'other_edition_in_franchise',
+            relatedSeriesId: view.seriesId ?? bookRow.series_id ?? undefined,
+            relatedSeriesName: effectiveSeriesLabel || undefined,
+            ownedCountInRelatedSeries: sameSeriesOwnedUnitary.length
+          };
+          return view;
+        }
+      }
+    }
+
+    view.relatedOwnership = null;
+    return view;
   }
 
   /**
@@ -697,7 +1003,12 @@ export class IngestionService {
         });
       }
 
-      const mergedView = this.buildMergedBookView(bookRow, libBook);
+      const mergedView = this.enrichBookOwnershipContext(
+        input.libraryId,
+        bookRow,
+        this.buildMergedBookView(bookRow, libBook),
+        { libBook }
+      );
 
       if (fromCache) {
         this.logRepo.safeAppend({
@@ -708,7 +1019,7 @@ export class IngestionService {
           step: 'cache_hit',
           status: 'ok',
           durationMs: Date.now() - startedAt,
-          summary: `ISBN ${isbn13} -> cache catalogue "${mergedView.title}" [statut: ${mergedView.ownershipStatus}, action: ${input.action}]`,
+          summary: `ISBN ${isbn13} -> cache catalogue "${mergedView.title}" [statut: ${mergedView.ownershipStatus}${mergedView.ownedViaIntegral ? ', via intégrale' : ''}${mergedView.relatedOwnership ? `, lien: ${mergedView.relatedOwnership.kind}` : ''}, action: ${input.action}]`,
           payload: {
             isbn13,
             bookId: bookRow.id,
@@ -719,6 +1030,8 @@ export class IngestionService {
             workCanonicalId: bookRow.work_canonical_id,
             wikidataQid: bookRow.wikidata_qid,
             ownershipStatus: mergedView.ownershipStatus,
+            ownedViaIntegral: mergedView.ownedViaIntegral?.integralBookId ?? null,
+            relatedOwnership: mergedView.relatedOwnership ?? null,
             action: input.action,
             fromCache: true,
             knownIsbnsCount: mergedView.knownIsbns.length
@@ -733,7 +1046,7 @@ export class IngestionService {
           step: 'upsert_catalog',
           status: 'ok',
           durationMs: Date.now() - startedAt,
-          summary: `ISBN ${isbn13} résolu (${externalLogMeta.matchedExisting ? 'fusionné' : 'nouveau'}) -> "${bookRow.title}" [statut: ${mergedView.ownershipStatus}] (${externalLogMeta.contributingSources.join(', ')})`,
+          summary: `ISBN ${isbn13} résolu (${externalLogMeta.matchedExisting ? 'fusionné' : 'nouveau'}) -> "${bookRow.title}" [statut: ${mergedView.ownershipStatus}${mergedView.ownedViaIntegral ? ', via intégrale' : ''}${mergedView.relatedOwnership ? `, lien: ${mergedView.relatedOwnership.kind}` : ''}] (${externalLogMeta.contributingSources.join(', ')})`,
           payload: {
             isbn13,
             bookId: bookRow.id,
@@ -746,6 +1059,8 @@ export class IngestionService {
             outcome: externalLogMeta.matchedExisting ? 'merged_existing_book' : 'created_new_book',
             matchReason: externalLogMeta.matchReason,
             ownershipStatus: mergedView.ownershipStatus,
+            ownedViaIntegral: mergedView.ownedViaIntegral?.integralBookId ?? null,
+            relatedOwnership: mergedView.relatedOwnership ?? null,
             action: input.action,
             knownIsbnsCount: mergedView.knownIsbns.length,
             contributingSources: externalLogMeta.contributingSources,

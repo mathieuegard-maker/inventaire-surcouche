@@ -48,6 +48,34 @@ const volumeBadge = computed(() => {
   }
   return '';
 });
+
+const relatedOwnershipBadge = computed<{ label: string; kind: 'integral' | 'warning' } | null>(() => {
+  const rel = props.book.relatedOwnership;
+  if (!rel || props.book.ownershipStatus === 'owned' || props.book.ownedViaIntegral) return null;
+  if (rel.kind === 'integral_volumes_owned') {
+    const owned = rel.ownedVolumes?.length ?? 0;
+    const total = rel.totalIncludedVolumes ?? 0;
+    return {
+      label: rel.isFullyCovered
+        ? t('book.relatedIntegralAllOwnedBadge', { owned, total })
+        : t('book.relatedIntegralPartialBadge', { owned, total }),
+      kind: rel.isFullyCovered ? 'integral' : 'warning'
+    };
+  }
+  if (rel.kind === 'same_volume_other_edition') {
+    return {
+      label: t('book.relatedSameVolumeBadge', { volume: rel.matchedVolumeLabel || '?' }),
+      kind: 'warning'
+    };
+  }
+  if (rel.kind === 'other_edition_in_franchise') {
+    return {
+      label: t('book.relatedOtherCutBadge'),
+      kind: 'warning'
+    };
+  }
+  return null;
+});
 </script>
 
 <template>
@@ -92,6 +120,13 @@ const volumeBadge = computed(() => {
           </span>
           <span v-else-if="book.ownedViaIntegral" class="book-badge book-badge--integral">
             {{ t('book.statusCoveredByIntegral') }}
+          </span>
+          <span
+            v-else-if="relatedOwnershipBadge"
+            class="book-badge"
+            :class="relatedOwnershipBadge.kind === 'integral' ? 'book-badge--integral' : 'book-badge--wish'"
+          >
+            {{ relatedOwnershipBadge.label }}
           </span>
         </div>
 

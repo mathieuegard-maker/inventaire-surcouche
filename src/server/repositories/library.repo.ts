@@ -1,7 +1,7 @@
 // src/server/repositories/library.repo.ts
 // Repository SQL pur pour l'espace Foyer (libraries, library_members, friend_connections).
 
-import type { DatabaseAdapter } from '../db/database.adapter';
+import type { DatabaseAdapter, SqlParam } from '../db/database.adapter';
 import type {
   FamilyDetachPolicy,
   LibraryBookOverrides,
@@ -234,6 +234,93 @@ export class LibraryRepository {
          AND lb.status = 'owned'
          AND lb.deleted_at IS NULL
          AND (b.is_integral = 1 OR lb.overrides_json LIKE '%"isIntegral":true%')`,
+      [libraryId]
+    );
+  }
+
+  /**
+   * Retourne les livres possédés du foyer appartenant aux séries ou à la franchise demandées
+   * (y compris ceux rattachés via surcharge Couche 3 `overrides_json`), pour la détection
+   * bidirectionnelle des intégrales et des autres éditions / découpages possédés.
+   */
+  listOwnedLibraryBooksForSeriesContext(
+    libraryId: string,
+    seriesIds: string[],
+    franchiseId: string | null
+  ): LibraryBookRow[] {
+    const cleanSeriesIds = Array.from(new Set(seriesIds.filter(Boolean)));
+    const clauses: string[] = [`lb.overrides_json LIKE '%"seriesId"%'`];
+    const params: SqlParam[] = [libraryId];
+
+    if (cleanSeriesIds.length > 0) {
+      clauses.push(`b.series_id IN (${cleanSeriesIds.map(() => '?').join(', ')})`);
+      params.push(...cleanSeriesIds);
+    }
+    if (franchiseId) {
+      clauses.push(`s.franchise_id = ?`);
+      params.push(franchiseId);
+    }
+
+    return this.db.all<LibraryBookRow>(
+      `SELECT lb.*
+       FROM library_books lb
+       JOIN books b ON b.id = lb.book_id
+       LEFT JOIN series s ON s.id = b.series_id
+       WHERE lb.library_id = ?
+         AND lb.status = 'owned'
+         AND lb.deleted_at IS NULL
+         AND (${clauses.join(' OR ')})`,
+      params
+    );
+  }
+
+  /**
+   * Résumé rapide des séries dans lesquelles le foyer possède au moins 1 ouvrage
+   * (permet de détecter un autre découpage de la même franchise même sans `franchise_id` renseigné).
+   */
+  listOwnedSeriesSummaries(libraryId: string): Array<{
+    series_id: string;
+    canonical_name: string;
+    normalized_key: string;
+    edition_signature: string;
+    franchise_id: string | null;
+    primary_authors_json: string;
+    owned_count: number;
+  }> {
+    return this.db.all(
+      `SELECT
+         s.id AS series_id,
+         s.canonical_name,
+         s.normalized_key,
+         s.edition_signature,
+         s.franchise_id,
+         s.primary_authors_json,
+         COUNT(DISTINCT lb.book_id) AS owned_count
+       FROM library_books lb
+       JOIN books b ON b.id = lb.book_id
+       JOIN series s ON s.id = COALESCE(
+         CASE
+           WHEN json_valid(lb.overrides_json)
+             AND json_extract(lb.overrides_json, '$.oneShotForced') = 1
+           THEN NULL
+           WHEN json_valid(lb.overrides_json)
+             AND json_type(lb.overrides_json, '$.seriesId') = 'text'
+           THEN json_extract(lb.overrides_json, '$.seriesId')
+           ELSE b.series_id
+         END,
+         b.series_id
+       )
+       WHERE lb.library_id = ?
+         AND lb.status = 'owned'
+         AND lb.deleted_at IS NULL
+         AND (
+           CASE
+             WHEN json_valid(lb.overrides_json)
+             THEN COALESCE(json_extract(lb.overrides_json, '$.oneShotForced'), 0)
+             ELSE 0
+           END
+         ) != 1
+       GROUP BY s.id`,
       [libraryId]
     );
   }

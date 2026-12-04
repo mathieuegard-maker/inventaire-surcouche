@@ -106,6 +106,27 @@ export interface ParentIntegralRef {
   isbn13?: string;
 }
 
+export type RelatedOwnershipKind =
+  | 'integral_volumes_owned'
+  | 'same_volume_other_edition'
+  | 'other_edition_in_franchise';
+
+export interface RelatedOwnershipHint {
+  kind: RelatedOwnershipKind;
+  /** Pour 'integral_volumes_owned' : tomes déjà possédés dans cette intégrale */
+  ownedVolumes?: string[];
+  totalIncludedVolumes?: number;
+  isFullyCovered?: boolean;
+  /** Pour 'same_volume_other_edition' : fiche déjà possédée pour le même tome */
+  matchedBookId?: string;
+  matchedBookTitle?: string;
+  matchedVolumeLabel?: string | null;
+  /** Pour 'other_edition_in_franchise' : autre série / autre découpage de la même franchise */
+  relatedSeriesId?: string;
+  relatedSeriesName?: string;
+  ownedCountInRelatedSeries?: number;
+}
+
 export interface BookEditionSummary {
   isbn13: string;
   publisher?: string | null;
@@ -239,6 +260,7 @@ export interface BookView {
   ownershipStatus: OwnershipStatus;
   wishedByName: string | null;
   ownedViaIntegral: ParentIntegralRef | null;
+  relatedOwnership?: RelatedOwnershipHint | null;
   activeLoan: ActiveLoanView | null;
   readingState: UserReadingStateView | null;
   hasUserOverrides: boolean;

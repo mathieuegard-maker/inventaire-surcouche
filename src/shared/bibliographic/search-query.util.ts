@@ -2,7 +2,7 @@
 // Pré-nettoyage pur d'intention de recherche textuelle (média entre parenthèses, numéro de tome collé/romain,
 // intégrales/coffrets, qualificatifs d'édition relâchables en passe de secours) — zéro dépendance Node/Vue/SQL.
 
-import { parseIncludedVolumeNumbers } from './integral.util';
+import { extractIncludedVolumesFromTitle, parseIncludedVolumeNumbers } from './integral.util';
 import { normalizeSeriesNumber, normalizeTextKey } from './text-normalize.util';
 
 export type RequestedMediaHint = 'BD' | 'Manga' | 'Comics' | 'Roman';
@@ -212,7 +212,7 @@ const PAREN_EDITION_HINT_RE =
   /^(?:[ée]ditions?\s+|ed\.?\s+)?(?:deluxe|perfect|black|ultimate|collector|grand\s+format|int[ée]grale|omnibus|vertigo|urban|panini|gl[ée]nat|glenat|kana|pika|tonkam|kurokawa|delcourt|dupuis|dargaud|casterman|ki-?oon|soleil|akata|pocket|folio)/i;
 
 const INTEGRAL_SIGNAL_RE =
-  /\b(?:l['’])?int[ée]grale\b|\bcoffret\b|\bomnibus\b|\bcompendium\b|\btomes?\s*\d{1,2}\s*(?:[-–à&]|\bet\b)\s*\d{1,2}\b|\bt\.?\s*\d{1,2}\s*[-–]\s*\d{1,2}\b/i;
+  /\b(?:l['’])?int[ée]grale\b|\bcoffret\b|\bomnibus\b|\bcompendium\b|\b(?:tomes?|actes?)\s*\d{1,2}\s*(?:[-–à&]|\bet\b)\s*\d{1,2}\b|\b(?:tomes?|actes?)\s*[ivx]{1,6}\s*(?:[-–à&]|\bet\b)\s*[ivx]{1,6}\b|\bt\.?\s*\d{1,2}\s*[-–]\s*\d{1,2}\b/i;
 
 const INLINE_SERIES_VOL_TITLE_RE =
   /^(.{2,}?)\s*[-–:,]\s*(?:tome|t\.|vol\.?|volume|livre|[ée]pisode)\s*(\d{1,3}(?:\.\d)?|[ivx]{1,5})\s*[:\-–]\s*(.{2,})$/i;
@@ -230,7 +230,7 @@ const TRAILING_PUBLISHER_HINT_RE =
   /\b(?:gl[ée]nat|glenat|kana|pika|panini|tonkam|kurokawa|urban|vertigo|delcourt|dupuis|dargaud|casterman|ki-?oon|soleil|akata)\b/gi;
 
 const INTEGRAL_SUFFIX_STRIP_RE =
-  /\s*[-–:,]?\s*(?:(?:l['’])?int[ée]grale\b.*|coffret\b.*|omnibus\b.*|compendium\b.*|tomes?\s*\d+\s*(?:[-–à&]|\bet\b)\s*\d+.*|t\.?\s*\d+\s*[-–]\s*\d+.*)$/i;
+  /\s*[-–:,]?\s*(?:(?:l['’])?int[ée]grale\b.*|coffret\b.*|omnibus\b.*|compendium\b.*|(?:tomes?|actes?)\s*(?:\d+|[ivx]{1,6})\s*(?:[-–à&]|\bet\b)\s*(?:\d+|[ivx]{1,6}).*|t\.?\s*\d+\s*[-–]\s*\d+.*)$/i;
 
 function collapseSpaces(raw: string): string {
   return raw
@@ -410,7 +410,7 @@ export function parseSearchIntent(input: SearchIntentInput): ParsedSearchIntent 
     state.wantsIntegral = true;
   }
   if (state.wantsIntegral) {
-    const rangeCandidates = parseIncludedVolumeNumbers(combinedBeforeVol);
+    const rangeCandidates = extractIncludedVolumesFromTitle(combinedBeforeVol);
     if (rangeCandidates.length >= 2) {
       for (const v of rangeCandidates) {
         const n = parseInt(v, 10);

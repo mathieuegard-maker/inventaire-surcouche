@@ -4,7 +4,7 @@
 import { classifyBookMetadata } from '../../../shared/bibliographic/category-classifier';
 import {
   extractIncludedVolumesFromEditorialText,
-  parseIncludedVolumeNumbers
+  extractIncludedVolumesFromTitle
 } from '../../../shared/bibliographic/integral.util';
 import {
   cleanSeriesName,
@@ -361,12 +361,14 @@ export class ComparisonTableService {
       .filter(Boolean)
       .join(' ; ');
 
-    const parsedTitleIntegralRange = parseIncludedVolumeNumbers(fullTextForFlags);
+    const parsedTitleIntegralRange = extractIncludedVolumesFromTitle(fullTextForFlags);
     const parsedNotesIntegralRange = extractIncludedVolumesFromEditorialText(editorialNotesAndDesc);
     const hasIntegralSignal =
       columns.some((c) => c.isIntegralHint) ||
       (parsedTitleIntegralRange.length >= 2 &&
-        /\b(int[ée]grale|coffret|omnibus|compendium|tomes?)\b/i.test(fullTextForFlags));
+        /\b(int[ée]grale|coffret|omnibus|compendium|tomes?|actes?|vol\.?|volumes?|livres?|albums?)\b/i.test(
+          fullTextForFlags
+        ));
 
     const isIntegral = Boolean(hasIntegralSignal);
     // Privilégier la liste la plus riche entre le titre et les notes MARC (300/327) / résumé

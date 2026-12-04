@@ -209,6 +209,45 @@ export function stripCompilationSeriesPrefix(rawSeriesName: string): string {
   return stripped.length >= 2 ? stripped : withoutCompilation.length >= 2 ? withoutCompilation : cleaned;
 }
 
+const EDITION_CUT_TAG_SUFFIX_RE =
+  /(?:\s*[-–—,:]?\s*)(urban\s+nomad|nomad|full\s*color|perfect(?:\s+[ée]dition)?|[ée]dition\s+perfect|deluxe|kanzenban|[ée]dition\s+double|double|prestige|collector|ultimate|absolute|compendium|bunko|grand\s+format|poche|noir\s+et\s+blanc)\s*$/i;
+
+const EDITION_CUT_TAG_ANYWHERE_RE =
+  /\b(?:urban\s+nomad|nomad|full\s*color|perfect(?:\s+[ée]dition)?|deluxe|kanzenban|[ée]dition\s+double|prestige|collector|ultimate|absolute|compendium|bunko|grand\s+format|poche)\b/i;
+
+/**
+ * Retire un marqueur éditorial de découpage en fin de nom de série (ex. "Fables Nomad" -> "Fables",
+ * "Dragon Ball Full Color" -> "Dragon Ball") pour relier les découpages d'une même franchise.
+ */
+export function stripEditionCutSuffix(rawSeriesName: string): {
+  baseName: string;
+  normalizedKey: string;
+  editionTag: string | null;
+} {
+  const { baseName: franchiseBase } = extractFranchiseBaseName(rawSeriesName);
+  const match = franchiseBase.match(EDITION_CUT_TAG_SUFFIX_RE);
+  if (match) {
+    const stripped = franchiseBase.slice(0, match.index).replace(/[\s\-–—,:]+$/, '').trim();
+    if (stripped.length >= 2) {
+      return {
+        baseName: stripped,
+        normalizedKey: normalizeTextKey(stripped.replace(/\s*&\s*/g, ' et ')),
+        editionTag: normalizeTextKey(match[1])
+      };
+    }
+  }
+  return {
+    baseName: franchiseBase,
+    normalizedKey: normalizeTextKey(franchiseBase.replace(/\s*&\s*/g, ' et ')),
+    editionTag: null
+  };
+}
+
+export function hasDistinctEditionCutTag(rawLabel?: string | null): boolean {
+  if (!rawLabel) return false;
+  return EDITION_CUT_TAG_ANYWHERE_RE.test(rawLabel);
+}
+
 /**
  * Extrait le tronc commun normalisé d'une franchise (ex: "Astérix, la grande collection" -> "asterix",
  * "Les Aventures d'Astérix" -> "asterix") sans liste éditoriale codée en dur.
@@ -239,6 +278,18 @@ export function isGenericVolumeTitle(title: string, seriesName: string): boolean
   if (cleanS && cleanT.startsWith(cleanS)) {
     const rest = cleanT.slice(cleanS.length).trim();
     if (!rest || GENERIC_VOLUME_TITLE_RE.test(rest)) return true;
+  }
+  if (cleanS) {
+    const strippedTitle = cleanTitle(title).replace(SERIES_PREFIX_NOISE_RE, '').trim();
+    const normStripped = normalizeTextKey(strippedTitle.replace(/\s*&\s*/g, ' et '));
+    const normSeriesUnified = normalizeTextKey(seriesName.replace(/\s*&\s*/g, ' et '));
+    if (normStripped && normSeriesUnified) {
+      if (normStripped === normSeriesUnified) return true;
+      if (normStripped.startsWith(normSeriesUnified)) {
+        const rest = normStripped.slice(normSeriesUnified.length).trim();
+        if (!rest || GENERIC_VOLUME_TITLE_RE.test(rest)) return true;
+      }
+    }
   }
   return false;
 }

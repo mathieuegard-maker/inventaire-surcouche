@@ -26,6 +26,10 @@ import {
   parseGroundTruthCsv,
   type RawSeriesAuditInput
 } from '../../shared/bibliographic/benchmark-grading.util';
+import {
+  extractIncludedVolumesFromEditorialText,
+  extractIncludedVolumesFromTitle
+} from '../../shared/bibliographic/integral.util';
 import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import type {
   AdminBenchmarkGradedReport,
@@ -633,6 +637,7 @@ export class AdminService {
       | 'purge_orphan_covers'
       | 'purge_logs'
       | 'backfill_creator_roles'
+      | 'backfill_integrals_and_franchises'
       | 'manual_book_matches',
     options?: { dryRun?: boolean; allowNetworkFetch?: boolean }
   ): Promise<unknown> {
@@ -655,6 +660,11 @@ export class AdminService {
       return this.backfillCreatorRoles({
         dryRun: options?.dryRun,
         allowNetworkFetch: options?.allowNetworkFetch
+      });
+    }
+    if (task === 'backfill_integrals_and_franchises') {
+      return this.backfillIntegralsAndFranchises({
+        dryRun: options?.dryRun
       });
     }
     // sister_editions : rapport synthétique d'état des éditions sœurs
@@ -955,6 +965,200 @@ export class AdminService {
           cleanedProseScriptwriters: report.cleanedProseScriptwriters,
           before: report.before,
           after: report.after
+        }
+      });
+    }
+
+    return report;
+  }
+
+  /**
+   * Rattrapage idempotent du Catalogue Central (Couche 1 uniquement — respecte strictement `locked_fields_json`
+   * et ne touche jamais aux `overrides_json` Couche 3 des foyers) :
+   * 1. Détecte les intégrales non flaggées (ex. chiffres romains `De cape et de crocs actes X-XI-XII`) ;
+   * 2. Nettoie les faux `included_volumes_json` extraits d'un chiffre de titre (ex. `["3"]` sur *3 Adolf*, `["1","47"]` sur *47 cordes*) ;
+   * 3. Rattache les séries orphelines (`franchise_id IS NULL`) à leur franchise parente (ex. *Fables Nomad* -> *Fables*).
+   */
+  backfillIntegralsAndFranchises(options?: { dryRun?: boolean; sampleLimit?: number }): {
+    dryRun: boolean;
+    totalBooks: number;
+    upgradedIntegrals: number;
+    cleanedIncludedVolumes: number;
+    skippedLockedBooks: number;
+    totalOrphanSeries: number;
+    linkedFranchises: number;
+    integralSamples: Array<{
+      bookId: string;
+      title: string;
+      action: 'upgraded_integral' | 'cleaned_included_volumes' | 'populated_included_volumes';
+      before: { isIntegral: boolean; includedVolumes: string[] };
+      after: { isIntegral: boolean; includedVolumes: string[] };
+    }>;
+    franchiseSamples: Array<{ seriesId: string; seriesName: string; franchiseId: string; franchiseName: string }>;
+  } {
+    const startedAt = Date.now();
+    const dryRun = Boolean(options?.dryRun);
+    const sampleLimit = Math.max(5, Math.min(options?.sampleLimit ?? 40, 100));
+    const now = new Date().toISOString();
+
+    const books = this.adminRepo.listAllCatalogBooksForBackfill();
+    let upgradedIntegrals = 0;
+    let cleanedIncludedVolumes = 0;
+    let skippedLockedBooks = 0;
+    const integralSamples: Array<{
+      bookId: string;
+      title: string;
+      action: 'upgraded_integral' | 'cleaned_included_volumes' | 'populated_included_volumes';
+      before: { isIntegral: boolean; includedVolumes: string[] };
+      after: { isIntegral: boolean; includedVolumes: string[] };
+    }> = [];
+
+    const INTEGRAL_TITLE_CONTEXT_RE =
+      /\b(int[ée]grale|coffret|omnibus|compendium|tomes?|actes?|vol\.?|volumes?|livres?|albums?)\b/i;
+
+    for (const book of books) {
+      const locked = new Set(parseJsonArray(book.locked_fields_json));
+      if (locked.has('isIntegral') || locked.has('includedVolumes')) {
+        skippedLockedBooks++;
+        continue;
+      }
+
+      const storedIsIntegral = book.is_integral === 1;
+      const storedIncluded = parseJsonArray(book.included_volumes_json);
+      const titleVols = extractIncludedVolumesFromTitle(book.title);
+      const descVols = extractIncludedVolumesFromEditorialText(book.description);
+      const bestStrict =
+        descVols.length > titleVols.length ? descVols : titleVols.length >= 2 ? titleVols : descVols;
+
+      if (!storedIsIntegral && titleVols.length >= 2 && INTEGRAL_TITLE_CONTEXT_RE.test(book.title)) {
+        upgradedIntegrals++;
+        if (integralSamples.length < sampleLimit) {
+          integralSamples.push({
+            bookId: book.id,
+            title: book.title,
+            action: 'upgraded_integral',
+            before: { isIntegral: false, includedVolumes: storedIncluded },
+            after: { isIntegral: true, includedVolumes: bestStrict.length >= 2 ? bestStrict : titleVols }
+          });
+        }
+        if (!dryRun) {
+          this.catalogRepo.updateBookIntegralFieldsAutomatic(book.id, {
+            isIntegral: true,
+            includedVolumes: bestStrict.length >= 2 ? bestStrict : titleVols,
+            now
+          });
+        }
+        continue;
+      }
+
+      if (storedIsIntegral) {
+        const storedNums = storedIncluded.map((v) => parseFloat(v)).filter((n) => Number.isFinite(n));
+        const hasWildJumpWithoutBacking =
+          storedNums.length >= 2 &&
+          bestStrict.length === 0 &&
+          Math.max(...storedNums) - Math.min(...storedNums) > 15;
+
+        const needsCleanup = storedIncluded.length === 1 || hasWildJumpWithoutBacking;
+        const needsPopulate = storedIncluded.length === 0 && bestStrict.length >= 2;
+
+        if (needsCleanup || needsPopulate) {
+          const nextVols = bestStrict.length >= 2 ? bestStrict : [];
+          if (JSON.stringify(storedIncluded) !== JSON.stringify(nextVols)) {
+            cleanedIncludedVolumes++;
+            if (integralSamples.length < sampleLimit) {
+              integralSamples.push({
+                bookId: book.id,
+                title: book.title,
+                action: needsPopulate ? 'populated_included_volumes' : 'cleaned_included_volumes',
+                before: { isIntegral: true, includedVolumes: storedIncluded },
+                after: { isIntegral: true, includedVolumes: nextVols }
+              });
+            }
+            if (!dryRun) {
+              this.catalogRepo.updateBookIntegralFieldsAutomatic(book.id, {
+                isIntegral: true,
+                includedVolumes: nextVols,
+                now
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // Passe 2 : rattachement des séries sans franchise_id à leur franchise parente
+    const allSeries = this.catalogRepo.listAllSeries();
+    const orphanSeries = allSeries.filter((s) => !s.franchise_id);
+    let linkedFranchises = 0;
+    const franchiseSamples: Array<{
+      seriesId: string;
+      seriesName: string;
+      franchiseId: string;
+      franchiseName: string;
+    }> = [];
+
+    for (const ser of orphanSeries) {
+      const locked = new Set(parseJsonArray(ser.locked_fields_json));
+      if (locked.has('franchiseId')) continue;
+
+      const authors = new Set<string>(parseJsonArray(ser.primary_authors_json));
+      if (authors.size === 0) {
+        for (const b of this.catalogRepo.listBooksBySeriesId(ser.id).slice(0, 5)) {
+          for (const a of parseJsonArray(b.authors_json)) authors.add(a);
+        }
+      }
+
+      const inferredId = this.catalogRepo.inferFranchiseIdForSeries({
+        seriesName: ser.canonical_name,
+        authors: Array.from(authors)
+      });
+      if (!inferredId) continue;
+
+      const fr = this.catalogRepo.findFranchiseById(inferredId);
+      if (!fr) continue;
+
+      linkedFranchises++;
+      if (franchiseSamples.length < sampleLimit) {
+        franchiseSamples.push({
+          seriesId: ser.id,
+          seriesName: ser.canonical_name,
+          franchiseId: fr.id,
+          franchiseName: fr.canonical_name
+        });
+      }
+      if (!dryRun) {
+        this.catalogRepo.updateSeriesFranchiseId(ser.id, fr.id, now);
+      }
+    }
+
+    const report = {
+      dryRun,
+      totalBooks: books.length,
+      upgradedIntegrals,
+      cleanedIncludedVolumes,
+      skippedLockedBooks,
+      totalOrphanSeries: orphanSeries.length,
+      linkedFranchises,
+      integralSamples,
+      franchiseSamples
+    };
+
+    if (!dryRun) {
+      this.logRepo.safeAppend({
+        traceId: `maint_${crypto.randomBytes(4).toString('hex')}`,
+        channel: 'admin',
+        stage: 'admin_maintenance',
+        step: 'backfill_integrals_and_franchises',
+        status: 'ok',
+        durationMs: Date.now() - startedAt,
+        summary: `Rattrapage intégrales & franchises : ${upgradedIntegrals} intégrale(s) détectée(s), ${cleanedIncludedVolumes} plage(s) corrigée(s), ${linkedFranchises}/${orphanSeries.length} série(s) reliée(s) à leur franchise.`,
+        payload: {
+          totalBooks: report.totalBooks,
+          upgradedIntegrals,
+          cleanedIncludedVolumes,
+          skippedLockedBooks,
+          totalOrphanSeries: orphanSeries.length,
+          linkedFranchises
         }
       });
     }

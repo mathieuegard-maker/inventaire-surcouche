@@ -14,7 +14,7 @@
 import { extractPartHint, isSpinOffSeriesExtension } from '../../../shared/bibliographic/candidate-match.util';
 import { classifyBookMetadata } from '../../../shared/bibliographic/category-classifier';
 import { hammingDistanceHex } from '../../../shared/bibliographic/cover-dhash.util';
-import { parseIncludedVolumeNumbers } from '../../../shared/bibliographic/integral.util';
+import { extractIncludedVolumesFromTitle } from '../../../shared/bibliographic/integral.util';
 import { isbnUtil } from '../../../shared/bibliographic/isbn.util';
 import {
   buildOmniboxSplitCandidates,
@@ -182,8 +182,13 @@ function toResolvedCandidate(rec: SourceCandidateRecord): ResolvedBookCandidate 
   if (!isbnUtil.isValidBookBarcode(rec.isbn13)) return null;
   if (!isLatinScriptLabel(rec.title)) return null;
 
-  const isIntegral = Boolean(rec.isIntegralHint) || EXPLICIT_INTEGRAL_TITLE_RE.test(`${rec.title} ${rec.subtitle ?? ''}`);
-  const incVols = isIntegral ? parseIncludedVolumeNumbers(`${rec.title} ${rec.subtitle ?? ''}`) : [];
+  const titleAndSub = `${rec.title} ${rec.subtitle ?? ''}`;
+  const titleVols = extractIncludedVolumesFromTitle(titleAndSub);
+  const isIntegral =
+    Boolean(rec.isIntegralHint) ||
+    EXPLICIT_INTEGRAL_TITLE_RE.test(titleAndSub) ||
+    (titleVols.length >= 2 && /\b(?:tomes?|actes?|vol\.?|volumes?|livres?|albums?)\b/i.test(titleAndSub));
+  const incVols = isIntegral ? titleVols : [];
   const edLabel = [rec.publisher, rec.publishYear ? `(${rec.publishYear})` : ''].filter(Boolean).join(' ').trim();
   const coverOptions: ResolvedBookCoverOption[] = rec.coverUrl
     ? [

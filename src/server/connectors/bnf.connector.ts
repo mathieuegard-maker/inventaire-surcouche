@@ -8,7 +8,7 @@ import {
 } from '../../shared/bibliographic/intermarc-parser';
 import {
   extractIncludedVolumesFromEditorialText,
-  parseIncludedVolumeNumbers
+  extractIncludedVolumesFromTitle
 } from '../../shared/bibliographic/integral.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
 import {
@@ -116,11 +116,16 @@ function toGraphWork(rec: ParsedMarcRecord): GraphSeriesWork {
     }
   }
   const volNum = /^\d+$/.test(volStr) ? parseInt(volStr, 10) : null;
-  const isIntegral = Boolean(rec.isIntegralHint) || /\b(?:int[ée]grale|coffret|omnibus|compendium)\b/i.test(`${rec.title ?? ''} ${rec.subtitle ?? ''}`);
+  const titleAndSub = `${rec.title ?? ''} ${rec.subtitle ?? ''}`;
+  const titleRangeVols = extractIncludedVolumesFromTitle(titleAndSub);
+  const isIntegral =
+    Boolean(rec.isIntegralHint) ||
+    /\b(?:int[ée]grale|coffret|omnibus|compendium)\b/i.test(titleAndSub) ||
+    (titleRangeVols.length >= 2 && /\b(?:tomes?|actes?|vol\.?|volumes?|livres?|albums?)\b/i.test(titleAndSub));
   const includedVolumes = isIntegral
     ? Array.from(
         new Set([
-          ...parseIncludedVolumeNumbers(`${rec.title ?? ''} ${rec.subtitle ?? ''}`),
+          ...titleRangeVols,
           ...extractIncludedVolumesFromEditorialText(`${rec.integralNotes ?? ''} ${rec.description ?? ''}`)
         ])
       )
@@ -412,7 +417,7 @@ export function createBnfConnector(http: HttpClient): BnfConnector {
         }
         if (!belongsToSeries) continue;
 
-        const titleVols = parseIncludedVolumeNumbers([rec.title, rec.subtitle ?? ''].join(' '));
+        const titleVols = extractIncludedVolumesFromTitle([rec.title, rec.subtitle ?? ''].join(' '));
         const notesVols = extractIncludedVolumesFromEditorialText(
           [rec.integralNotes ?? '', rec.description ?? ''].filter(Boolean).join(' ; ')
         );

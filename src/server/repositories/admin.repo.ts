@@ -338,6 +338,21 @@ export class AdminRepository {
     );
   }
 
+  listAllCatalogBooksForBackfill(): Array<{
+    id: string;
+    title: string;
+    is_integral: number;
+    included_volumes_json: string;
+    description: string | null;
+    locked_fields_json: string;
+  }> {
+    return this.db.all(
+      `SELECT id, title, is_integral, included_volumes_json, description, locked_fields_json
+       FROM books
+       ORDER BY id ASC`
+    );
+  }
+
   updateBookCreatorRoles(
     bookId: string,
     fields: { scriptwritersJson: string; illustratorsJson: string; coloristsJson: string; updatedAt: string }

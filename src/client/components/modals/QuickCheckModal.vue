@@ -17,6 +17,7 @@ import CameraBarcodeModal from './CameraBarcodeModal.vue';
 import UnknownIsbnModal from './UnknownIsbnModal.vue';
 import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
+import { formatIncludedVolumeNumbers } from '../../../shared/bibliographic/integral.util';
 import type { BookView, OwnershipStatus } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
 
@@ -41,12 +42,18 @@ const scannedIsbn = ref('');
 const resolvedBook = ref<BookView | null>(null);
 const resolveError = ref(false);
 
-const statusKind = computed<'lent' | 'owned' | 'covered' | 'wish' | 'none' | 'not_found'>(() => {
+const statusKind = computed<
+  'lent' | 'owned' | 'covered' | 'related_warning' | 'wish' | 'none' | 'not_found'
+>(() => {
   const book = resolvedBook.value;
   if (!book) return 'not_found';
   if (book.activeLoan) return 'lent';
   if (book.ownershipStatus === 'owned') return 'owned';
   if (book.ownedViaIntegral) return 'covered';
+  if (book.relatedOwnership?.kind === 'integral_volumes_owned' && book.relatedOwnership.isFullyCovered) {
+    return 'covered';
+  }
+  if (book.relatedOwnership) return 'related_warning';
   if (book.ownershipStatus === 'wish') return 'wish';
   return 'none';
 });
@@ -58,6 +65,7 @@ const statusBannerClass = computed(() => {
       return 'ds-banner--success';
     case 'lent':
     case 'wish':
+    case 'related_warning':
       return 'ds-banner--warning';
     case 'not_found':
       return 'ds-banner--danger';
@@ -76,9 +84,60 @@ const statusMessage = computed(() => {
   if (book.ownedViaIntegral) {
     return t('dashboard.quickCheckCovered', { title: book.ownedViaIntegral.title });
   }
+  const rel = book.relatedOwnership;
+  if (rel) {
+    if (rel.kind === 'integral_volumes_owned') {
+      const volsLabel = formatIncludedVolumeNumbers(rel.ownedVolumes ?? []) || (rel.ownedVolumes ?? []).join(', ');
+      if (rel.isFullyCovered) {
+        return t('dashboard.quickCheckIntegralAllOwned', { volumes: volsLabel });
+      }
+      return t('dashboard.quickCheckIntegralPartialOwned', {
+        owned: rel.ownedVolumes?.length ?? 0,
+        total: rel.totalIncludedVolumes ?? 0,
+        volumes: volsLabel
+      });
+    }
+    if (rel.kind === 'same_volume_other_edition') {
+      return t('dashboard.quickCheckSameVolumeOtherEdition', {
+        volume: rel.matchedVolumeLabel || '?',
+        title: rel.matchedBookTitle || ''
+      });
+    }
+    if (rel.kind === 'other_edition_in_franchise') {
+      return t('dashboard.quickCheckOtherFranchiseCut', {
+        series: rel.relatedSeriesName || book.seriesName || '',
+        count: rel.ownedCountInRelatedSeries ?? 0
+      });
+    }
+  }
   if (book.ownershipStatus === 'wish') return t('dashboard.quickCheckWished');
   return t('dashboard.quickCheckNotOwned');
 });
+
+const relatedNavigationTarget = computed<{ path: string; label: string } | null>(() => {
+  const rel = resolvedBook.value?.relatedOwnership;
+  if (!rel) return null;
+  if (rel.kind === 'same_volume_other_edition' && rel.matchedBookId) {
+    return {
+      path: `/book/${encodeURIComponent(rel.matchedBookId)}`,
+      label: t('book.openOwnedMatchBtn')
+    };
+  }
+  if (rel.kind === 'other_edition_in_franchise' && rel.relatedSeriesId) {
+    return {
+      path: `/series/${encodeURIComponent(rel.relatedSeriesId)}`,
+      label: t('book.openRelatedSeriesBtn')
+    };
+  }
+  return null;
+});
+
+function openRelatedTarget(): void {
+  const target = relatedNavigationTarget.value;
+  if (!target) return;
+  emit('close');
+  void router.push(target.path);
+}
 
 function resetState(): void {
   cameraOpen.value = false;
@@ -137,7 +196,10 @@ async function handleScannedIsbn(isbn13: string): Promise<void> {
       (b) => b.primaryIsbn13 === isbn13 || b.knownIsbns.includes(isbn13)
     ) ?? null;
 
-  if (localHit) {
+  if (
+    localHit &&
+    (localHit.ownershipStatus === 'owned' || Boolean(localHit.ownedViaIntegral) || uiStore.isOffline)
+  ) {
     resolvedBook.value = localHit;
     if (!uiStore.isOffline) {
       void libraryStore.logQuickCheckLocalHit({
@@ -159,7 +221,13 @@ async function handleScannedIsbn(isbn13: string): Promise<void> {
     if (preview) {
       // Vérifie aussi par identifiant d'œuvre au cas où l'utilisateur possède déjà une autre édition
       const byId = libraryStore.books.find((b) => b.id === preview.id) ?? null;
-      resolvedBook.value = byId ?? preview;
+      resolvedBook.value = byId
+        ? {
+            ...byId,
+            ownedViaIntegral: byId.ownedViaIntegral ?? preview.ownedViaIntegral,
+            relatedOwnership: preview.relatedOwnership ?? byId.relatedOwnership ?? null
+          }
+        : preview;
     } else {
       resolvedBook.value = null;
       resolveError.value = true;
@@ -286,7 +354,19 @@ function handleUnknownIsbnCreated(book: BookView): void {
       </div>
 
       <!-- Actions rapides si l'ouvrage existe mais n'est pas encore possédé -->
-      <div v-if="resolvedBook && statusKind === 'none'" class="quick-check-actions">
+      <div
+        v-if="resolvedBook && (statusKind === 'none' || statusKind === 'related_warning')"
+        class="quick-check-actions"
+      >
+        <button
+          v-if="relatedNavigationTarget"
+          type="button"
+          class="ds-btn"
+          @click="openRelatedTarget"
+        >
+          <ExternalLink :size="16" aria-hidden="true" />
+          {{ relatedNavigationTarget.label }}
+        </button>
         <button
           type="button"
           class="ds-btn ds-btn--primary"
@@ -297,6 +377,7 @@ function handleUnknownIsbnCreated(book: BookView): void {
           {{ t('dashboard.quickCheckAddOwned') }}
         </button>
         <button
+          v-if="resolvedBook.ownershipStatus === 'none'"
           type="button"
           class="ds-btn"
           :disabled="isSavingStatus"

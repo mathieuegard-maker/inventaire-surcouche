@@ -409,7 +409,10 @@ export class SearchService {
 
     const rawLocalBooks: BookView[] = local.books.map((bookRow) => {
       const libRow = this.libraryRepo.findLibraryBook(input.libraryId, bookRow.id);
-      return this.ingestionService.buildMergedBookView(bookRow, libRow);
+      const merged = this.ingestionService.buildMergedBookView(bookRow, libRow);
+      return this.ingestionService.enrichBookOwnershipContext(input.libraryId, bookRow, merged, {
+        libBook: libRow
+      });
     });
 
     // Trier : tomes unitaires en première intention, intégrales couvrantes juste après

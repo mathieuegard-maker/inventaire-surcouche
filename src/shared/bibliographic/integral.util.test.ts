@@ -3,9 +3,12 @@ import { describe, expect, it } from 'vitest';
 import {
   annotateIntegralCoverage,
   extractIncludedVolumesFromEditorialText,
+  extractIncludedVolumesFromTitle,
+  findOwnedVolumesCoveredByIntegral,
   formatIncludedVolumeNumbers,
   formatIntegralRangeLabel,
   parseIncludedVolumeNumbers,
+  parseRomanNumeral,
   type IntegralCheckBook
 } from './integral.util';
 
@@ -95,5 +98,92 @@ describe('integral.util', () => {
     expect(annotated[0].ownedViaIntegral).toBeNull();
     expect(annotated[1].ownedViaIntegral?.integralBookId).toBe('bk_int_1');
     expect(annotated[2].ownedViaIntegral).toBeNull();
+  });
+
+  it('gère les chiffres romains (I-III, IV-VI, X-XI-XII) dans parseIncludedVolumeNumbers et extractIncludedVolumesFromTitle', () => {
+    expect(parseRomanNumeral('I')).toBe(1);
+    expect(parseRomanNumeral('IV')).toBe(4);
+    expect(parseRomanNumeral('XII')).toBe(12);
+    expect(parseRomanNumeral('L')).toBeNull(); // évite "L'" élidé français
+    expect(parseRomanNumeral('IL')).toBeNull();
+
+    expect(parseIncludedVolumeNumbers('I-III')).toEqual(['1', '2', '3']);
+    expect(parseIncludedVolumeNumbers('X-XI-XII')).toEqual(['10', '11', '12']);
+    expect(parseIncludedVolumeNumbers('I, II, III')).toEqual(['1', '2', '3']);
+
+    expect(extractIncludedVolumesFromTitle('De cape et de crocs actes X-XI-XII')).toEqual(['10', '11', '12']);
+    expect(extractIncludedVolumesFromTitle("De cape et de crocs, actes I-III : l'intégrale")).toEqual([
+      '1',
+      '2',
+      '3'
+    ]);
+    expect(extractIncludedVolumesFromTitle('De cape et de crocs : actes IV-VI')).toEqual(['4', '5', '6']);
+    expect(extractIncludedVolumesFromTitle('De cape et de crocs : tomes 4 à 6')).toEqual(['4', '5', '6']);
+    expect(extractIncludedVolumesFromTitle("Les Vieux Fourneaux - L'intégrale T.1-3")).toEqual(['1', '2', '3']);
+    expect(extractIncludedVolumesFromTitle('Undertaker - Intégrale Tomes 1 & 2')).toEqual(['1', '2']);
+    expect(extractIncludedVolumesFromTitle('Fables Intégrale Tome 1 (1-3)')).toEqual(['1', '2', '3']);
+    expect(extractIncludedVolumesFromEditorialText('Réunit les actes X, XI et XII de la série.')).toEqual([
+      '10',
+      '11',
+      '12'
+    ]);
+  });
+
+  it('évite tout faux positif sur les chiffres isolés dans un titre brut (3 Adolf, 47 cordes, 100 houses, 14-18, Buck Danny 1)', () => {
+    expect(extractIncludedVolumesFromTitle("L'histoire des 3 Adolf")).toEqual([]);
+    expect(extractIncludedVolumesFromTitle("L'histoire des 3 Adolf - Intégrale")).toEqual([]);
+    expect(extractIncludedVolumesFromTitle('47 cordes - Tome 1')).toEqual([]);
+    expect(extractIncludedVolumesFromTitle('100 contemporary houses')).toEqual([]);
+    expect(extractIncludedVolumesFromTitle("Buck Danny, l'intégrale 1 (1946-1948)")).toEqual([]);
+    expect(extractIncludedVolumesFromTitle('14-18 - Tome 1 : Le petit soldat')).toEqual([]);
+    expect(extractIncludedVolumesFromTitle('14-18 - Intégrale')).toEqual([]);
+    expect(extractIncludedVolumesFromTitle('X-Men : Intégrale 1963-1964')).toEqual([]);
+    expect(extractIncludedVolumesFromTitle('Louis XIV - Intégrale')).toEqual([]);
+    expect(extractIncludedVolumesFromTitle('20th Century Boys - Perfect Edition 1')).toEqual([]);
+  });
+
+  it('calcule la couverture inverse : intégrale scannée dont les tomes unitaires sont déjà possédés', () => {
+    const integral: IntegralCheckBook = {
+      id: 'bk_dcc_int_4',
+      title: 'De cape et de crocs actes X-XI-XII',
+      seriesId: 'ser_dcc',
+      seriesName: 'De cape et de crocs',
+      volumeNumber: null,
+      volumeLabel: null,
+      isIntegral: true,
+      includedVolumes: ['10', '11', '12'],
+      ownershipStatus: 'none',
+      primaryIsbn13: '9782756086484',
+      ownedViaIntegral: null
+    };
+    const ownedUnitaries: IntegralCheckBook[] = [10, 11, 12].map((n) => ({
+      id: `bk_dcc_${n}`,
+      title: `Acte ${n}`,
+      seriesId: 'ser_dcc',
+      seriesName: 'De cape et de crocs',
+      volumeNumber: n,
+      volumeLabel: String(n),
+      isIntegral: false,
+      includedVolumes: [],
+      ownershipStatus: 'owned',
+      primaryIsbn13: `97827560000${n}`,
+      ownedViaIntegral: null
+    }));
+
+    const fullCov = findOwnedVolumesCoveredByIntegral(integral, ownedUnitaries);
+    expect(fullCov).toEqual({
+      kind: 'integral_volumes_owned',
+      ownedVolumes: ['10', '11', '12'],
+      totalIncludedVolumes: 3,
+      isFullyCovered: true
+    });
+
+    const partialCov = findOwnedVolumesCoveredByIntegral(integral, ownedUnitaries.slice(0, 2));
+    expect(partialCov).toEqual({
+      kind: 'integral_volumes_owned',
+      ownedVolumes: ['10', '11'],
+      totalIncludedVolumes: 3,
+      isFullyCovered: false
+    });
   });
 });

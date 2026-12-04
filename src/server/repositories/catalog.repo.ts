@@ -3,7 +3,12 @@
 
 import type { DatabaseAdapter } from '../db/database.adapter';
 import type { BookMainCategory, BookSourceOrigin } from '../../shared/types/domain.types';
-import { matchesAuthorName } from '../../shared/bibliographic/text-normalize.util';
+import {
+  extractFranchiseBaseName,
+  matchesAuthorName,
+  normalizeTextKey,
+  stripEditionCutSuffix
+} from '../../shared/bibliographic/text-normalize.util';
 
 export interface CoverRow {
   cover_key: string;
@@ -232,6 +237,102 @@ export class CatalogRepository {
       'UPDATE franchises SET wikidata_qid = COALESCE(wikidata_qid, ?), updated_at = ? WHERE id = ?',
       [wikidataQid, now, id]
     );
+  }
+
+  /**
+   * Infère une franchise existante pour une série (création utilisateur, renommage, découpage éditorial
+   * comme "Fables Nomad" -> franchise "Fables", ou "Album de Boule & Bill" -> franchise "Boule et Bill").
+   * Ne crée jamais de faux lien entre séries homonymes : vérifie la compatibilité d'auteurs lorsque disponibles.
+   */
+  inferFranchiseIdForSeries(input: {
+    seriesName: string;
+    authors?: string[];
+    sourceFranchiseIds?: Array<string | null | undefined>;
+  }): string | null {
+    // 1. Héritage direct si tous les ouvrages déplacés proviennent d'une seule franchise existante
+    const uniqueSourceFranchises = Array.from(
+      new Set((input.sourceFranchiseIds ?? []).filter((id): id is string => Boolean(id)))
+    );
+    if (uniqueSourceFranchises.length === 1) {
+      const inherited = this.findFranchiseById(uniqueSourceFranchises[0]);
+      if (inherited) return inherited.id;
+    }
+
+    const authors = (input.authors ?? []).filter((a) => a.trim().length > 0);
+    const { normalizedKey: baseKey } = extractFranchiseBaseName(input.seriesName);
+    const { normalizedKey: cutStrippedKey, editionTag } = stripEditionCutSuffix(input.seriesName);
+
+    const sharesAuthorsWithFranchise = (franchiseId: string): boolean => {
+      if (authors.length === 0) return true;
+      const cuts = this.findSeriesByFranchiseId(franchiseId);
+      const cutAuthors = cuts.flatMap((c) => parseJsonStringArray(c.primary_authors_json));
+      if (cutAuthors.length === 0) return true;
+      return cutAuthors.some((ca) => authors.some((ia) => matchesAuthorName(ca, ia)));
+    };
+
+    // 2. Correspondance exacte sur la clé de franchise (brute ou après retrait d'un suffixe de découpage ex. "Nomad", "Deluxe")
+    for (const key of Array.from(new Set([baseKey, cutStrippedKey].filter((k) => k.length >= 2)))) {
+      const found = this.findFranchiseByNormalizedKey(key);
+      if (found && sharesAuthorsWithFranchise(found.id)) {
+        return found.id;
+      }
+    }
+
+    // 3. Préfixe ou inclusion de nom de franchise + auteurs partagés (ex. "Album de Boule & Bill" -> "Boule et Bill")
+    const unifiedName = normalizeTextKey(input.seriesName.replace(/\s*&\s*/g, ' et '));
+    if (unifiedName.length >= 4 && (authors.length > 0 || editionTag)) {
+      const allFranchises = this.listAllFranchises();
+      let bestMatch: { id: string; keyLen: number } | null = null;
+      for (const fr of allFranchises) {
+        const frKey = fr.normalized_key;
+        if (!frKey || frKey.length < 4 || frKey === unifiedName) continue;
+        const padded = ` ${unifiedName} `;
+        const containsAsWords = padded.includes(` ${frKey} `);
+        if (!containsAsWords) continue;
+        // Exige soit des auteurs partagés confirmés, soit un suffixe éditorial explicite en fin de libellé
+        const cuts = this.findSeriesByFranchiseId(fr.id);
+        const cutAuthors = cuts.flatMap((c) => parseJsonStringArray(c.primary_authors_json));
+        const hasConfirmedSharedAuthor =
+          authors.length > 0 &&
+          cutAuthors.length > 0 &&
+          cutAuthors.some((ca) => authors.some((ia) => matchesAuthorName(ca, ia)));
+        if (hasConfirmedSharedAuthor || (editionTag && cutStrippedKey === frKey)) {
+          if (!bestMatch || frKey.length > bestMatch.keyLen) {
+            bestMatch = { id: fr.id, keyLen: frKey.length };
+          }
+        }
+      }
+      if (bestMatch) return bestMatch.id;
+    }
+
+    return null;
+  }
+
+  updateSeriesFranchiseId(seriesId: string, franchiseId: string, now: string): void {
+    this.db.run(
+      'UPDATE series SET franchise_id = COALESCE(franchise_id, ?), updated_at = ? WHERE id = ?',
+      [franchiseId, now, seriesId]
+    );
+  }
+
+  updateBookIntegralFieldsAutomatic(
+    bookId: string,
+    patch: { isIntegral: boolean; includedVolumes: string[]; now: string }
+  ): boolean {
+    const existing = this.findBookById(bookId);
+    if (!existing) return false;
+    const locked = new Set(parseJsonStringArray(existing.locked_fields_json));
+    if (locked.has('isIntegral') || locked.has('includedVolumes')) return false;
+    const nextIsIntegral = patch.isIntegral ? 1 : 0;
+    const nextIncludedJson = JSON.stringify(patch.isIntegral ? patch.includedVolumes : []);
+    if (existing.is_integral === nextIsIntegral && existing.included_volumes_json === nextIncludedJson) {
+      return false;
+    }
+    this.db.run(
+      'UPDATE books SET is_integral = ?, included_volumes_json = ?, updated_at = ? WHERE id = ?',
+      [nextIsIntegral, nextIncludedJson, patch.now, bookId]
+    );
+    return true;
   }
 
   // ==================== SERIES ====================

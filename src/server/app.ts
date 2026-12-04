@@ -272,6 +272,7 @@ export function createApp(options: CreateAppOptions) {
   const ingestionService = new IngestionService({
     catalogRepo,
     libraryRepo,
+    loanRepo,
     jobRepo,
     logRepo,
     comparisonService,

@@ -1,0 +1,766 @@
+// src/server/services/acquisition/related-ownership.test.ts
+// Tests d'intégration V2 (SQLite :memory:) :
+// 1. Intégrales bidirectionnelles (tome scanné -> intégrale possédée ET intégrale X-XI-XII scannée -> tomes unitaires possédés).
+// 2. Même tome possédé sous un autre titre / série renommée en Couche 3 (ex. Boule & Bill T.6).
+// 3. Autre découpage éditorial possédé dans la même franchise (ex. Fables T.10 vs Fables Nomad ; 3 Adolf 2 vol. vs 4 vol.).
+// 4. Zéro faux positif sur un tome manquant classique de même pagination (ex. Astérix T.3, Boule & Bill T.10).
+// 5. Maintenance idempotente `backfill_integrals_and_franchises` (dryRun + réel + respect strict Couche 2 locked_fields).
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createApp } from '../../app';
+import { loadServerConfig } from '../../config';
+import type { BibliographicConnectors } from '../../connectors/types';
+import { applySqlMigrations } from '../../db/migrator';
+import { SqliteDatabaseAdapter } from '../../db/sqlite.adapter';
+
+const MIGRATIONS_DIR = path.resolve(process.cwd(), 'migrations');
+
+function buildNoopConnectors(): BibliographicConnectors {
+  return {
+    bnf: {
+      async lookupByIsbn() {
+        return null;
+      },
+      async searchByEnsembleId() {
+        return [];
+      },
+      async searchByTitleAndAuthor() {
+        return [];
+      },
+      async sampleByCollectionName() {
+        return [];
+      },
+      async searchSeriesIntegrals() {
+        return [];
+      }
+    },
+    sudoc: {
+      async lookupByIsbn() {
+        return null;
+      }
+    },
+    inventaire: {
+      async lookupByIsbn() {
+        return null;
+      },
+      async fetchSeriesWorks() {
+        return [];
+      },
+      async searchByText() {
+        return [];
+      },
+      async fetchWorkEditions() {
+        return { isbn13s: [], coverUrls: [] };
+      }
+    },
+    wikidata: {
+      async lookupWorkByQid() {
+        return null;
+      },
+      async fetchSeriesWorksByQid() {
+        return [];
+      },
+      async searchSeriesQid() {
+        return null;
+      }
+    },
+    googleBooks: {
+      async lookupByIsbn() {
+        return null;
+      },
+      async searchByTitleAndAuthor() {
+        return [];
+      }
+    },
+    openLibrary: {
+      async lookupByIsbn() {
+        return null;
+      },
+      async searchByText() {
+        return [];
+      }
+    }
+  };
+}
+
+describe('v1.8.0 — Couverture intégrale bidirectionnelle, alertes éditions/franchises & backfill', () => {
+  let db: SqliteDatabaseAdapter;
+  let tmpCoversDir: string;
+
+  beforeEach(() => {
+    db = new SqliteDatabaseAdapter(':memory:');
+    applySqlMigrations(db, MIGRATIONS_DIR);
+    tmpCoversDir = fs.mkdtempSync(path.join(os.tmpdir(), 'biblio-related-'));
+  });
+
+  afterEach(() => {
+    db.close();
+    fs.rmSync(tmpCoversDir, { recursive: true, force: true });
+  });
+
+  function setupApp() {
+    const config = loadServerConfig({
+      NODE_ENV: 'test',
+      PORT: '3000',
+      DATABASE_PATH: ':memory:',
+      COVERS_DIR: tmpCoversDir,
+      JWT_SECRET: 'test-secret-related-ownership-32-chars!!',
+      ADMIN_EMAIL: 'admin@test.local',
+      CRON_ENABLED: 'false'
+    });
+    const ctx = createApp({ db, config, connectors: buildNoopConnectors() });
+    const now = new Date().toISOString();
+
+    const userId = 'usr_1';
+    const libraryId = 'lib_1';
+    ctx.repos.userRepo.createUser({
+      id: userId,
+      email: 'admin@test.local',
+      username: 'Mathieu',
+      passwordHash: 'hash',
+      isAdmin: true,
+      gdprAcceptedAt: now,
+      now
+    });
+    ctx.repos.libraryRepo.createLibrary({
+      id: libraryId,
+      name: 'Foyer Test',
+      ownerUserId: userId,
+      familyInviteCode: 'FAM-TEST-01',
+      friendShareToken: 'PUB-TEST-01',
+      now
+    });
+    ctx.repos.libraryRepo.addMember(libraryId, userId, 'owner', now);
+
+    return { ctx, user: { id: userId }, lib: { id: libraryId }, now };
+  }
+
+  it('détecte les 2 sens des intégrales (tome -> intégrale possédée ET intégrale actes X-XI-XII -> tomes unitaires possédés)', async () => {
+    const { ctx, user, lib, now } = setupApp();
+    const { catalogRepo, libraryRepo } = ctx.repos;
+
+    const fr = catalogRepo.createFranchise({
+      id: 'fr_dcc',
+      canonicalName: 'De cape et de crocs',
+      normalizedKey: 'de cape et de crocs',
+      wikidataQid: null,
+      now
+    });
+    const ser = catalogRepo.createSeries({
+      id: 'ser_dcc',
+      franchiseId: fr.id,
+      canonicalName: 'De cape et de crocs',
+      normalizedKey: 'de cape et de crocs',
+      editionSignature: '',
+      aliases: [],
+      primaryAuthors: ['Alain Ayroles', 'Jean-Luc Masbou'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+
+    // L'utilisateur possède les tomes 10, 11, 12 unitaires
+    for (const n of [10, 11, 12]) {
+      const bk = catalogRepo.upsertBookAutomatic({
+        id: `bk_dcc_${n}`,
+        workCanonicalId: `isbn:97827560000${n}`,
+        seriesId: ser.id,
+        title: `Acte ${n}`,
+        normalizedTitle: `acte ${n}`,
+        volumeNumber: n,
+        volumeLabel: String(n),
+        sortOrder: n,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Alain Ayroles', 'Jean-Luc Masbou'],
+        scriptwriters: ['Alain Ayroles'],
+        illustrators: ['Jean-Luc Masbou'],
+        publisher: 'Delcourt',
+        collectionName: null,
+        publishYear: '2012',
+        pageCount: 48,
+        description: null,
+        language: 'fr',
+        mainCategory: 'BD',
+        subgenres: [],
+        coverKey: null,
+        wikidataQid: null,
+        inventaireUri: null,
+        sourceOrigin: 'auto',
+        now
+      });
+      libraryRepo.upsertLibraryBookStatus({ libraryId: lib.id, bookId: bk.id, status: 'owned', now });
+    }
+
+    // Intégrale actes X-XI-XII initialement NON flaggée en base (cas exact prod avant backfill !)
+    const intBook = catalogRepo.upsertBookAutomatic({
+      id: 'bk_dcc_int_4',
+      workCanonicalId: 'isbn:9782756086484',
+      seriesId: ser.id,
+      title: 'De cape et de crocs actes X-XI-XII',
+      normalizedTitle: 'de cape et de crocs actes x xi xii',
+      volumeNumber: null,
+      volumeLabel: null,
+      sortOrder: null,
+      isHorsSerie: false,
+      isIntegral: false,
+      includedVolumes: [],
+      authors: ['Alain Ayroles', 'Jean-Luc Masbou'],
+      scriptwriters: ['Alain Ayroles'],
+      illustrators: ['Jean-Luc Masbou'],
+      publisher: 'Delcourt',
+      collectionName: null,
+      publishYear: '2016',
+      pageCount: 160,
+      description: null,
+      language: 'fr',
+      mainCategory: 'BD',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    catalogRepo.upsertBookEdition({
+      isbn13: '9782756086484',
+      bookId: intBook.id,
+      publisher: 'Delcourt',
+      collectionName: null,
+      publishYear: '2016',
+      pageCount: 160,
+      coverKey: null,
+      source: 'bnf',
+      now
+    });
+
+    // 1. Avant même le backfill, resolveIsbns détecte déjà 3/3 tomes possédés grâce au filet de sécurité !
+    const res1 = await ctx.services.ingestionService.resolveIsbns({
+      rawIsbns: ['9782756086484'],
+      channel: 'text_search',
+      action: 'preview',
+      userId: user.id,
+      libraryId: lib.id
+    });
+    expect(res1.results[0].book?.relatedOwnership).toEqual({
+      kind: 'integral_volumes_owned',
+      ownedVolumes: ['10', '11', '12'],
+      totalIncludedVolumes: 3,
+      isFullyCovered: true
+    });
+
+    // 2. Sens 1 : intégrale possédée T.1-3 couvre un tome 2 scanné via resolveIsbns !
+    const int13 = catalogRepo.upsertBookAutomatic({
+      id: 'bk_dcc_int_1',
+      workCanonicalId: 'isbn:9782840550001',
+      seriesId: ser.id,
+      title: "De cape et de crocs, actes I-III : l'intégrale",
+      normalizedTitle: 'de cape et de crocs actes i iii l integrale',
+      volumeNumber: null,
+      volumeLabel: 'Int. 1',
+      sortOrder: null,
+      isHorsSerie: false,
+      isIntegral: true,
+      includedVolumes: ['1', '2', '3'],
+      authors: ['Alain Ayroles'],
+      scriptwriters: [],
+      illustrators: [],
+      publisher: 'Delcourt',
+      collectionName: null,
+      publishYear: '2005',
+      pageCount: 144,
+      description: null,
+      language: 'fr',
+      mainCategory: 'BD',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    libraryRepo.upsertLibraryBookStatus({ libraryId: lib.id, bookId: int13.id, status: 'owned', now });
+
+    const vol2 = catalogRepo.upsertBookAutomatic({
+      id: 'bk_dcc_2',
+      workCanonicalId: 'isbn:9782840551454',
+      seriesId: ser.id,
+      title: 'Pavillon noir !',
+      normalizedTitle: 'pavillon noir',
+      volumeNumber: 2,
+      volumeLabel: '2',
+      sortOrder: 2,
+      isHorsSerie: false,
+      isIntegral: false,
+      includedVolumes: [],
+      authors: ['Alain Ayroles'],
+      scriptwriters: [],
+      illustrators: [],
+      publisher: 'Delcourt',
+      collectionName: null,
+      publishYear: '1997',
+      pageCount: 48,
+      description: null,
+      language: 'fr',
+      mainCategory: 'BD',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    catalogRepo.upsertBookEdition({
+      isbn13: '9782840551454',
+      bookId: vol2.id,
+      publisher: 'Delcourt',
+      collectionName: null,
+      publishYear: '1997',
+      pageCount: 48,
+      coverKey: null,
+      source: 'bnf',
+      now
+    });
+
+    const res2 = await ctx.services.ingestionService.resolveIsbns({
+      rawIsbns: ['9782840551454'],
+      channel: 'quick_check',
+      action: 'preview',
+      userId: user.id,
+      libraryId: lib.id
+    });
+    expect(res2.results[0].book?.ownedViaIntegral?.integralBookId).toBe('bk_dcc_int_1');
+    expect(res2.results[0].book?.relatedOwnership).toBeNull();
+  });
+
+  it('détecte même tome sous un autre titre (Boule & Bill T.6) sans faux positif sur T.10 manquant', async () => {
+    const { ctx, user, lib, now } = setupApp();
+    const { catalogRepo, libraryRepo } = ctx.repos;
+
+    const fr = catalogRepo.createFranchise({
+      id: 'fr_bb',
+      canonicalName: 'Boule et Bill',
+      normalizedKey: 'boule et bill',
+      wikidataQid: null,
+      now
+    });
+    const serMain = catalogRepo.createSeries({
+      id: 'ser_bb',
+      franchiseId: fr.id,
+      canonicalName: 'Boule et Bill',
+      normalizedKey: 'boule et bill',
+      editionSignature: '',
+      aliases: [],
+      primaryAuthors: ['Jean Roba'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+    const serUser = catalogRepo.createSeries({
+      id: 'ser_bb_user',
+      franchiseId: null, // Série créée manuellement par l'utilisateur
+      canonicalName: 'Album de Boule & Bill',
+      normalizedKey: 'album de boule bill',
+      editionSignature: '',
+      aliases: [],
+      primaryAuthors: ['Jean Roba'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+
+    // Tome 6 possédé ("Tu te rappelles, Bill ?") déplacé en Couche 3 vers ser_bb_user
+    const ownedT6 = catalogRepo.upsertBookAutomatic({
+      id: 'bk_bb_6_owned',
+      workCanonicalId: 'isbn:9782800141923',
+      seriesId: serMain.id,
+      title: 'Tu te rappelles, Bill ?',
+      normalizedTitle: 'tu te rappelles bill',
+      volumeNumber: 6,
+      volumeLabel: '6',
+      sortOrder: 6,
+      isHorsSerie: false,
+      isIntegral: false,
+      includedVolumes: [],
+      authors: ['Jean Roba'],
+      scriptwriters: [],
+      illustrators: ['Jean Roba'],
+      publisher: 'Dupuis',
+      collectionName: null,
+      publishYear: '1999',
+      pageCount: 48,
+      description: null,
+      language: 'fr',
+      mainCategory: 'BD',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    libraryRepo.upsertLibraryBookStatus({ libraryId: lib.id, bookId: ownedT6.id, status: 'owned', now });
+    libraryRepo.setLibraryBookOverrides(
+      lib.id,
+      ownedT6.id,
+      { seriesId: serUser.id, seriesName: serUser.canonical_name },
+      now
+    );
+
+    // Doublon catalogue T.6 ("60 gags de Boule et Bill", 1970)
+    const dupT6 = catalogRepo.upsertBookAutomatic({
+      id: 'bk_bb_6_dup',
+      workCanonicalId: 'isbn:9782800100357',
+      seriesId: serMain.id,
+      title: '60 gags de Boule et Bill',
+      normalizedTitle: '60 gags de boule et bill',
+      volumeNumber: 6,
+      volumeLabel: '6',
+      sortOrder: 6,
+      isHorsSerie: false,
+      isIntegral: false,
+      includedVolumes: [],
+      authors: ['Jean Roba'],
+      scriptwriters: [],
+      illustrators: ['Jean Roba'],
+      publisher: 'Dupuis',
+      collectionName: null,
+      publishYear: '1970',
+      pageCount: 48,
+      description: null,
+      language: 'fr',
+      mainCategory: 'BD',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    catalogRepo.upsertBookEdition({
+      isbn13: '9782800100357',
+      bookId: dupT6.id,
+      publisher: 'Dupuis',
+      collectionName: null,
+      publishYear: '1970',
+      pageCount: 48,
+      coverKey: null,
+      source: 'bnf',
+      now
+    });
+
+    // Tome 10 manquant (même format 48 p.) -> NE DOIT PAS déclencher de faux positif !
+    const missingT10 = catalogRepo.upsertBookAutomatic({
+      id: 'bk_bb_10',
+      workCanonicalId: 'isbn:9782800100395',
+      seriesId: serMain.id,
+      title: 'Bill, chien modèle',
+      normalizedTitle: 'bill chien modele',
+      volumeNumber: 10,
+      volumeLabel: '10',
+      sortOrder: 10,
+      isHorsSerie: false,
+      isIntegral: false,
+      includedVolumes: [],
+      authors: ['Jean Roba'],
+      scriptwriters: [],
+      illustrators: ['Jean Roba'],
+      publisher: 'Dupuis',
+      collectionName: null,
+      publishYear: '1974',
+      pageCount: 48,
+      description: null,
+      language: 'fr',
+      mainCategory: 'BD',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    catalogRepo.upsertBookEdition({
+      isbn13: '9782800100395',
+      bookId: missingT10.id,
+      publisher: 'Dupuis',
+      collectionName: null,
+      publishYear: '1974',
+      pageCount: 48,
+      coverKey: null,
+      source: 'bnf',
+      now
+    });
+
+    const resT6 = await ctx.services.ingestionService.resolveIsbns({
+      rawIsbns: ['9782800100357'],
+      channel: 'text_search',
+      action: 'preview',
+      userId: user.id,
+      libraryId: lib.id
+    });
+    expect(resT6.results[0].book?.relatedOwnership).toEqual({
+      kind: 'same_volume_other_edition',
+      matchedBookId: 'bk_bb_6_owned',
+      matchedBookTitle: 'Tu te rappelles, Bill ?',
+      matchedVolumeLabel: '6'
+    });
+
+    const resT10 = await ctx.services.ingestionService.resolveIsbns({
+      rawIsbns: ['9782800100395'],
+      channel: 'text_search',
+      action: 'preview',
+      userId: user.id,
+      libraryId: lib.id
+    });
+    expect(resT10.results[0].book?.relatedOwnership).toBeNull();
+  });
+
+  it('détecte autre découpage éditorial (Fables T.10 vs Fables Nomad ; 3 Adolf 2 vol. vs 4 vol.) et exécute backfill_integrals_and_franchises', async () => {
+    const { ctx, user, lib, now } = setupApp();
+    const { catalogRepo, libraryRepo } = ctx.repos;
+
+    // 1. Fables vs Fables Nomad (franchise_id NULL initialement sur Nomad)
+    const frFables = catalogRepo.createFranchise({
+      id: 'fr_fables',
+      canonicalName: 'Fables',
+      normalizedKey: 'fables',
+      wikidataQid: null,
+      now
+    });
+    const serFables = catalogRepo.createSeries({
+      id: 'ser_fables',
+      franchiseId: frFables.id,
+      canonicalName: 'Fables',
+      normalizedKey: 'fables',
+      editionSignature: '',
+      aliases: [],
+      primaryAuthors: ['Bill Willingham'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+    const serFablesNomad = catalogRepo.createSeries({
+      id: 'ser_fables_nomad',
+      franchiseId: null,
+      canonicalName: 'Fables Nomad',
+      normalizedKey: 'fables nomad',
+      editionSignature: '',
+      aliases: [],
+      primaryAuthors: ['Bill Willingham'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+
+    for (let i = 1; i <= 3; i++) {
+      const nb = catalogRepo.upsertBookAutomatic({
+        id: `bk_nomad_${i}`,
+        workCanonicalId: `isbn:979102682615${i}`,
+        seriesId: serFablesNomad.id,
+        title: `Fables Volume ${i}`,
+        normalizedTitle: `fables volume ${i}`,
+        volumeNumber: i,
+        volumeLabel: String(i),
+        sortOrder: i,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Bill Willingham'],
+        scriptwriters: ['Bill Willingham'],
+        illustrators: ['Mark Buckingham'],
+        publisher: 'Urban Comics',
+        collectionName: 'Urban Nomad',
+        publishYear: '2023',
+        pageCount: 560,
+        description: null,
+        language: 'fr',
+        mainCategory: 'Comics',
+        subgenres: [],
+        coverKey: null,
+        wikidataQid: null,
+        inventaireUri: null,
+        sourceOrigin: 'auto',
+        now
+      });
+      libraryRepo.upsertLibraryBookStatus({ libraryId: lib.id, bookId: nb.id, status: 'owned', now });
+    }
+
+    const fablesT10 = catalogRepo.upsertBookAutomatic({
+      id: 'bk_fables_10',
+      workCanonicalId: 'isbn:9782365772457',
+      seriesId: serFables.id,
+      title: "Les fils de l'Empire",
+      normalizedTitle: 'les fils de l empire',
+      volumeNumber: 10,
+      volumeLabel: '10',
+      sortOrder: 10,
+      isHorsSerie: false,
+      isIntegral: false,
+      includedVolumes: [],
+      authors: ['Bill Willingham'],
+      scriptwriters: ['Bill Willingham'],
+      illustrators: ['Mark Buckingham'],
+      publisher: 'Urban Comics',
+      collectionName: 'Vertigo Classiques',
+      publishYear: '2013',
+      pageCount: 205,
+      description: null,
+      language: 'fr',
+      mainCategory: 'Comics',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    catalogRepo.upsertBookEdition({
+      isbn13: '9782365772457',
+      bookId: fablesT10.id,
+      publisher: 'Urban Comics',
+      collectionName: 'Vertigo Classiques',
+      publishYear: '2013',
+      pageCount: 205,
+      coverKey: null,
+      source: 'bnf',
+      now
+    });
+
+    const resFables = await ctx.services.ingestionService.resolveIsbns({
+      rawIsbns: ['9782365772457'],
+      channel: 'text_search',
+      action: 'preview',
+      userId: user.id,
+      libraryId: lib.id
+    });
+    expect(resFables.results[0].book?.relatedOwnership).toEqual({
+      kind: 'other_edition_in_franchise',
+      relatedSeriesId: 'ser_fables_nomad',
+      relatedSeriesName: 'Fables Nomad',
+      ownedCountInRelatedSeries: 3
+    });
+
+    // 2. 3 Adolf : 2 vol. Delcourt-Tonkam (610p / 732p) avec faux included_volumes ["3"] vs 1 vol. Tonkam (287p)
+    const frAdolf = catalogRepo.createFranchise({
+      id: 'fr_adolf',
+      canonicalName: "L'histoire des 3 Adolf",
+      normalizedKey: 'l histoire des 3 adolf',
+      wikidataQid: null,
+      now
+    });
+    const serAdolf = catalogRepo.createSeries({
+      id: 'ser_adolf',
+      franchiseId: frAdolf.id,
+      canonicalName: "L'histoire des 3 Adolf",
+      normalizedKey: 'l histoire des 3 adolf',
+      editionSignature: '',
+      aliases: [],
+      primaryAuthors: ['Osamu Tezuka'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+    const adolfBig1 = catalogRepo.upsertBookAutomatic({
+      id: 'bk_adolf_big_1',
+      workCanonicalId: 'isbn:9782413005056',
+      seriesId: serAdolf.id,
+      title: "L'histoire des 3 Adolf",
+      normalizedTitle: 'l histoire des 3 adolf',
+      volumeNumber: 1,
+      volumeLabel: '1',
+      sortOrder: 1,
+      isHorsSerie: false,
+      isIntegral: true,
+      includedVolumes: ['3'], // Ancien bug à nettoyer par backfill !
+      authors: ['Osamu Tezuka'],
+      scriptwriters: [],
+      illustrators: [],
+      publisher: 'Delcourt-Tonkam',
+      collectionName: null,
+      publishYear: '2018',
+      pageCount: 610,
+      description: null,
+      language: 'fr',
+      mainCategory: 'Manga',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    libraryRepo.upsertLibraryBookStatus({ libraryId: lib.id, bookId: adolfBig1.id, status: 'owned', now });
+    libraryRepo.setLibraryBookOverrides(lib.id, adolfBig1.id, { isIntegral: false, includedVolumes: [] }, now);
+
+    const adolfSmall1 = catalogRepo.upsertBookAutomatic({
+      id: 'bk_adolf_small_1',
+      workCanonicalId: 'isbn:9782759501380',
+      seriesId: serAdolf.id,
+      title: "L'histoire des 3 Adolf",
+      normalizedTitle: 'l histoire des 3 adolf',
+      volumeNumber: 1,
+      volumeLabel: '1',
+      sortOrder: 1,
+      isHorsSerie: false,
+      isIntegral: false,
+      includedVolumes: [],
+      authors: ['Osamu Tezuka'],
+      scriptwriters: [],
+      illustrators: [],
+      publisher: 'Tonkam',
+      collectionName: null,
+      publishYear: '2008',
+      pageCount: 287,
+      description: null,
+      language: 'fr',
+      mainCategory: 'Manga',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    catalogRepo.upsertBookEdition({
+      isbn13: '9782759501380',
+      bookId: adolfSmall1.id,
+      publisher: 'Tonkam',
+      collectionName: null,
+      publishYear: '2008',
+      pageCount: 287,
+      coverKey: null,
+      source: 'bnf',
+      now
+    });
+
+    const resAdolf = await ctx.services.ingestionService.resolveIsbns({
+      rawIsbns: ['9782759501380'],
+      channel: 'text_search',
+      action: 'preview',
+      userId: user.id,
+      libraryId: lib.id
+    });
+    expect(resAdolf.results[0].book?.relatedOwnership).toEqual({
+      kind: 'other_edition_in_franchise',
+      relatedSeriesId: 'ser_adolf',
+      relatedSeriesName: "L'histoire des 3 Adolf",
+      ownedCountInRelatedSeries: 1
+    });
+
+    // 3. Test backfill_integrals_and_franchises (dryRun puis réel)
+    const dryReport = ctx.services.adminService.backfillIntegralsAndFranchises({ dryRun: true });
+    expect(dryReport.cleanedIncludedVolumes).toBe(1);
+    expect(dryReport.linkedFranchises).toBe(1);
+    expect(catalogRepo.findSeriesById('ser_fables_nomad')?.franchise_id).toBeNull();
+
+    const realReport = ctx.services.adminService.backfillIntegralsAndFranchises({ dryRun: false });
+    expect(realReport.cleanedIncludedVolumes).toBe(1);
+    expect(realReport.linkedFranchises).toBe(1);
+    expect(catalogRepo.findSeriesById('ser_fables_nomad')?.franchise_id).toBe('fr_fables');
+    expect(JSON.parse(catalogRepo.findBookById('bk_adolf_big_1')!.included_volumes_json)).toEqual([]);
+  });
+});

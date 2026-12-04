@@ -574,14 +574,35 @@ export class SeriesManagementService {
       if (existing) {
         targetSeries = existing;
       } else {
+        const sourceFranchises: string[] = [];
+        const sourceAuthors: string[] = [];
+        if (input.mergeEntireSourceSeriesId) {
+          const srcSer = this.catalogRepo.findSeriesById(input.mergeEntireSourceSeriesId);
+          if (srcSer?.franchise_id) sourceFranchises.push(srcSer.franchise_id);
+          sourceAuthors.push(...parseJsonArray(srcSer?.primary_authors_json));
+        }
+        for (const bid of input.bookIds.slice(0, 10)) {
+          const b = this.catalogRepo.findBookById(bid);
+          if (!b) continue;
+          sourceAuthors.push(...parseJsonArray(b.authors_json));
+          if (b.series_id) {
+            const s = this.catalogRepo.findSeriesById(b.series_id);
+            if (s?.franchise_id) sourceFranchises.push(s.franchise_id);
+          }
+        }
+        const inferredFranchiseId = this.catalogRepo.inferFranchiseIdForSeries({
+          seriesName: input.newSeriesName.trim(),
+          authors: Array.from(new Set(sourceAuthors)),
+          sourceFranchiseIds: sourceFranchises
+        });
         targetSeries = this.catalogRepo.createSeries({
           id: `ser_${crypto.randomBytes(6).toString('hex')}`,
-          franchiseId: null,
+          franchiseId: inferredFranchiseId,
           canonicalName: input.newSeriesName.trim(),
           normalizedKey: norm,
           editionSignature: '',
           aliases: [],
-          primaryAuthors: [],
+          primaryAuthors: Array.from(new Set(sourceAuthors)).slice(0, 6),
           wikidataQid: null,
           bnfEnsembleIds: [],
           now
@@ -727,14 +748,27 @@ export class SeriesManagementService {
       if (existing) {
         targetSeries = existing;
       } else {
+        const srcFranchises: string[] = [];
+        const srcAuthors: string[] = [];
+        for (const sid of uniqueSourceIds) {
+          const s = this.catalogRepo.findSeriesById(sid);
+          if (!s) continue;
+          if (s.franchise_id) srcFranchises.push(s.franchise_id);
+          srcAuthors.push(...parseJsonArray(s.primary_authors_json));
+        }
+        const inferredFranchiseId = this.catalogRepo.inferFranchiseIdForSeries({
+          seriesName: cleanName,
+          authors: Array.from(new Set(srcAuthors)),
+          sourceFranchiseIds: srcFranchises
+        });
         targetSeries = this.catalogRepo.createSeries({
           id: `ser_${crypto.randomBytes(6).toString('hex')}`,
-          franchiseId: null,
+          franchiseId: inferredFranchiseId,
           canonicalName: cleanName,
           normalizedKey: norm,
           editionSignature: '',
           aliases: [],
-          primaryAuthors: [],
+          primaryAuthors: Array.from(new Set(srcAuthors)).slice(0, 6),
           wikidataQid: null,
           bnfEnsembleIds: [],
           now

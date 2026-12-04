@@ -30,6 +30,7 @@ export const adminMaintenanceTaskSchema = z.enum([
   'purge_orphan_covers',
   'purge_logs',
   'backfill_creator_roles',
+  'backfill_integrals_and_franchises',
   'manual_book_matches'
 ]);
 
