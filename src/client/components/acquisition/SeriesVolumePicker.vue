@@ -84,10 +84,39 @@ function formatSeriesOptionMeta(opt: VoiceSeriesOption): string {
   return parts.join(' · ');
 }
 
-function resolveVolumeCoverSrc(vol: VoiceSeriesVolumeOption): string | null {
+function resolveVolumeCoverSrc(
+  vol: VoiceSeriesVolumeOption,
+  opt: VoiceSeriesOption | null = activeOption.value
+): string | null {
   if (vol.coverUrl?.startsWith('/api/covers/')) return vol.coverUrl;
-  if (vol.isbn13) return `/api/covers/preview/${encodeURIComponent(vol.isbn13)}`;
-  return vol.coverUrl ?? null;
+  const seriesName = opt?.canonicalName?.trim() || '';
+  const primaryAuthor = opt?.authors?.[0]?.trim() || '';
+  const distinctiveTitle = isDistinctiveVolTitle(vol, seriesName) ? vol.title.trim() : '';
+
+  if (vol.isbn13) {
+    const params = new URLSearchParams();
+    if (vol.fallbackIsbns && vol.fallbackIsbns.length > 0) {
+      params.set('alt', vol.fallbackIsbns.slice(0, 3).join(','));
+    }
+    if (distinctiveTitle) {
+      params.set('title', distinctiveTitle);
+      if (seriesName) params.set('series', seriesName);
+      if (primaryAuthor) params.set('author', primaryAuthor);
+    }
+    const qs = params.toString();
+    return `/api/covers/preview/${encodeURIComponent(vol.isbn13)}${qs ? `?${qs}` : ''}`;
+  }
+
+  if (vol.coverUrl) return vol.coverUrl;
+
+  if (distinctiveTitle) {
+    const params = new URLSearchParams({ title: distinctiveTitle });
+    if (seriesName) params.set('series', seriesName);
+    if (primaryAuthor) params.set('author', primaryAuthor);
+    return `/api/covers/preview-by-title?${params.toString()}`;
+  }
+
+  return null;
 }
 
 function resolveSeriesOptionCoverSrc(opt: VoiceSeriesOption | null): string | null {
@@ -95,11 +124,12 @@ function resolveSeriesOptionCoverSrc(opt: VoiceSeriesOption | null): string | nu
   if (opt.coverUrl?.startsWith('/api/covers/')) return opt.coverUrl;
   const repLocal = opt.volumes.find((v) => !v.isHorsSerie && v.coverUrl?.startsWith('/api/covers/'));
   if (repLocal?.coverUrl) return repLocal.coverUrl;
-  const repIsbn =
-    opt.volumes.find((v) => !v.isHorsSerie && Boolean(v.isbn13))?.isbn13 ??
-    opt.volumes.find((v) => Boolean(v.isbn13))?.isbn13 ??
+  const repVol =
+    opt.volumes.find((v) => !v.isHorsSerie && Boolean(v.isbn13)) ??
+    opt.volumes.find((v) => Boolean(v.isbn13)) ??
+    opt.volumes.find((v) => !v.isHorsSerie && isDistinctiveVolTitle(v, opt.canonicalName)) ??
     null;
-  if (repIsbn) return `/api/covers/preview/${encodeURIComponent(repIsbn)}`;
+  if (repVol) return resolveVolumeCoverSrc(repVol, opt);
   return opt.coverUrl ?? null;
 }
 

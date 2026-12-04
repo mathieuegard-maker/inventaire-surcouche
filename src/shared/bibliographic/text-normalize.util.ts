@@ -97,6 +97,36 @@ export function getLevenshteinDistance(a: string, b: string): number {
   return prev[s2.length];
 }
 
+function stemSimpleFrenchPlural(token: string): string {
+  if (token.length >= 4 && (token.endsWith('s') || token.endsWith('x'))) {
+    return token.slice(0, -1);
+  }
+  return token;
+}
+
+/**
+ * Variante de `tokenOverlapRatio` tolérante aux pluriels français simples (`s`/`x` final sur mots >= 4 lettres,
+ * ex. « La caste des meta baron » <-> « La caste des Méta-Barons », « Schtroumpf » <-> « Les Schtroumpfs »).
+ */
+export function seriesTokenOverlapRatio(needle: string, haystack: string): number {
+  const rawNeedle = normalizeTextKey(needle).split(' ').filter((tok) => tok.length >= 2);
+  const filteredNeedle = rawNeedle.filter((tok) => !STOP_WORDS.has(tok));
+  const needleTokens = filteredNeedle.length > 0 ? filteredNeedle : rawNeedle;
+  const hayList = normalizeTextKey(haystack).split(' ').filter((tok) => tok.length >= 2);
+  if (needleTokens.length === 0 || hayList.length === 0) return 0;
+
+  const hayTokens = new Set(hayList);
+  const hayStems = new Set(hayList.map(stemSimpleFrenchPlural));
+
+  let hits = 0;
+  for (const tok of needleTokens) {
+    if (hayTokens.has(tok) || (tok.length >= 4 && hayStems.has(stemSimpleFrenchPlural(tok)))) {
+      hits++;
+    }
+  }
+  return hits / needleTokens.length;
+}
+
 export function tokenOverlapRatio(needle: string, haystack: string): number {
   const rawNeedle = normalizeTextKey(needle).split(' ').filter((tok) => tok.length >= 2);
   const filteredNeedle = rawNeedle.filter((tok) => !STOP_WORDS.has(tok));
@@ -345,7 +375,7 @@ export function isCompatibleSeriesName(candidateSeries: string | undefined, winn
   const winBase = expandCommonTitleAbbreviations(extractFranchiseBaseName(cleanWin).normalizedKey);
   if (candBase && winBase && candBase === winBase) return true;
 
-  return tokenOverlapRatio(normCand, normWin) >= 0.7 && tokenOverlapRatio(normWin, normCand) >= 0.7;
+  return seriesTokenOverlapRatio(normCand, normWin) >= 0.7 && seriesTokenOverlapRatio(normWin, normCand) >= 0.7;
 }
 
 function matchesAuthorInitialsAndSurname(fullTokens: string[], shortTokens: string[]): boolean {

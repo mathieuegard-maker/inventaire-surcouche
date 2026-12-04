@@ -743,6 +743,8 @@ export interface VoiceSeriesVolumeOption {
   title: string;
   bookId?: string | null;
   isbn13?: string | null;
+  /** Autres ISBN-13 connus de ce même tome (triés du plus récent au plus ancien) pour le repli d'aperçu couverture. */
+  fallbackIsbns?: string[];
   coverUrl?: string | null;
   alreadyStatus: OwnershipStatus;
   isHorsSerie?: boolean;

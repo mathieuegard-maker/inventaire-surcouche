@@ -597,4 +597,373 @@ describe('Étage 1B — SeriesDiscoveryService (Tableau Comparatif inversé mult
       db.close();
     }
   });
+
+  it('court-circuite sur la série locale malgré une variante singulier/pluriel et priorise le tome possédé en cas de doublon T.1 (Méta-Barons)', async () => {
+    const { db, catalogRepo, libraryRepo } = setupDb();
+    try {
+      const now = new Date().toISOString();
+      db.run(
+        `INSERT INTO users (id, username, email, password_hash, is_admin, gdpr_accepted_at, created_at, updated_at)
+         VALUES ('usr_mb', 'MbUser', 'mb@test.fr', 'hash', 0, ?, ?, ?)`,
+        [now, now, now]
+      );
+      db.run(
+        `INSERT INTO libraries (id, name, owner_user_id, family_invite_code, friend_share_token, created_at, updated_at)
+         VALUES ('lib_test_mb', 'Foyer Test', 'usr_mb', 'INVMB', 'SHRMB', ?, ?)`,
+        [now, now]
+      );
+
+      const series = catalogRepo.createSeries({
+        id: 'ser_meta_barons',
+        franchiseId: null,
+        canonicalName: 'La caste des Méta-Barons',
+        normalizedKey: 'la caste des meta barons',
+        editionSignature: '',
+        aliases: [],
+        primaryAuthors: ['Alejandro Jodorowsky', 'Juan Giménez'],
+        wikidataQid: 'Q1214806',
+        bnfEnsembleIds: [],
+        now
+      });
+      catalogRepo.mergeSeriesMetadataAutomatic(series.id, { isCompleteExpanded: true, now });
+
+      // Insérer les clés de couvertures factices (contrainte FK books.cover_key -> covers.cover_key)
+      for (const covKey of ['cov_mb_1_gen', 'cov_mb_1_owned', 'cov_mb_2', 'cov_mb_3', 'cov_mb_4', 'cov_mb_5', 'cov_mb_6']) {
+        catalogRepo.upsertCover({
+          cover_key: covKey,
+          file_path: `${covKey}.webp`,
+          source_url: null,
+          mime_type: 'image/webp',
+          byte_size: 1024,
+          sha256: `sha_${covKey}`,
+          created_at: now,
+          last_referenced_at: now
+        });
+      }
+
+      // Doublon T.1 générique non possédé (trié AVANT "Othon" par ordre alphabétique : "L" < "O")
+      catalogRepo.upsertBookAutomatic({
+        id: 'bk_mb_t1_generic',
+        workCanonicalId: 'w_mb_1_gen',
+        title: 'La caste des Méta-Barons',
+        normalizedTitle: 'la caste des meta barons',
+        seriesId: series.id,
+        volumeNumber: 1,
+        volumeLabel: '1',
+        sortOrder: 1,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Alejandro Jodorowsky', 'Juan Giménez'],
+        scriptwriters: [],
+        illustrators: [],
+        colorists: [],
+        publisher: 'Les Humanoïdes associés',
+        collectionName: null,
+        publishYear: '1992',
+        pageCount: 64,
+        description: null,
+        language: 'fr',
+        mainCategory: 'BD',
+        subgenres: [],
+        wikidataQid: null,
+        inventaireUri: null,
+        coverKey: 'cov_mb_1_gen',
+        sourceOrigin: 'auto',
+        now
+      });
+
+      // Vrai T.1 distinctif POSSÉDÉ par le foyer
+      catalogRepo.upsertBookAutomatic({
+        id: 'bk_mb_t1_owned',
+        workCanonicalId: 'w_mb_1_owned',
+        title: 'Othon le trisaïeul',
+        normalizedTitle: 'othon le trisaieul',
+        seriesId: series.id,
+        volumeNumber: 1,
+        volumeLabel: '1',
+        sortOrder: 1,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Alejandro Jodorowsky', 'Juan Giménez'],
+        scriptwriters: [],
+        illustrators: [],
+        colorists: [],
+        publisher: 'Les Humanoïdes associés',
+        collectionName: null,
+        publishYear: '1992',
+        pageCount: 64,
+        description: null,
+        language: 'fr',
+        mainCategory: 'BD',
+        subgenres: [],
+        wikidataQid: null,
+        inventaireUri: null,
+        coverKey: 'cov_mb_1_owned',
+        sourceOrigin: 'auto',
+        now
+      });
+
+      libraryRepo.upsertLibraryBookStatus({
+        libraryId: 'lib_test_mb',
+        bookId: 'bk_mb_t1_owned',
+        status: 'owned',
+        now
+      });
+
+      for (let v = 2; v <= 6; v++) {
+        catalogRepo.upsertBookAutomatic({
+          id: `bk_mb_t${v}`,
+          workCanonicalId: `w_mb_${v}`,
+          title: `Tome distinctif ${v}`,
+          normalizedTitle: `tome distinctif ${v}`,
+          seriesId: series.id,
+          volumeNumber: v,
+          volumeLabel: String(v),
+          sortOrder: v,
+          isHorsSerie: false,
+          isIntegral: false,
+          includedVolumes: [],
+          authors: ['Alejandro Jodorowsky', 'Juan Giménez'],
+          scriptwriters: [],
+          illustrators: [],
+          colorists: [],
+          publisher: 'Les Humanoïdes associés',
+          collectionName: null,
+          publishYear: String(1992 + v),
+          pageCount: 64,
+          description: null,
+          language: 'fr',
+          mainCategory: 'BD',
+          subgenres: [],
+          wikidataQid: null,
+          inventaireUri: null,
+          coverKey: `cov_mb_${v}`,
+          sourceOrigin: 'auto',
+          now
+        });
+      }
+
+      let externalCalled = false;
+      const connectors = makeEmptyConnectors({
+        wikidata: {
+          ...makeEmptyConnectors().wikidata,
+          async searchSeriesQids() {
+            externalCalled = true;
+            return ['Q1214806'];
+          }
+        }
+      });
+
+      const discovery = new SeriesDiscoveryService({ connectors, catalogRepo, libraryRepo });
+      const res = await discovery.discoverSeries({
+        seriesName: 'La caste des meta baron',
+        libraryId: 'lib_test_mb'
+      });
+
+      expect(res.skippedExternalNetwork).toBe(true);
+      expect(externalCalled).toBe(false);
+      expect(res.options).toHaveLength(1);
+      expect(res.options[0].seriesId).toBe('ser_meta_barons');
+      const t1 = res.options[0].volumes.find((v) => v.volumeNumber === 1);
+      expect(t1?.bookId).toBe('bk_mb_t1_owned');
+      expect(t1?.title).toBe('Othon le trisaïeul');
+      expect(t1?.alreadyStatus).toBe('owned');
+      expect(t1?.coverUrl).toBe('/api/covers/cov_mb_1_owned');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('ne classe pas en prose un squelette Wikidata sans métadonnées et réconcilie ses tomes avec les BD locales', async () => {
+    const { db, catalogRepo, libraryRepo } = setupDb();
+    try {
+      const now = new Date().toISOString();
+      db.run(
+        `INSERT INTO users (id, username, email, password_hash, is_admin, gdpr_accepted_at, created_at, updated_at)
+         VALUES ('usr_wd', 'WdUser', 'wd@test.fr', 'hash', 0, ?, ?, ?)`,
+        [now, now, now]
+      );
+      db.run(
+        `INSERT INTO libraries (id, name, owner_user_id, family_invite_code, friend_share_token, created_at, updated_at)
+         VALUES ('lib_test_wd', 'Foyer WD', 'usr_wd', 'INVWD', 'SHRWD', ?, ?)`,
+        [now, now]
+      );
+
+      const series = catalogRepo.createSeries({
+        id: 'ser_mb_partial',
+        franchiseId: null,
+        canonicalName: 'La caste des Méta-Barons',
+        normalizedKey: 'la caste des meta barons',
+        editionSignature: '',
+        aliases: [],
+        primaryAuthors: ['Alejandro Jodorowsky'],
+        wikidataQid: null,
+        bnfEnsembleIds: [],
+        now
+      });
+      catalogRepo.upsertCover({
+        cover_key: 'cov_othon_local',
+        file_path: 'cov_othon_local.webp',
+        source_url: null,
+        mime_type: 'image/webp',
+        byte_size: 1024,
+        sha256: 'sha_cov_othon_local',
+        created_at: now,
+        last_referenced_at: now
+      });
+
+      // Série locale volontairement non étendue (1 seul tome) -> force l'interrogation Wikidata
+      catalogRepo.upsertBookAutomatic({
+        id: 'bk_mb_local_1',
+        workCanonicalId: 'w_mb_loc_1',
+        title: 'Othon le trisaïeul',
+        normalizedTitle: 'othon le trisaieul',
+        seriesId: series.id,
+        volumeNumber: 1,
+        volumeLabel: '1',
+        sortOrder: 1,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Alejandro Jodorowsky'],
+        scriptwriters: [],
+        illustrators: [],
+        colorists: [],
+        publisher: 'Les Humanoïdes associés',
+        collectionName: null,
+        publishYear: '1992',
+        pageCount: 64,
+        description: null,
+        language: 'fr',
+        mainCategory: 'BD',
+        subgenres: [],
+        wikidataQid: null,
+        inventaireUri: null,
+        coverKey: 'cov_othon_local',
+        sourceOrigin: 'auto',
+        now
+      });
+      libraryRepo.upsertLibraryBookStatus({
+        libraryId: 'lib_test_wd',
+        bookId: 'bk_mb_local_1',
+        status: 'owned',
+        now
+      });
+
+      const wdWorks: GraphSeriesWork[] = [
+        { title: 'Othon le trisaïeul', volumeNumber: 1, volumeLabel: '1', authors: [], isbn13s: [], source: 'wikidata' },
+        { title: 'Honorata la trisaïeule', volumeNumber: 2, volumeLabel: '2', authors: [], isbn13s: [], source: 'wikidata' },
+        { title: 'Aghnar le bisaïeul', volumeNumber: 3, volumeLabel: '3', authors: [], isbn13s: [], source: 'wikidata' }
+      ];
+
+      const connectors = makeEmptyConnectors({
+        wikidata: {
+          ...makeEmptyConnectors().wikidata,
+          async searchSeriesQids() {
+            return ['Q1214806'];
+          },
+          async fetchSeriesWorksByQid() {
+            return wdWorks;
+          }
+        }
+      });
+
+      const discovery = new SeriesDiscoveryService({ connectors, catalogRepo, libraryRepo });
+      const res = await discovery.discoverSeries({
+        seriesName: 'La caste des Méta-Barons',
+        libraryId: 'lib_test_wd'
+      });
+
+      const wdOpt = res.options.find((o) => o.source === 'wikidata');
+      expect(wdOpt).toBeDefined();
+      expect(wdOpt!.mediaFamily).toBe('neutral');
+      const t1 = wdOpt!.volumes.find((v) => v.volumeNumber === 1);
+      expect(t1?.bookId).toBe('bk_mb_local_1');
+      expect(t1?.alreadyStatus).toBe('owned');
+      expect(t1?.coverUrl).toBe('/api/covers/cov_othon_local');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('priorise l’ISBN de l’édition la plus récente et expose les anciens ISBNs dans fallbackIsbns (Valérian)', async () => {
+    const { db, catalogRepo } = setupDb();
+    try {
+      const bnfWorks: GraphSeriesWork[] = [
+        {
+          title: 'La Cité des eaux mouvantes',
+          volumeNumber: 1,
+          volumeLabel: '1',
+          authors: ['Pierre Christin', 'Jean-Claude Mézières'],
+          isbn13s: ['9782205031508'],
+          publisher: 'Dargaud',
+          publishYear: '1985',
+          pageCount: 48,
+          contentKind: 'illustrated',
+          isIntegral: false,
+          source: 'bnf'
+        },
+        {
+          title: 'La Cité des eaux mouvantes',
+          volumeNumber: 1,
+          volumeLabel: '1',
+          authors: ['Pierre Christin', 'Jean-Claude Mézières'],
+          isbn13s: ['9782205067583'],
+          publisher: 'Dargaud',
+          publishYear: '2011',
+          pageCount: 48,
+          contentKind: 'illustrated',
+          isIntegral: false,
+          source: 'bnf'
+        },
+        {
+          title: 'La Cité des eaux mouvantes',
+          volumeNumber: 1,
+          volumeLabel: '1',
+          authors: ['Pierre Christin', 'Jean-Claude Mézières'],
+          isbn13s: ['9782266022248'],
+          publisher: 'Dargaud',
+          publishYear: '1989',
+          pageCount: 48,
+          contentKind: 'illustrated',
+          isIntegral: false,
+          source: 'bnf'
+        },
+        {
+          title: 'L’Empire des mille planètes',
+          volumeNumber: 2,
+          volumeLabel: '2',
+          authors: ['Pierre Christin', 'Jean-Claude Mézières'],
+          isbn13s: ['9782205046229'],
+          publisher: 'Dargaud',
+          publishYear: '2000',
+          pageCount: 48,
+          contentKind: 'illustrated',
+          isIntegral: false,
+          source: 'bnf'
+        }
+      ];
+
+      const connectors = makeEmptyConnectors({
+        bnf: {
+          ...makeEmptyConnectors().bnf,
+          async searchBySeriesName() {
+            return { works: bnfWorks, discoveredEnsembleIds: [] };
+          }
+        }
+      });
+
+      const discovery = new SeriesDiscoveryService({ connectors, catalogRepo });
+      const res = await discovery.discoverSeries({ seriesName: 'Valérian' });
+
+      expect(res.options).toHaveLength(1);
+      const t1 = res.options[0].volumes.find((v) => v.volumeNumber === 1);
+      expect(t1?.isbn13).toBe('9782205067583');
+      expect(t1?.fallbackIsbns).toEqual(['9782266022248', '9782205031508']);
+    } finally {
+      db.close();
+    }
+  });
 });

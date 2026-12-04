@@ -6,6 +6,7 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { z } from 'zod';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
+import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { JobRepository } from '../repositories/job.repo';
 import type { CoverService } from '../services/cover.service';
@@ -26,6 +27,57 @@ const importCoverUrlSchema = z.object({
 const PREVIEW_CACHE_TTL_HIT_MS = 7 * 24 * 60 * 60 * 1000;
 const PREVIEW_CACHE_TTL_MISS_MS = 24 * 60 * 60 * 1000;
 const MAX_CONCURRENT_PREVIEW_FETCHES = 4;
+const MAX_ALT_PREVIEW_ISBNS = 3;
+
+interface PreviewCachePayload {
+  coverKey: string | null;
+  triedTitle?: boolean;
+}
+
+interface PreviewTitleQuery {
+  searchTerm: string;
+  expectedTitle: string;
+  cacheKey: string;
+}
+
+function parseFallbackIsbns(rawAlt: string | undefined, primaryIsbn: string): string[] {
+  if (!rawAlt) return [];
+  const out: string[] = [];
+  const seen = new Set<string>([primaryIsbn]);
+  for (const part of rawAlt.split(',')) {
+    const clean = isbnUtil.normalizeToIsbn13(part.trim());
+    if (!clean || !isbnUtil.isValidBookBarcode(clean) || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= MAX_ALT_PREVIEW_ISBNS) break;
+  }
+  return out;
+}
+
+function buildPreviewTitleQuery(
+  rawTitle?: string,
+  rawSeries?: string,
+  rawAuthor?: string
+): PreviewTitleQuery | null {
+  const title = (rawTitle ?? '').trim().slice(0, 160);
+  const series = (rawSeries ?? '').trim().slice(0, 120);
+  const author = (rawAuthor ?? '').trim().slice(0, 120);
+  const normTitle = normalizeTextKey(title);
+  if (normTitle.length < 2) return null;
+
+  const normSeries = normalizeTextKey(series);
+  const includeSeries = Boolean(normSeries && !normTitle.includes(normSeries));
+  const searchTerm = [includeSeries ? series : '', title, author].filter(Boolean).join(' ').trim();
+  const expectedTitle = includeSeries ? `${series} ${title}`.trim() : title;
+  const cacheNorm = normalizeTextKey(`${includeSeries ? series : ''} ${title} ${author}`).slice(0, 120);
+  if (!searchTerm || !cacheNorm) return null;
+
+  return {
+    searchTerm,
+    expectedTitle,
+    cacheKey: `cover_preview_title:${cacheNorm}`
+  };
+}
 
 export function createCoversRoutes(deps: {
   coverService: CoverService;
@@ -37,8 +89,9 @@ export function createCoversRoutes(deps: {
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
 
-  // Sémaphore simple + déduplication en vol pour l'aperçu couverture par ISBN-13 (ex. grille Dictée vocale)
+  // Sémaphore simple + déduplication en vol pour l'aperçu couverture par ISBN-13 / titre (ex. grille Dictée & Recherche)
   const inFlightPreviews = new Map<string, Promise<string | null>>();
+  const inFlightTitlePreviews = new Map<string, Promise<string | null>>();
   let activePreviewFetches = 0;
   const previewWaitQueue: Array<() => void> = [];
 
@@ -87,7 +140,79 @@ export function createCoversRoutes(deps: {
     }
   });
 
-  // Aperçu couverture WebP à la demande pour un ISBN-13 (utilisé par la grille de tomes & éditions en Dictée vocale)
+  const servePreviewCoverKey = async (key: string) => {
+    const binary = await deps.coverService.readCoverBinary(key);
+    if (!binary) return null;
+    return new Response(new Uint8Array(binary.buffer), {
+      status: 200,
+      headers: {
+        'Content-Type': binary.mimeType,
+        'Cache-Control': 'private, max-age=86400',
+        'X-Content-Type-Options': 'nosniff'
+      }
+    });
+  };
+
+  const resolveTitleFallbackCoverKey = async (titleQuery: PreviewTitleQuery): Promise<string | null> => {
+    const nowIso = new Date().toISOString();
+    const cachedTitle = deps.jobRepo?.getExternalCache<PreviewCachePayload>(titleQuery.cacheKey, nowIso);
+    if (cachedTitle) {
+      return cachedTitle.coverKey ?? null;
+    }
+
+    let pendingTitle = inFlightTitlePreviews.get(titleQuery.cacheKey);
+    if (!pendingTitle) {
+      pendingTitle = (async () => {
+        const stored = await deps.coverService
+          .resolveBestCoverFromCascade({
+            title: titleQuery.searchTerm,
+            expectedTitle: titleQuery.expectedTitle,
+            skipTitleFallback: false
+          })
+          .catch(() => null);
+        const resolvedKey = stored?.coverKey ?? null;
+        const expiresAt = new Date(
+          Date.now() + (resolvedKey ? PREVIEW_CACHE_TTL_HIT_MS : PREVIEW_CACHE_TTL_MISS_MS)
+        ).toISOString();
+        deps.jobRepo?.setExternalCache(
+          titleQuery.cacheKey,
+          'cover_preview',
+          { coverKey: resolvedKey, triedTitle: true } satisfies PreviewCachePayload,
+          expiresAt
+        );
+        return resolvedKey;
+      })().finally(() => {
+        inFlightTitlePreviews.delete(titleQuery.cacheKey);
+      });
+      inFlightTitlePreviews.set(titleQuery.cacheKey, pendingTitle);
+    }
+
+    return pendingTitle;
+  };
+
+  // Aperçu couverture WebP à la demande par titre/série/auteur (pour les tomes externes sans ISBN, ex. BnF/Wikidata)
+  router.get('/preview-by-title', deps.requireAuth, coverPreviewLimiter, async (c) => {
+    const titleQuery = buildPreviewTitleQuery(
+      c.req.query('title'),
+      c.req.query('series'),
+      c.req.query('author')
+    );
+    if (!titleQuery) {
+      throw new AppError(400, 'INVALID_PREVIEW_QUERY', 'Titre requis pour l’aperçu couverture.');
+    }
+
+    const coverKey = await resolveTitleFallbackCoverKey(titleQuery);
+    if (!coverKey) {
+      throw new AppError(404, 'COVER_NOT_FOUND', 'Couverture introuvable.');
+    }
+    const resp = await servePreviewCoverKey(coverKey);
+    if (!resp) {
+      throw new AppError(404, 'COVER_NOT_FOUND', 'Couverture introuvable.');
+    }
+    return resp;
+  });
+
+  // Aperçu couverture WebP à la demande pour un ISBN-13 (accepte `?alt=isbn2,isbn3&title=...&series=...&author=...`)
   router.get('/preview/:isbn13', deps.requireAuth, coverPreviewLimiter, async (c) => {
     const rawIsbn = c.req.param('isbn13');
     const isbn13 = isbnUtil.normalizeToIsbn13(rawIsbn);
@@ -95,70 +220,110 @@ export function createCoversRoutes(deps: {
       throw new AppError(400, 'INVALID_ISBN', 'ISBN-13 invalide.');
     }
 
-    const serveCoverKey = async (key: string) => {
-      const binary = await deps.coverService.readCoverBinary(key);
-      if (!binary) return null;
-      return new Response(new Uint8Array(binary.buffer), {
-        status: 200,
-        headers: {
-          'Content-Type': binary.mimeType,
-          'Cache-Control': 'private, max-age=86400',
-          'X-Content-Type-Options': 'nosniff'
-        }
-      });
-    };
+    const altIsbns = parseFallbackIsbns(c.req.query('alt'), isbn13);
+    const candidateIsbns = [isbn13, ...altIsbns];
+    const titleQuery = buildPreviewTitleQuery(
+      c.req.query('title'),
+      c.req.query('series'),
+      c.req.query('author')
+    );
 
-    // 1. Voie instantanée Catalogue Central local (0 ms, 0 appel réseau)
+    // 1. Voie instantanée Catalogue Central local sur l'ISBN principal puis ses éditions sœurs (0 ms, 0 appel réseau)
     if (deps.catalogRepo) {
-      const localBook = deps.catalogRepo.findBookByIsbn13(isbn13);
-      if (localBook) {
+      for (const candIsbn of candidateIsbns) {
+        const localBook = deps.catalogRepo.findBookByIsbn13(candIsbn);
+        if (!localBook) continue;
         const editions = deps.catalogRepo.listEditionsByBookId(localBook.id);
-        const exactEd = editions.find((e) => e.isbn13 === isbn13 && e.cover_key);
+        const exactEd = editions.find((e) => e.isbn13 === candIsbn && e.cover_key);
         const key = exactEd?.cover_key || localBook.cover_key;
         if (key) {
-          const resp = await serveCoverKey(key);
+          const resp = await servePreviewCoverKey(key);
           if (resp) return resp;
         }
       }
     }
 
-    // 2. Voie instantanée cache disque/SQLite `external_cache`
-    const cacheKey = `cover_preview:${isbn13}`;
+    // 2. Voie instantanée cache SQLite `external_cache` (hit sur n'importe quel ISBN candidat, ou miss déjà complet)
     const nowIso = new Date().toISOString();
-    const cached = deps.jobRepo?.getExternalCache<{ coverKey: string | null }>(cacheKey, nowIso);
-    if (cached) {
-      if (!cached.coverKey) {
-        throw new AppError(404, 'COVER_NOT_FOUND', 'Couverture introuvable.');
+    const uncachedIsbns: string[] = [];
+    let primaryCached: PreviewCachePayload | null = null;
+    for (const candIsbn of candidateIsbns) {
+      const cached = deps.jobRepo?.getExternalCache<PreviewCachePayload>(`cover_preview:${candIsbn}`, nowIso) ?? null;
+      if (candIsbn === isbn13) primaryCached = cached;
+      if (cached?.coverKey) {
+        const resp = await servePreviewCoverKey(cached.coverKey);
+        if (resp) return resp;
+        uncachedIsbns.push(candIsbn);
+      } else if (!cached) {
+        uncachedIsbns.push(candIsbn);
       }
-      const resp = await serveCoverKey(cached.coverKey);
-      if (resp) return resp;
     }
 
-    // 3. Résolution cascade bornée (max 4 en parallèle, dédupliquée par ISBN-13)
-    let pending = inFlightPreviews.get(isbn13);
-    if (!pending) {
-      pending = withPreviewSlot(async () => {
-        const stored = await deps.coverService
-          .resolveBestCoverFromCascade({ isbn13, skipTitleFallback: true })
-          .catch(() => null);
-        const resolvedKey = stored?.coverKey ?? null;
-        const expiresAt = new Date(
-          Date.now() + (resolvedKey ? PREVIEW_CACHE_TTL_HIT_MS : PREVIEW_CACHE_TTL_MISS_MS)
-        ).toISOString();
-        deps.jobRepo?.setExternalCache(cacheKey, 'cover_preview', { coverKey: resolvedKey }, expiresAt);
-        return resolvedKey;
-      }).finally(() => {
-        inFlightPreviews.delete(isbn13);
-      });
-      inFlightPreviews.set(isbn13, pending);
+    if (uncachedIsbns.length === 0 && (!titleQuery || primaryCached?.triedTitle)) {
+      throw new AppError(404, 'COVER_NOT_FOUND', 'Couverture introuvable.');
     }
 
-    const coverKey = await pending;
+    // 3. Résolution CDN ISBN bornée (max 4 en parallèle, dédupliquée par ISBN-13)
+    let coverKey: string | null = null;
+    for (const candIsbn of uncachedIsbns) {
+      let pending = inFlightPreviews.get(candIsbn);
+      if (!pending) {
+        pending = withPreviewSlot(async () => {
+          const stored = await deps.coverService
+            .resolveBestCoverFromCascade({ isbn13: candIsbn, skipTitleFallback: true })
+            .catch(() => null);
+          const resolvedKey = stored?.coverKey ?? null;
+          const expiresAt = new Date(
+            Date.now() + (resolvedKey ? PREVIEW_CACHE_TTL_HIT_MS : PREVIEW_CACHE_TTL_MISS_MS)
+          ).toISOString();
+          deps.jobRepo?.setExternalCache(
+            `cover_preview:${candIsbn}`,
+            'cover_preview',
+            { coverKey: resolvedKey, triedTitle: false } satisfies PreviewCachePayload,
+            expiresAt
+          );
+          return resolvedKey;
+        }).finally(() => {
+          inFlightPreviews.delete(candIsbn);
+        });
+        inFlightPreviews.set(candIsbn, pending);
+      }
+
+      const foundKey = await pending;
+      if (foundKey) {
+        coverKey = foundKey;
+        if (candIsbn !== isbn13) {
+          const hitExp = new Date(Date.now() + PREVIEW_CACHE_TTL_HIT_MS).toISOString();
+          deps.jobRepo?.setExternalCache(
+            `cover_preview:${isbn13}`,
+            'cover_preview',
+            { coverKey: foundKey, triedTitle: false } satisfies PreviewCachePayload,
+            hitExp
+          );
+        }
+        break;
+      }
+    }
+
+    // 4. Repli titre/auteur Apple Books FR hors sémaphore CDN (n'entrave jamais les CDN rapides des autres tomes)
+    if (!coverKey && titleQuery) {
+      coverKey = await resolveTitleFallbackCoverKey(titleQuery);
+      const exp = new Date(
+        Date.now() + (coverKey ? PREVIEW_CACHE_TTL_HIT_MS : PREVIEW_CACHE_TTL_MISS_MS)
+      ).toISOString();
+      deps.jobRepo?.setExternalCache(
+        `cover_preview:${isbn13}`,
+        'cover_preview',
+        { coverKey, triedTitle: true } satisfies PreviewCachePayload,
+        exp
+      );
+    }
+
     if (!coverKey) {
       throw new AppError(404, 'COVER_NOT_FOUND', 'Couverture introuvable.');
     }
 
-    const resp = await serveCoverKey(coverKey);
+    const resp = await servePreviewCoverKey(coverKey);
     if (!resp) {
       throw new AppError(404, 'COVER_NOT_FOUND', 'Couverture introuvable.');
     }

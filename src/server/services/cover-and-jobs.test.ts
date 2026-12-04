@@ -223,6 +223,44 @@ describe('Jalon 2 — Couvertures WebP disque, Jobs Serveur & Routes Acquisition
     expect(okPreview.status).toBe(200);
     expect(okPreview.headers.get('content-type')).toBe('image/webp');
     expect(okPreview.headers.get('cache-control')).toContain('private');
+
+    // 6. Repli `?alt=` sur un second ISBN déjà résolu en local lorsque l'ISBN principal n'a pas de visuel
+    const altPreview = await appCtx.app.request('/api/covers/preview/9782205031508?alt=9782203001015', {
+      headers: { cookie }
+    });
+    expect(altPreview.status).toBe(200);
+    expect(altPreview.headers.get('content-type')).toBe('image/webp');
+
+    // 7. GET /api/covers/preview-by-title : 400 sans titre, 200 WebP lorsqu'un visuel est trouvé (mis en cache)
+    const badTitlePreview = await appCtx.app.request('/api/covers/preview-by-title', { headers: { cookie } });
+    expect(badTitlePreview.status).toBe(400);
+
+    appCtx.repos.jobRepo.setExternalCache(
+      'cover_preview_title:valerian sur les terres truquees mezieres',
+      'cover_preview',
+      { coverKey: body1.coverKey, triedTitle: true },
+      new Date(Date.now() + 60_000).toISOString()
+    );
+    const okTitlePreview = await appCtx.app.request(
+      '/api/covers/preview-by-title?title=Sur+les+terres+truqu%C3%A9es&series=Val%C3%A9rian&author=M%C3%A9zi%C3%A8res',
+      { headers: { cookie } }
+    );
+    expect(okTitlePreview.status).toBe(200);
+    expect(okTitlePreview.headers.get('content-type')).toBe('image/webp');
+
+    // 8. Repli titre sur GET /api/covers/preview/:isbn13 lorsque l'ISBN principal est déjà en miss CDN
+    appCtx.repos.jobRepo.setExternalCache(
+      'cover_preview:9782205011272',
+      'cover_preview',
+      { coverKey: null, triedTitle: false },
+      new Date(Date.now() + 60_000).toISOString()
+    );
+    const fallbackTitleFromIsbn = await appCtx.app.request(
+      '/api/covers/preview/9782205011272?title=Sur+les+terres+truqu%C3%A9es&series=Val%C3%A9rian&author=M%C3%A9zi%C3%A8res',
+      { headers: { cookie } }
+    );
+    expect(fallbackTitleFromIsbn.status).toBe(200);
+    expect(fallbackTitleFromIsbn.headers.get('content-type')).toBe('image/webp');
   });
 
   it('résout un ISBN via POST /api/books/resolve-isbn, crée un job series_expand et le dépile proprement via BackgroundWorker', async () => {

@@ -17,6 +17,7 @@ import {
   matchesAuthorName,
   normalizeSeriesNumber,
   normalizeTextKey,
+  seriesTokenOverlapRatio,
   tokenOverlapRatio
 } from '../../../shared/bibliographic/text-normalize.util';
 import type {
@@ -102,6 +103,49 @@ function stripCyclePrefix(raw: string): string {
   return raw.trim().replace(CYCLE_PREFIX_RE, '').trim();
 }
 
+function hasExplicitMediaSignal(w: GraphSeriesWork): boolean {
+  return Boolean(
+    w.contentKind ||
+      w.publisher?.trim() ||
+      w.collectionName?.trim() ||
+      w.deweyCode?.trim() ||
+      (w.rawSubjects && w.rawSubjects.length > 0) ||
+      w.originalLanguage?.trim().toLowerCase() === 'ja'
+  );
+}
+
+function ownershipStatusPriority(status: OwnershipStatus): number {
+  if (status === 'owned') return 3;
+  if (status === 'wish') return 2;
+  return 1;
+}
+
+function extractPublishYearNum(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const m = String(raw).match(/\b(19\d{2}|20\d{2})\b/);
+  return m ? parseInt(m[1], 10) : 0;
+}
+
+function mergeFallbackIsbnList(
+  primary: string | null | undefined,
+  ...candidates: Array<string | null | undefined | readonly string[]>
+): string[] | undefined {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  if (primary) seen.add(primary);
+  for (const item of candidates) {
+    if (!item) continue;
+    const list = Array.isArray(item) ? item : [item];
+    for (const raw of list) {
+      if (!raw || seen.has(raw)) continue;
+      seen.add(raw);
+      out.push(raw);
+      if (out.length >= 3) return out;
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function inferWorksMediaFamily(
   works: GraphSeriesWork[],
   fallback: 'graphic' | 'prose' | 'neutral'
@@ -117,6 +161,8 @@ function inferWorksMediaFamily(
       prose += 2;
       continue;
     }
+    // Ne pas classifier un squelette Wikidata sans éditeur/collection/Dewey/sujets (sinon fallback 'Roman' erroné)
+    if (!hasExplicitMediaSignal(w)) continue;
     const cls = classifyBookMetadata({
       title: w.title,
       publisher: w.publisher ?? undefined,
@@ -137,6 +183,7 @@ function inferWorksMediaFamily(
 function inferWorksMediaLabel(works: GraphSeriesWork[], family: 'graphic' | 'prose' | 'neutral'): string | null {
   const counts = new Map<string, number>();
   for (const w of works) {
+    if (!hasExplicitMediaSignal(w)) continue;
     const cls = classifyBookMetadata({
       title: w.title,
       publisher: w.publisher ?? undefined,
@@ -362,8 +409,7 @@ export class SeriesDiscoveryService {
     const buildFromBooks = (subset: BookRow[], isIntegralGroup: boolean): VoiceSeriesOption | null => {
       if (subset.length === 0) return null;
 
-      const volumes: VoiceSeriesVolumeOption[] = [];
-      const seenLabels = new Set<string>();
+      const volumesByKey = new Map<string, VoiceSeriesVolumeOption>();
       const collectionSet = new Set<string>();
       const publisherCounts = new Map<string, number>();
       const authorCounts = new Map<string, number>();
@@ -376,12 +422,14 @@ export class SeriesDiscoveryService {
           if (trimmed) authorCounts.set(trimmed, (authorCounts.get(trimmed) ?? 0) + 1);
         }
         const eds = this.catalogRepo.listEditionsByBookId(b.id);
-        const primaryIsbn = eds[0]?.isbn13 ?? null;
+        const sortedEdIsbns = [...eds]
+          .sort((a, c) => extractPublishYearNum(c.publish_year) - extractPublishYearNum(a.publish_year))
+          .map((e) => e.isbn13)
+          .filter(Boolean);
+        const primaryIsbn = sortedEdIsbns[0] ?? null;
         const volNum = b.volume_number;
         const volLabel = (b.volume_label || (volNum !== null ? String(volNum) : b.title)).trim();
         const dedupeKey = `${isIntegralGroup ? 'int' : b.is_hors_serie ? 'hs' : 'u'}:${normalizeVolumeKey(volNum ?? volLabel)}:${isIntegralGroup ? normalizeTextKey(b.title) : ''}`;
-        if (seenLabels.has(dedupeKey)) continue;
-        seenLabels.add(dedupeKey);
 
         const colBook = extractDistinctCollection(b.collection_name, sRow.canonical_name);
         if (colBook) collectionSet.add(colBook);
@@ -400,22 +448,70 @@ export class SeriesDiscoveryService {
           isHorsSerie: b.is_hors_serie === 1
         });
 
-        volumes.push({
+        const candStatus = this.lookupHouseholdStatus(libraryId, b.id, primaryIsbn);
+        const candCoverUrl = b.cover_key ? `/api/covers/${b.cover_key}` : null;
+        const candFallbacks = mergeFallbackIsbnList(primaryIsbn, sortedEdIsbns.slice(1));
+        const candVol: VoiceSeriesVolumeOption = {
           volumeNumber: volNum,
           volumeLabel: volLabel,
           title: b.title,
           bookId: b.id,
           isbn13: primaryIsbn,
-          coverUrl: b.cover_key ? `/api/covers/${b.cover_key}` : null,
-          alreadyStatus: this.lookupHouseholdStatus(libraryId, b.id, primaryIsbn),
+          ...(candFallbacks ? { fallbackIsbns: candFallbacks } : {}),
+          coverUrl: candCoverUrl,
+          alreadyStatus: candStatus,
           isHorsSerie: b.is_hors_serie === 1,
           isIntegral: b.is_integral === 1,
           includedVolumes: b.is_integral === 1 ? parseJsonStringArray(b.included_volumes_json) : undefined,
           source: 'local'
-        });
+        };
+
+        const existing = volumesByKey.get(dedupeKey);
+        if (!existing) {
+          volumesByKey.set(dedupeKey, candVol);
+          continue;
+        }
+
+        // En cas de doublon local sur le même numéro de tome (ex. T.1 générique non possédé + T.1 distinctif possédé),
+        // prioriser strictement : statut foyer (owned > wish > none), puis titre distinctif, puis présence de couverture.
+        const existingPrio = ownershipStatusPriority(existing.alreadyStatus);
+        const candPrio = ownershipStatusPriority(candVol.alreadyStatus);
+        const existingDistinct = !isGenericVolumeTitle(existing.title, sRow.canonical_name);
+        const candDistinct = !isGenericVolumeTitle(candVol.title, sRow.canonical_name);
+        const candWins =
+          candPrio > existingPrio ||
+          (candPrio === existingPrio && candDistinct && !existingDistinct) ||
+          (candPrio === existingPrio && candDistinct === existingDistinct && Boolean(candVol.coverUrl) && !existing.coverUrl);
+
+        if (candWins) {
+          const mergedIsbn = candVol.isbn13 ?? existing.isbn13 ?? null;
+          const mergedFallbacks = mergeFallbackIsbnList(
+            mergedIsbn,
+            candVol.fallbackIsbns,
+            existing.isbn13,
+            existing.fallbackIsbns
+          );
+          volumesByKey.set(dedupeKey, {
+            ...candVol,
+            isbn13: mergedIsbn,
+            ...(mergedFallbacks ? { fallbackIsbns: mergedFallbacks } : {}),
+            coverUrl: candVol.coverUrl ?? existing.coverUrl ?? null
+          });
+        } else {
+          if (!existing.isbn13 && candVol.isbn13) existing.isbn13 = candVol.isbn13;
+          if (!existing.coverUrl && candVol.coverUrl) existing.coverUrl = candVol.coverUrl;
+          if (!existingDistinct && candDistinct) existing.title = candVol.title;
+          const mergedFallbacks = mergeFallbackIsbnList(
+            existing.isbn13,
+            existing.fallbackIsbns,
+            candVol.isbn13,
+            candVol.fallbackIsbns
+          );
+          if (mergedFallbacks) existing.fallbackIsbns = mergedFallbacks;
+        }
       }
 
-      const sorted = sortVolumes(volumes);
+      const sorted = sortVolumes(Array.from(volumesByKey.values()));
       const coverVol = sorted.find((v) => !v.isHorsSerie && v.coverUrl) ?? sorted.find((v) => v.coverUrl);
       const dominantPub =
         Array.from(publisherCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
@@ -484,8 +580,25 @@ export class SeriesDiscoveryService {
     hasExplicitEditionPref = false
   ): VoiceSeriesOption | null {
     const byVolKey = new Map<string, VoiceSeriesVolumeOption>();
+    const isbnYearsByKey = new Map<string, Map<string, number>>();
     const authorsSet = new Set<string>();
     const normSeries = normalizeTextKey(cluster.canonicalName);
+
+    const recordWorkIsbns = (key: string, isbns: string[] | undefined, publishYear: string | null | undefined) => {
+      if (!isbns || isbns.length === 0) return;
+      let yearMap = isbnYearsByKey.get(key);
+      if (!yearMap) {
+        yearMap = new Map<string, number>();
+        isbnYearsByKey.set(key, yearMap);
+      }
+      const yr = extractPublishYearNum(publishYear);
+      for (const isbn of isbns) {
+        const clean = isbn.trim();
+        if (!clean) continue;
+        const prev = yearMap.get(clean) ?? -1;
+        if (yr > prev) yearMap.set(clean, yr);
+      }
+    };
 
     for (const w of cluster.works) {
       for (const a of w.authors ?? []) {
@@ -500,8 +613,16 @@ export class SeriesDiscoveryService {
         : `${w.isHorsSerie ? 'hs' : 'u'}:${normalizeVolumeKey(volNum ?? volLabel)}`;
       if (!key) continue;
 
+      recordWorkIsbns(key, w.isbn13s, w.publishYear);
       const primaryIsbn = w.isbn13s?.[0] ?? null;
-      let localMatch: BookRow | null = primaryIsbn ? this.catalogRepo.findBookByIsbn13(primaryIsbn) : null;
+      let localMatch: BookRow | null = null;
+      for (const candIsbn of w.isbn13s ?? []) {
+        const hit = this.catalogRepo.findBookByIsbn13(candIsbn);
+        if (hit) {
+          localMatch = hit;
+          break;
+        }
+      }
 
       // Rapprochement local par titre si aucun éditeur/collection distinct n'est exigé
       if (!localMatch && !hasExplicitEditionPref && !cluster.isIntegralGroup) {
@@ -525,12 +646,20 @@ export class SeriesDiscoveryService {
           }) ?? null;
       }
 
+      const candStatus = this.lookupHouseholdStatus(libraryId, localMatch?.id ?? null, primaryIsbn);
       const existing = byVolKey.get(key);
       if (existing) {
         if (!existing.isbn13 && primaryIsbn) existing.isbn13 = primaryIsbn;
-        if (!existing.bookId && localMatch) existing.bookId = localMatch.id;
-        if (!existing.coverUrl && (localMatch?.cover_key || w.coverUrl)) {
-          existing.coverUrl = localMatch?.cover_key ? `/api/covers/${localMatch.cover_key}` : (w.coverUrl ?? null);
+        if (ownershipStatusPriority(candStatus) > ownershipStatusPriority(existing.alreadyStatus)) {
+          existing.alreadyStatus = candStatus;
+          if (localMatch) existing.bookId = localMatch.id;
+        } else if (!existing.bookId && localMatch) {
+          existing.bookId = localMatch.id;
+        }
+        if (localMatch?.cover_key && !existing.coverUrl?.startsWith('/api/covers/')) {
+          existing.coverUrl = `/api/covers/${localMatch.cover_key}`;
+        } else if (!existing.coverUrl && w.coverUrl) {
+          existing.coverUrl = w.coverUrl;
         }
         // Préférer un titre distinctif à un titre générique ("Fables" -> "Légendes en exil")
         if (isGenericVolumeTitle(existing.title, cluster.canonicalName) && !isGenericVolumeTitle(cleanT, cluster.canonicalName)) {
@@ -546,12 +675,25 @@ export class SeriesDiscoveryService {
         bookId: localMatch?.id ?? null,
         isbn13: primaryIsbn,
         coverUrl: localMatch?.cover_key ? `/api/covers/${localMatch.cover_key}` : (w.coverUrl ?? null),
-        alreadyStatus: this.lookupHouseholdStatus(libraryId, localMatch?.id ?? null, primaryIsbn),
+        alreadyStatus: candStatus,
         isHorsSerie: Boolean(w.isHorsSerie),
         isIntegral: cluster.isIntegralGroup || Boolean(w.isIntegral),
         includedVolumes: w.includedVolumes && w.includedVolumes.length > 0 ? w.includedVolumes : undefined,
         source: localMatch ? 'local' : cluster.source
       });
+    }
+
+    // Prioriser l'ISBN de l'édition la plus récente (meilleure disponibilité des couvertures CDN)
+    // et conserver jusqu'à 3 ISBNs de repli pour le chargement progressif des aperçus.
+    for (const [key, vol] of byVolKey.entries()) {
+      const yearMap = isbnYearsByKey.get(key);
+      if (!yearMap || yearMap.size === 0) continue;
+      const rankedIsbns = Array.from(yearMap.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([isbn]) => isbn);
+      vol.isbn13 = rankedIsbns[0] ?? vol.isbn13 ?? null;
+      const fallbacks = mergeFallbackIsbnList(vol.isbn13, rankedIsbns.slice(1));
+      if (fallbacks) vol.fallbackIsbns = fallbacks;
     }
 
     const sorted = sortVolumes(Array.from(byVolKey.values()));
@@ -644,7 +786,8 @@ export class SeriesDiscoveryService {
       if (
         sBase === normSeries ||
         sRaw === normSeries ||
-        tokenOverlapRatio(cleanSeriesName, s.canonical_name) >= 0.7
+        isCompatibleSeriesName(cleanSeriesName, s.canonical_name) ||
+        seriesTokenOverlapRatio(cleanSeriesName, s.canonical_name) >= 0.7
       ) {
         allLocalSeriesRows.push(s);
       }
@@ -1010,13 +1153,19 @@ export class SeriesDiscoveryService {
 
       // Si un cluster BnF unitaire appartient au MÊME découpage (compatible, sans tag de redécoupage distinct et même structure),
       // fusionner ses ISBNs/éditeurs/couvertures dans le cluster Wikidata (évite de dupliquer la même édition 2 fois).
+      // En revanche, ne jamais laisser un squelette Wikidata non numéroté et sans ISBN (ex. Mortelle Adèle Q3324557)
+      // absorber une vraie série BnF numérotée.
+      const wdHasStructuredVolumes = wdCluster.works.some(
+        (w) => (typeof w.volumeNumber === 'number' && w.volumeNumber > 0) || (w.isbn13s?.length ?? 0) > 0
+      );
       for (const bnfCl of mergedBnfClusters) {
+        if (!wdHasStructuredVolumes) break;
         if (consumedBnfClusterIds.has(bnfCl.id)) continue;
         if (bnfCl.recutTags.size > 0) continue;
-        if (wdFam !== 'neutral' && bnfCl.mediaFamily !== 'neutral' && wdFam !== bnfCl.mediaFamily) continue;
+        if (wdCluster.mediaFamily !== 'neutral' && bnfCl.mediaFamily !== 'neutral' && wdCluster.mediaFamily !== bnfCl.mediaFamily) continue;
         const cutCheck = assessSeriesCutCompatibility(wdCluster.works, bnfCl.works, {
           seriesName: cleanSeriesName,
-          mediaFamily: wdFam !== 'neutral' ? wdFam : bnfCl.mediaFamily
+          mediaFamily: wdCluster.mediaFamily !== 'neutral' ? wdCluster.mediaFamily : bnfCl.mediaFamily
         });
         if (!cutCheck.compatible) continue;
         // Vérifier que le découpage BnF n'ajoute pas un nombre de tomes incompatible dû à une scission poche (ex. Pocket 7 vs 6)
@@ -1034,6 +1183,9 @@ export class SeriesDiscoveryService {
         if (hasDistinctEditionSplit) continue;
 
         wdCluster.works.push(...bnfCl.works);
+        if (wdCluster.mediaFamily === 'neutral' && bnfCl.mediaFamily !== 'neutral') {
+          wdCluster.mediaFamily = bnfCl.mediaFamily;
+        }
         for (const p of bnfCl.publishers) wdCluster.publishers.add(p);
         for (const c of bnfCl.collections) wdCluster.collections.add(c);
         consumedBnfClusterIds.add(bnfCl.id);
@@ -1150,7 +1302,17 @@ export class SeriesDiscoveryService {
           );
           if (match) {
             if (!match.isbn13 && cv.isbn13) match.isbn13 = cv.isbn13;
+            const mergedFallbacks = mergeFallbackIsbnList(
+              match.isbn13,
+              match.fallbackIsbns,
+              cv.isbn13,
+              cv.fallbackIsbns
+            );
+            if (mergedFallbacks) match.fallbackIsbns = mergedFallbacks;
             if (!match.coverUrl && cv.coverUrl) match.coverUrl = cv.coverUrl;
+            if (ownershipStatusPriority(cv.alreadyStatus) > ownershipStatusPriority(match.alreadyStatus)) {
+              match.alreadyStatus = cv.alreadyStatus;
+            }
           }
         }
         return false;
@@ -1302,7 +1464,17 @@ export class SeriesDiscoveryService {
           );
           if (match) {
             if (!match.isbn13 && cv.isbn13) match.isbn13 = cv.isbn13;
+            const mergedFallbacks = mergeFallbackIsbnList(
+              match.isbn13,
+              match.fallbackIsbns,
+              cv.isbn13,
+              cv.fallbackIsbns
+            );
+            if (mergedFallbacks) match.fallbackIsbns = mergedFallbacks;
             if (!match.coverUrl && cv.coverUrl) match.coverUrl = cv.coverUrl;
+            if (ownershipStatusPriority(cv.alreadyStatus) > ownershipStatusPriority(match.alreadyStatus)) {
+              match.alreadyStatus = cv.alreadyStatus;
+            }
           }
         }
         continue;

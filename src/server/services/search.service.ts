@@ -10,6 +10,7 @@ import { isbnUtil } from '../../shared/bibliographic/isbn.util';
 import { parseSearchIntent } from '../../shared/bibliographic/search-query.util';
 import {
   extractFranchiseBaseName,
+  isCompatibleSeriesName,
   isGenericVolumeTitle,
   normalizeSeriesNumber,
   normalizeTextKey,
@@ -280,6 +281,21 @@ export class SearchService {
         targetSeriesName = intent.cleanTitle;
       }
     } else {
+      // Si la recherche locale a déjà identifié la série canonique correspondante (ex. pluriel/accent
+      // « La caste des meta baron » -> « La caste des Méta-Barons »), utiliser directement son nom canonique
+      // pour garantir le court-circuit SQLite et préserver les couvertures + statuts possédés locaux.
+      if (params.localSeries.length > 0) {
+        const matchedLocalSer =
+          params.localSeries.find(
+            (s) =>
+              extractFranchiseBaseName(s.canonicalName).normalizedKey ===
+                extractFranchiseBaseName(targetSeriesName).normalizedKey ||
+              isCompatibleSeriesName(targetSeriesName, s.canonicalName)
+          ) ?? null;
+        if (matchedLocalSer) {
+          targetSeriesName = matchedLocalSer.canonicalName;
+        }
+      }
       const matchedBook =
         params.localBooks.find((b) => b.seriesName) ?? params.externalBooks.find((b) => b.seriesName) ?? null;
       if (matchedBook) {
