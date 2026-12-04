@@ -1,16 +1,19 @@
 // src/server/routes/books.routes.ts
 // Routes Livres & Acquisition : resolve-isbn, manual, GET /:bookId, GET /:bookId/covers.
 
+import crypto from 'node:crypto';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import {
   manualBookCreateSchema,
+  quickCheckLogSchema,
   replaceBookSchema,
   resolveIsbnSchema,
   retryPhotoItemBnfSchema
 } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
 import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
+import type { LogRepository } from '../repositories/log.repo';
 import type { IngestionService } from '../services/acquisition/ingestion.service';
 import type { TextBookResolverService } from '../services/acquisition/text-book-resolver.service';
 import type { LibraryService } from '../services/library.service';
@@ -21,6 +24,7 @@ export function createBooksRoutes(deps: {
   ingestionService: IngestionService;
   libraryService: LibraryService;
   textBookResolver?: TextBookResolverService;
+  logRepo?: LogRepository;
   requireAuth: MiddlewareHandler<{ Variables: AppVariables }>;
   securityMonitor?: SecurityMonitorService;
   rateLimitEnabled?: boolean;
@@ -85,9 +89,50 @@ export function createBooksRoutes(deps: {
   });
 
   router.post('/lookup', lookupLimiter, zValidator('json', retryPhotoItemBnfSchema), async (c) => {
+    const auth = c.get('auth')!;
+    const startedAt = Date.now();
     const hints = c.req.valid('json');
     const options = deps.textBookResolver ? await deps.textBookResolver.searchCandidates(hints) : [];
+    deps.logRepo?.safeAppend({
+      traceId: `lkp_${crypto.randomBytes(6).toString('hex')}`,
+      userId: auth.userId,
+      channel: 'text_search',
+      stage: 'book_lookup',
+      step: 'candidates',
+      status: options.length > 0 ? 'ok' : 'warn',
+      durationMs: Date.now() - startedAt,
+      summary: `Lookup candidats ("${hints.title || hints.series || hints.isbn || '—'}") -> ${options.length} résultat(s)`,
+      payload: {
+        hints,
+        count: options.length,
+        topIsbns: options.slice(0, 5).map((o) => o.isbn13)
+      }
+    });
     return c.json({ ok: true, options });
+  });
+
+  router.post('/quick-check-log', zValidator('json', quickCheckLogSchema), (c) => {
+    const auth = c.get('auth')!;
+    const body = c.req.valid('json');
+    deps.logRepo?.safeAppend({
+      traceId: `qck_${crypto.randomBytes(6).toString('hex')}`,
+      userId: auth.userId,
+      channel: 'quick_check',
+      stage: 'stage1_isbn',
+      step: body.source === 'local_mirror' ? 'local_mirror_hit' : 'server_hit',
+      status: 'ok',
+      durationMs: 0,
+      summary: `ISBN ${body.isbn13} -> miroir local "${body.title ?? '?'}" [statut: ${body.ownershipStatus}${body.coveredByIntegral ? ', via intégrale' : ''}]`,
+      payload: {
+        isbn13: body.isbn13,
+        bookId: body.bookId ?? null,
+        title: body.title ?? null,
+        ownershipStatus: body.ownershipStatus,
+        coveredByIntegral: body.coveredByIntegral,
+        source: body.source
+      }
+    });
+    return c.json({ ok: true });
   });
 
   router.post('/:bookId/replace', zValidator('json', replaceBookSchema), async (c) => {

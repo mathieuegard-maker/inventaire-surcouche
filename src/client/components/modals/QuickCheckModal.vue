@@ -139,13 +139,23 @@ async function handleScannedIsbn(isbn13: string): Promise<void> {
 
   if (localHit) {
     resolvedBook.value = localHit;
+    if (!uiStore.isOffline) {
+      void libraryStore.logQuickCheckLocalHit({
+        isbn13,
+        bookId: localHit.id,
+        title: localHit.title,
+        ownershipStatus: localHit.ownershipStatus,
+        coveredByIntegral: Boolean(localHit.ownedViaIntegral),
+        source: 'local_mirror'
+      });
+    }
     return;
   }
 
   // 2. Interrogation serveur (mode preview, sans modifier la bibliothèque)
   isResolving.value = true;
   try {
-    const preview = await libraryStore.resolveIsbnPreview(isbn13);
+    const preview = await libraryStore.resolveIsbnPreview(isbn13, 'quick_check');
     if (preview) {
       // Vérifie aussi par identifiant d'œuvre au cas où l'utilisateur possède déjà une autre édition
       const byId = libraryStore.books.find((b) => b.id === preview.id) ?? null;

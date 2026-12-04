@@ -817,6 +817,7 @@ async function runMaintenance(
 // ==================== LOGS PIPELINE ====================
 const logs = ref<AdminLogItem[]>([]);
 const logsLoading = ref(false);
+const logChannel = ref('');
 const logStage = ref('');
 const logStatus = ref('');
 const logQuery = ref('');
@@ -825,6 +826,7 @@ async function loadLogs(): Promise<void> {
   logsLoading.value = true;
   try {
     const params = new URLSearchParams();
+    if (logChannel.value.trim()) params.set('channel', logChannel.value.trim());
     if (logStage.value.trim()) params.set('stage', logStage.value.trim());
     if (logStatus.value.trim()) params.set('status', logStatus.value.trim());
     if (logQuery.value.trim()) params.set('query', logQuery.value.trim());
@@ -1841,6 +1843,12 @@ onMounted(() => {
     <div v-else class="ds-stack">
       <form class="ds-card ds-row admin-filter-bar" @submit.prevent="loadLogs">
         <input
+          v-model="logChannel"
+          type="text"
+          class="ds-input admin-select"
+          :placeholder="t('admin.logsFilterChannel')"
+        />
+        <input
           v-model="logStage"
           type="text"
           class="ds-input admin-select"
@@ -1879,11 +1887,15 @@ onMounted(() => {
         <details v-for="log in logs" :key="log.id" class="ds-card">
           <summary class="ds-row ds-row--between admin-log-summary">
             <span>
+              <span class="ds-badge">{{ log.channel }}</span>
               <span class="ds-badge">{{ log.stage }}</span>
               <span class="ds-badge ds-badge--accent">{{ log.status }}</span>
               {{ log.summary }}
             </span>
-            <span class="ds-text-muted">{{ log.created_at }}</span>
+            <span class="ds-text-muted">
+              <template v-if="log.duration_ms !== null">{{ log.duration_ms }} ms · </template>
+              {{ log.created_at }}
+            </span>
           </summary>
           <pre v-if="log.payload_json" class="admin-log-pre">{{ log.payload_json }}</pre>
         </details>

@@ -610,9 +610,10 @@ export class AdminService {
     return this.userRepo.replaceGlobalDefaultGenres(SUGGESTED_GENRE_CHIPS, new Date().toISOString());
   }
 
-  listLogs(input: { stage?: string; status?: string; query?: string; limit?: number }) {
+  listLogs(input: { channel?: string; stage?: string; status?: string; query?: string; limit?: number }) {
     const limit = Math.min(300, Math.max(10, input.limit ?? 100));
     return this.adminRepo.listPipelineLogs({
+      channel: input.channel?.trim() || undefined,
       stage: input.stage?.trim() || undefined,
       status: input.status?.trim() || undefined,
       query: input.query?.trim() || undefined,

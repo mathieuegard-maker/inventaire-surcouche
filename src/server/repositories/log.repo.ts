@@ -55,6 +55,18 @@ export class LogRepository {
     );
   }
 
+  /**
+   * Variante non bloquante : ne propage jamais d'exception afin qu'un incident de log
+   * ne fasse jamais échouer une requête utilisateur.
+   */
+  safeAppend(entry: Parameters<LogRepository['append']>[0]): void {
+    try {
+      this.append(entry);
+    } catch {
+      // Journalisation strictement observationnelle
+    }
+  }
+
   listRecent(limit = 100): PipelineLogRow[] {
     return this.db.all<PipelineLogRow>(
       'SELECT * FROM pipeline_logs ORDER BY id DESC LIMIT ?',

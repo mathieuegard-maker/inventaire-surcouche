@@ -731,7 +731,7 @@ async function resolveAndOpenSimple(raw: string): Promise<void> {
 
   simpleLoading.value = true;
   try {
-    const book = await libraryStore.resolveIsbnPreview(isbn13);
+    const book = await libraryStore.resolveIsbnPreview(isbn13, 'barcode_simple');
     if (book) {
       await router.push({ path: `/book/${encodeURIComponent(book.id)}`, query: { from: 'simple-scan' } });
     } else {
@@ -921,7 +921,7 @@ async function handleCreateTabCompleted(book: BookView): Promise<void> {
 async function importExternalAndOpen(isbn13: string): Promise<void> {
   importingExternalIsbn.value = isbn13;
   try {
-    const book = await libraryStore.resolveIsbnPreview(isbn13);
+    const book = await libraryStore.resolveIsbnPreview(isbn13, 'text_search');
     if (book) {
       await router.push({ path: `/book/${encodeURIComponent(book.id)}`, query: { from: 'search' } });
     } else {

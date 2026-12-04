@@ -611,10 +611,20 @@ export class AdminRepository {
     );
   }
 
-  listPipelineLogs(input: { stage?: string; status?: string; query?: string; limit: number }): AdminPipelineLogRow[] {
+  listPipelineLogs(input: {
+    channel?: string;
+    stage?: string;
+    status?: string;
+    query?: string;
+    limit: number;
+  }): AdminPipelineLogRow[] {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
 
+    if (input.channel) {
+      clauses.push('channel = ?');
+      params.push(input.channel);
+    }
     if (input.stage) {
       clauses.push('stage = ?');
       params.push(input.stage);
@@ -625,8 +635,8 @@ export class AdminRepository {
     }
     if (input.query) {
       const pat = `%${input.query}%`;
-      clauses.push('(trace_id LIKE ? OR summary LIKE ?)');
-      params.push(pat, pat);
+      clauses.push('(trace_id LIKE ? OR channel LIKE ? OR summary LIKE ? OR COALESCE(payload_json, \'\') LIKE ?)');
+      params.push(pat, pat, pat, pat);
     }
 
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';

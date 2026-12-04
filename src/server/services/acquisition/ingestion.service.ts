@@ -314,6 +314,17 @@ export class IngestionService {
       const startedAt = Date.now();
       const isbn13 = isbnUtil.normalizeToIsbn13(raw);
       if (!isbn13) {
+        this.logRepo.safeAppend({
+          traceId,
+          userId: input.userId,
+          channel: input.channel,
+          stage: 'stage1_isbn',
+          step: 'invalid_isbn',
+          status: 'warn',
+          durationMs: Date.now() - startedAt,
+          summary: `ISBN invalide ignoré : "${raw}"`,
+          payload: { rawIsbn: raw, action: input.action }
+        });
         results.push({
           isbn13: raw,
           found: false,
@@ -329,13 +340,22 @@ export class IngestionService {
       let bookRow = this.catalogRepo.findBookByIsbn13(isbn13);
       let fromCache = Boolean(bookRow);
       let enqueuedSeriesExpandJobId: string | null = null;
+      let externalLogMeta: {
+        matchedExisting: boolean;
+        matchReason: string;
+        resolvedSeriesId: string | null;
+        contributingSources: string[];
+        wikidataWorkQid: string | null;
+        inventaireWorkUri: string | null;
+        seriesGuard?: unknown;
+      } | null = null;
 
       if (!bookRow || input.forceRefresh) {
         fromCache = false;
         const draft = await this.comparisonService.collectAndArbitrate(isbn13);
 
         if (!draft) {
-          this.logRepo.append({
+          this.logRepo.safeAppend({
             traceId,
             userId: input.userId,
             channel: input.channel,
@@ -343,7 +363,8 @@ export class IngestionService {
             step: 'collect',
             status: 'warn',
             durationMs: Date.now() - startedAt,
-            summary: `Aucune notice trouvée pour ISBN ${isbn13}`
+            summary: `Aucune notice trouvée pour ISBN ${isbn13}`,
+            payload: { isbn13, action: input.action, outcome: 'not_found' }
           });
           results.push({
             isbn13,
@@ -424,8 +445,15 @@ export class IngestionService {
         const wikidataCandidate = draft.wikidataWorkQid
           ? this.catalogRepo.findBookByWikidataQid(draft.wikidataWorkQid)
           : null;
-        let existingWork: BookRow | null =
-          bookRow ?? (hasVolumeOrNatureConflict(wikidataCandidate) ? null : wikidataCandidate);
+        let matchReason = 'new_book';
+        let existingWork: BookRow | null = null;
+        if (bookRow) {
+          existingWork = bookRow;
+          matchReason = 'existing_isbn_refresh';
+        } else if (wikidataCandidate && !hasVolumeOrNatureConflict(wikidataCandidate)) {
+          existingWork = wikidataCandidate;
+          matchReason = 'wikidata_qid';
+        }
 
         if (!existingWork && resolvedSeriesId) {
           const seriesLabel = resolvedSeriesRow?.canonical_name ?? draft.seriesName ?? '';
@@ -435,6 +463,7 @@ export class IngestionService {
             const byExact = this.catalogRepo.findBookInSeriesByNormalizedTitle(resolvedSeriesId, draft.normalizedTitle);
             if (byExact && !hasVolumeOrNatureConflict(byExact)) {
               existingWork = byExact;
+              matchReason = 'series_exact_title';
             } else {
               const strippedIn = extractFranchiseBaseName(draft.title).normalizedKey;
               const seriesBooks = this.catalogRepo.listBooksBySeriesId(resolvedSeriesId);
@@ -445,6 +474,9 @@ export class IngestionService {
                   if (strippedIn && extractFranchiseBaseName(b.title).normalizedKey === strippedIn) return true;
                   return tokenOverlapRatio(draft.title, b.title) >= 0.8 && tokenOverlapRatio(b.title, draft.title) >= 0.8;
                 }) ?? null;
+              if (existingWork) {
+                matchReason = 'series_fuzzy_title';
+              }
             }
           }
 
@@ -479,6 +511,7 @@ export class IngestionService {
                 // évite qu'une série homonyme ex. Merlin Istin/Demare ou un hors-série n'écrase un album possédé).
                 if (cmp.sameContent && cmp.reason !== 'same_edition_probable_retranslation') {
                   existingWork = volCandidate;
+                  matchReason = `series_volume:${cmp.reason}`;
                 }
               }
             }
@@ -566,8 +599,9 @@ export class IngestionService {
         );
 
         // Écriture Catalogue Central (Couche 1) en respectant STRICTEMENT locked_fields_json (Couche 2 Admin)
+        const proposedBookId = existingWork?.id ?? generateId('bk');
         bookRow = this.catalogRepo.upsertBookAutomatic({
-          id: existingWork?.id ?? generateId('bk'),
+          id: proposedBookId,
           workCanonicalId,
           seriesId: resolvedSeriesId,
           title: draft.title,
@@ -632,21 +666,23 @@ export class IngestionService {
           }
         }
 
-        this.logRepo.append({
-          traceId,
-          userId: input.userId,
-          channel: input.channel,
-          stage: 'stage3_ingestion',
-          step: 'upsert_catalog',
-          status: 'ok',
-          durationMs: Date.now() - startedAt,
-          summary: `ISBN ${isbn13} résolu -> "${bookRow.title}" (${draft.contributingSources.join(', ')})`,
-          payload: {
-            bookId: bookRow.id,
-            seriesId: resolvedSeriesId,
-            seriesGuard: draft.seriesGuardVerdict
-          }
-        });
+        const matchedExisting = Boolean(existingWork) || bookRow.id !== proposedBookId;
+        const finalMatchReason =
+          matchReason !== 'new_book'
+            ? matchReason
+            : bookRow.id !== proposedBookId
+              ? 'canonical_id'
+              : 'new_book';
+
+        externalLogMeta = {
+          matchedExisting,
+          matchReason: finalMatchReason,
+          resolvedSeriesId,
+          contributingSources: draft.contributingSources,
+          wikidataWorkQid: draft.wikidataWorkQid,
+          inventaireWorkUri: draft.inventaireWorkUri,
+          seriesGuard: draft.seriesGuardVerdict
+        };
       }
 
       // 5. Liaison Foyer (si action === 'owned' | 'wish') SANS JAMAIS écraser overrides_json (Couche 3)
@@ -661,11 +697,68 @@ export class IngestionService {
         });
       }
 
+      const mergedView = this.buildMergedBookView(bookRow, libBook);
+
+      if (fromCache) {
+        this.logRepo.safeAppend({
+          traceId,
+          userId: input.userId,
+          channel: input.channel,
+          stage: 'stage1_isbn',
+          step: 'cache_hit',
+          status: 'ok',
+          durationMs: Date.now() - startedAt,
+          summary: `ISBN ${isbn13} -> cache catalogue "${mergedView.title}" [statut: ${mergedView.ownershipStatus}, action: ${input.action}]`,
+          payload: {
+            isbn13,
+            bookId: bookRow.id,
+            title: mergedView.title,
+            seriesId: bookRow.series_id,
+            volumeNumber: bookRow.volume_number,
+            isIntegral: bookRow.is_integral === 1,
+            workCanonicalId: bookRow.work_canonical_id,
+            wikidataQid: bookRow.wikidata_qid,
+            ownershipStatus: mergedView.ownershipStatus,
+            action: input.action,
+            fromCache: true,
+            knownIsbnsCount: mergedView.knownIsbns.length
+          }
+        });
+      } else if (externalLogMeta) {
+        this.logRepo.safeAppend({
+          traceId,
+          userId: input.userId,
+          channel: input.channel,
+          stage: 'stage3_ingestion',
+          step: 'upsert_catalog',
+          status: 'ok',
+          durationMs: Date.now() - startedAt,
+          summary: `ISBN ${isbn13} résolu (${externalLogMeta.matchedExisting ? 'fusionné' : 'nouveau'}) -> "${bookRow.title}" [statut: ${mergedView.ownershipStatus}] (${externalLogMeta.contributingSources.join(', ')})`,
+          payload: {
+            isbn13,
+            bookId: bookRow.id,
+            seriesId: externalLogMeta.resolvedSeriesId,
+            volumeNumber: bookRow.volume_number,
+            isIntegral: bookRow.is_integral === 1,
+            workCanonicalId: bookRow.work_canonical_id,
+            wikidataWorkQid: externalLogMeta.wikidataWorkQid,
+            inventaireWorkUri: externalLogMeta.inventaireWorkUri,
+            outcome: externalLogMeta.matchedExisting ? 'merged_existing_book' : 'created_new_book',
+            matchReason: externalLogMeta.matchReason,
+            ownershipStatus: mergedView.ownershipStatus,
+            action: input.action,
+            knownIsbnsCount: mergedView.knownIsbns.length,
+            contributingSources: externalLogMeta.contributingSources,
+            seriesGuard: externalLogMeta.seriesGuard
+          }
+        });
+      }
+
       results.push({
         isbn13,
         found: true,
         fromCache,
-        book: this.buildMergedBookView(bookRow, libBook),
+        book: mergedView,
         enqueuedSeriesExpandJobId
       });
     }

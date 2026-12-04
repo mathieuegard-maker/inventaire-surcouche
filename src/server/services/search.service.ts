@@ -27,6 +27,7 @@ import type { BibliographicConnectors } from '../connectors/types';
 import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
+import type { LogRepository } from '../repositories/log.repo';
 import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
 import { BookIdentifierService } from './acquisition/book-identifier.service';
 import type { IngestionService } from './acquisition/ingestion.service';
@@ -175,6 +176,7 @@ export class SearchService {
   private readonly seriesDiscovery?: SeriesDiscoveryService;
   private readonly seriesVolumeCommit?: SeriesVolumeCommitService;
   private readonly jobRepo?: JobRepository;
+  private readonly logRepo?: LogRepository;
   private readonly onJobChanged?: (job: BackgroundJobRow) => void;
   private readonly onJobEnqueued?: () => void;
 
@@ -188,6 +190,7 @@ export class SearchService {
     seriesDiscovery?: SeriesDiscoveryService;
     seriesVolumeCommit?: SeriesVolumeCommitService;
     jobRepo?: JobRepository;
+    logRepo?: LogRepository;
     onJobChanged?: (job: BackgroundJobRow) => void;
     onJobEnqueued?: () => void;
   }) {
@@ -205,6 +208,7 @@ export class SearchService {
     this.seriesDiscovery = deps.seriesDiscovery;
     this.seriesVolumeCommit = deps.seriesVolumeCommit;
     this.jobRepo = deps.jobRepo;
+    this.logRepo = deps.logRepo;
     this.onJobChanged = deps.onJobChanged;
     this.onJobEnqueued = deps.onJobEnqueued;
   }
@@ -337,6 +341,20 @@ export class SearchService {
     publisher?: string;
     isbn?: string;
   }): Promise<CatalogSearchResponse> {
+    const startedAt = Date.now();
+    const traceId = `src_${crypto.randomBytes(6).toString('hex')}`;
+    const criteriaSummary: Record<string, string> = {};
+    if (input.isbn?.trim()) criteriaSummary.isbn = input.isbn.trim();
+    if (input.title?.trim()) criteriaSummary.title = input.title.trim();
+    if (input.series?.trim()) criteriaSummary.series = input.series.trim();
+    if (input.volumeNumber?.trim()) criteriaSummary.volumeNumber = input.volumeNumber.trim();
+    if (input.author?.trim()) criteriaSummary.author = input.author.trim();
+    if (input.collection?.trim()) criteriaSummary.collection = input.collection.trim();
+    if (input.publisher?.trim()) criteriaSummary.publisher = input.publisher.trim();
+    const criteriaLabel = Object.entries(criteriaSummary)
+      .map(([k, v]) => `${k}="${v}"`)
+      .join(', ');
+
     // 1. Cas ISBN direct -> résolution complète par le pipeline 3 étages (mode preview)
     if (input.isbn?.trim()) {
       const cleanIsbn = isbnUtil.normalizeToIsbn13(input.isbn.trim());
@@ -356,6 +374,17 @@ export class SearchService {
           seriesDiscovery: null
         };
       }
+      this.logRepo?.safeAppend({
+        traceId,
+        userId: input.userId,
+        channel: 'text_search',
+        stage: 'catalog_search',
+        step: 'invalid_isbn',
+        status: 'warn',
+        durationMs: Date.now() - startedAt,
+        summary: `Recherche catalogue avec ISBN invalide : "${input.isbn.trim()}"`,
+        payload: { rawIsbn: input.isbn.trim(), criteria: criteriaSummary }
+      });
     }
 
     const volStr = normalizeSeriesNumber(input.volumeNumber);
@@ -462,6 +491,24 @@ export class SearchService {
         localBooks,
         externalBooks: []
       });
+      this.logRepo?.safeAppend({
+        traceId,
+        userId: input.userId,
+        channel: 'text_search',
+        stage: 'catalog_search',
+        step: 'local_shortcut',
+        status: 'ok',
+        durationMs: Date.now() - startedAt,
+        summary: `Recherche locale (${criteriaLabel || 'vide'}) -> ${localBooks.length} livre(s), ${localSeries.length} série(s)`,
+        payload: {
+          criteria: criteriaSummary,
+          localBooksCount: localBooks.length,
+          localSeriesCount: localSeries.length,
+          externalBooksCount: 0,
+          seriesDiscoveryOptions: seriesDiscovery?.options.length ?? 0,
+          topBookIds: localBooks.slice(0, 5).map((b) => b.id)
+        }
+      });
       return {
         series: localSeries,
         books: localBooks,
@@ -478,6 +525,22 @@ export class SearchService {
 
     const hasTextCriteria = Boolean(cleanTitleIn || cleanSeriesIn || cleanAuthorIn);
     if (!hasTextCriteria) {
+      this.logRepo?.safeAppend({
+        traceId,
+        userId: input.userId,
+        channel: 'text_search',
+        stage: 'catalog_search',
+        step: 'local_only',
+        status: localBooks.length + localSeries.length > 0 ? 'ok' : 'warn',
+        durationMs: Date.now() - startedAt,
+        summary: `Recherche filtres seuls (${criteriaLabel || 'vide'}) -> ${localBooks.length} livre(s), ${localSeries.length} série(s)`,
+        payload: {
+          criteria: criteriaSummary,
+          localBooksCount: localBooks.length,
+          localSeriesCount: localSeries.length,
+          externalBooksCount: 0
+        }
+      });
       return { series: localSeries, books: localBooks, externalBooks: [], seriesDiscovery: null };
     }
 
@@ -542,6 +605,29 @@ export class SearchService {
       externalBooks: slicedExternal
     });
 
+    this.logRepo?.safeAppend({
+      traceId,
+      userId: input.userId,
+      channel: 'text_search',
+      stage: 'catalog_search',
+      step: 'external_resolved',
+      status:
+        localBooks.length + localSeries.length + slicedExternal.length + (seriesDiscovery?.options.length ?? 0) > 0
+          ? 'ok'
+          : 'warn',
+      durationMs: Date.now() - startedAt,
+      summary: `Recherche catalogue (${criteriaLabel || 'vide'}) -> ${localBooks.length} local(aux), ${slicedExternal.length} externe(s), ${localSeries.length} série(s)`,
+      payload: {
+        criteria: criteriaSummary,
+        localBooksCount: localBooks.length,
+        localSeriesCount: localSeries.length,
+        externalBooksCount: slicedExternal.length,
+        seriesDiscoveryOptions: seriesDiscovery?.options.length ?? 0,
+        topBookIds: localBooks.slice(0, 5).map((b) => b.id),
+        topExternalIsbns: slicedExternal.slice(0, 5).map((e) => e.isbn13)
+      }
+    });
+
     return {
       series: localSeries,
       books: localBooks,
@@ -555,6 +641,8 @@ export class SearchService {
    * Synchrone si <= 4 tomes (~1 s), ou délégué à `series_batch_commit` en tâche de fond SSE au-delà.
    */
   async commitSeriesVolumes(input: CommitSeriesVolumesInput): Promise<CommitSeriesVolumesResponse> {
+    const startedAt = Date.now();
+    const traceId = `scom_${crypto.randomBytes(6).toString('hex')}`;
     const targetCount = input.volumes.length;
     if (targetCount === 0 || !this.seriesVolumeCommit) {
       return { queued: false, committedCount: 0, targetCount: 0, unresolvedLabels: [] };
@@ -587,6 +675,22 @@ export class SearchService {
       });
       this.onJobChanged?.(jobRow);
       this.onJobEnqueued?.();
+      this.logRepo?.safeAppend({
+        traceId,
+        userId: input.userId,
+        channel: input.channel,
+        stage: 'catalog_search',
+        step: 'series_commit_queued',
+        status: 'ok',
+        durationMs: Date.now() - startedAt,
+        summary: `Ajout série en file : "${input.seriesName}" (${targetCount} tome(s) -> ${input.targetStatus})`,
+        payload: {
+          seriesName: input.seriesName,
+          targetStatus: input.targetStatus,
+          targetCount,
+          jobId: jobRow.id
+        }
+      });
       return {
         queued: true,
         committedCount: 0,
@@ -603,6 +707,24 @@ export class SearchService {
       targetStatus: input.targetStatus,
       series: seriesCtx,
       volumes: input.volumes
+    });
+
+    this.logRepo?.safeAppend({
+      traceId,
+      userId: input.userId,
+      channel: input.channel,
+      stage: 'catalog_search',
+      step: 'series_commit',
+      status: outcome.unresolvedLabels.length > 0 ? 'warn' : 'ok',
+      durationMs: Date.now() - startedAt,
+      summary: `Ajout série "${input.seriesName}" : ${outcome.committedCount}/${targetCount} tome(s) -> ${input.targetStatus}`,
+      payload: {
+        seriesName: input.seriesName,
+        targetStatus: input.targetStatus,
+        targetCount,
+        committedCount: outcome.committedCount,
+        unresolvedLabels: outcome.unresolvedLabels
+      }
     });
 
     return {

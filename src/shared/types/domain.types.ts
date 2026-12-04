@@ -67,6 +67,7 @@ export type AcquisitionChannel =
   | 'barcode_simple'
   | 'barcode_burst'
   | 'manual_isbn'
+  | 'quick_check'
   | 'text_search'
   | 'photo_ai'
   | 'voice_ai'

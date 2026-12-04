@@ -423,6 +423,7 @@ export function createApp(options: CreateAppOptions) {
     seriesDiscovery,
     seriesVolumeCommit,
     jobRepo,
+    logRepo,
     onJobChanged: (row) => worker.notifyJobRow(row),
     onJobEnqueued: () => worker.nudge()
   });
@@ -754,6 +755,7 @@ export function createApp(options: CreateAppOptions) {
       disconnectUserSseRef = fn;
     },
     jobRepo,
+    logRepo,
     worker,
     startedAt
   });

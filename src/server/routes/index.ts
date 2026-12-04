@@ -10,6 +10,7 @@ import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { IngestionService } from '../services/acquisition/ingestion.service';
 import type { TextBookResolverService } from '../services/acquisition/text-book-resolver.service';
 import type { JobRepository } from '../repositories/job.repo';
+import type { LogRepository } from '../repositories/log.repo';
 import type { BackgroundWorker } from '../workers/background-worker';
 import type { SyncService } from '../services/sync.service';
 import type { LibraryService } from '../services/library.service';
@@ -33,6 +34,7 @@ import {
   createRequireAuthMiddleware,
   type AppVariables
 } from '../middleware/auth.middleware';
+import { createApiAuditMiddleware } from '../middleware/audit-log.middleware';
 import { createAuthRoutes } from './auth.routes';
 import { createProfileRoutes } from './profile.routes';
 import { createCoversRoutes } from './covers.routes';
@@ -78,12 +80,16 @@ export interface ApiRouterDeps {
   rateLimitEnabled?: boolean;
   registerSseDisconnector?: (fn: (userId: string) => void) => void;
   jobRepo: JobRepository;
+  logRepo?: LogRepository;
   worker: BackgroundWorker;
   startedAt: number;
 }
 
 export function createApiRouter(deps: ApiRouterDeps) {
   const api = new Hono<{ Variables: AppVariables }>();
+  if (deps.logRepo) {
+    api.use('*', createApiAuditMiddleware(deps.logRepo));
+  }
   const requireAuth = createRequireAuthMiddleware(deps.authService);
   const requireAdmin = createRequireAdminMiddleware(deps.authService, (info) => {
     deps.securityMonitor?.recordEvent({
@@ -136,6 +142,7 @@ export function createApiRouter(deps: ApiRouterDeps) {
       ingestionService: deps.ingestionService,
       libraryService: deps.libraryService,
       textBookResolver: deps.textBookResolver,
+      logRepo: deps.logRepo,
       requireAuth,
       securityMonitor: deps.securityMonitor,
       rateLimitEnabled: deps.rateLimitEnabled

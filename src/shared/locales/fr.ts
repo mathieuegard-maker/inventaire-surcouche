@@ -1619,9 +1619,10 @@ export const fr = {
     manualMatchesDoneToast:
       'Rattrapage terminé : {checked} fiche(s) vérifiée(s), {found} correspondance(s) proposée(s).',
     maintenanceDoneToast: 'Tâche de maintenance exécutée.',
+    logsFilterChannel: 'Canal (ex. text_search, api_action…)',
     logsFilterStage: 'Étape',
     logsFilterStatus: 'Statut',
-    logsSearchPlaceholder: 'Filtrer par trace_id ou résumé...',
+    logsSearchPlaceholder: 'Filtrer par ISBN, trace_id, canal, résumé ou payload...',
     logsEmpty: 'Aucun log correspondant.',
     exportLogsBtn: 'Exporter JSON',
     logsPurgedToast: '{count} log(s) purgé(s).',

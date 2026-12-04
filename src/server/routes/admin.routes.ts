@@ -112,11 +112,12 @@ export function createAdminRoutes(deps: {
   });
 
   router.get('/logs', (c) => {
+    const channel = c.req.query('channel') || undefined;
     const stage = c.req.query('stage') || undefined;
     const status = c.req.query('status') || undefined;
     const query = c.req.query('query') || undefined;
     const limit = Number(c.req.query('limit') || 100) || 100;
-    return c.json({ ok: true, logs: deps.adminService.listLogs({ stage, status, query, limit }) });
+    return c.json({ ok: true, logs: deps.adminService.listLogs({ channel, stage, status, query, limit }) });
   });
 
   router.delete('/logs', (c) => {

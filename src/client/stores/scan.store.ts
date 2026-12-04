@@ -459,7 +459,7 @@ export const useScanStore = defineStore('scan', () => {
     const libraryStore = useLibraryStore();
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        const book = await libraryStore.resolveIsbnPreview(isbn13);
+        const book = await libraryStore.resolveIsbnPreview(isbn13, 'barcode_burst');
         const target = burstItems.value.find((it) => it.isbn13 === isbn13);
         if (!target) return;
         if (book) {

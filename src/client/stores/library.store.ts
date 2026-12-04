@@ -10,6 +10,7 @@ import { annotateIntegralCoverage } from '../../shared/bibliographic/integral.ut
 import { sanitizeSecondaryGenres } from '../../shared/bibliographic/category-classifier';
 import { createEmptyListFilters, type CompositeListFilters } from '../../shared/bibliographic/list-filter.util';
 import type {
+  AcquisitionChannel,
   ActiveLoanView,
   ApplySeriesEditionCoversResponse,
   BookMainCategory,
@@ -586,16 +587,45 @@ export const useLibraryStore = defineStore('library', () => {
     };
   }
 
-  async function resolveIsbnPreview(isbn: string): Promise<BookView | null> {
+  async function resolveIsbnPreview(
+    isbn: string,
+    channel: AcquisitionChannel = 'manual_isbn'
+  ): Promise<BookView | null> {
     const res = await apiRequest<{
       ok: true;
       results: Array<{ found: boolean; book: BookView | null }>;
     }>('/api/books/resolve-isbn', {
       method: 'POST',
-      body: { isbns: [isbn], channel: 'manual_isbn', action: 'preview' },
+      body: { isbns: [isbn], channel, action: 'preview' },
       timeoutMs: 45000
     });
     return res.results[0]?.book ?? null;
+  }
+
+  async function logQuickCheckLocalHit(payload: {
+    isbn13: string;
+    bookId?: string | null;
+    title?: string | null;
+    ownershipStatus: OwnershipStatus;
+    coveredByIntegral?: boolean;
+    source?: 'local_mirror' | 'server';
+  }): Promise<void> {
+    try {
+      await apiRequest<{ ok: true }>('/api/books/quick-check-log', {
+        method: 'POST',
+        body: {
+          isbn13: payload.isbn13,
+          bookId: payload.bookId ?? null,
+          title: payload.title ?? null,
+          ownershipStatus: payload.ownershipStatus,
+          coveredByIntegral: Boolean(payload.coveredByIntegral),
+          source: payload.source ?? 'local_mirror'
+        },
+        timeoutMs: 5000
+      });
+    } catch {
+      // Journalisation strictement observationnelle (ne bloque jamais le mode rapide / hors-ligne)
+    }
   }
 
   async function createManualBook(input: {
@@ -774,6 +804,7 @@ export const useLibraryStore = defineStore('library', () => {
     previewSeriesEditionCovers,
     applySeriesEditionCovers,
     resolveIsbnPreview,
+    logQuickCheckLocalHit,
     createManualBook,
     mergeBooks
   };

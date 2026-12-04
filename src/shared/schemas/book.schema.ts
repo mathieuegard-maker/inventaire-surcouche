@@ -20,8 +20,10 @@ export const acquisitionChannelSchema = z.enum([
   'barcode_simple',
   'barcode_burst',
   'manual_isbn',
+  'quick_check',
   'text_search',
   'photo_ai',
+  'voice_ai',
   'import'
 ]);
 
@@ -29,6 +31,15 @@ export const resolveIsbnSchema = z.object({
   isbns: z.array(z.string().trim().min(10).max(20)).min(1).max(50),
   channel: acquisitionChannelSchema.default('barcode_simple'),
   action: z.enum(['preview', 'owned', 'wish']).default('preview')
+});
+
+export const quickCheckLogSchema = z.object({
+  isbn13: z.string().trim().min(10).max(20),
+  bookId: z.string().trim().max(80).nullable().optional(),
+  title: z.string().trim().max(300).nullable().optional(),
+  ownershipStatus: ownershipStatusSchema.default('none'),
+  coveredByIntegral: z.boolean().default(false),
+  source: z.enum(['local_mirror', 'server']).default('local_mirror')
 });
 
 export const manualBookCreateSchema = z.object({
