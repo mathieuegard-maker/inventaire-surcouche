@@ -608,7 +608,7 @@ export function curateBouleEtBillInDb(db: SqliteDatabaseAdapter, options?: { dry
 const isMainModule =
   typeof process !== 'undefined' &&
   process.argv[1] &&
-  path.resolve(process.argv[1]).endsWith('curate-boule-et-bill.ts');
+  /curate-boule-et-bill\.[cm]?[jt]s$/i.test(path.resolve(process.argv[1]));
 
 if (isMainModule) {
   const args = process.argv.slice(2);
