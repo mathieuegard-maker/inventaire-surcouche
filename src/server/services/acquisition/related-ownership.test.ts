@@ -248,7 +248,9 @@ describe('v1.8.0 — Couverture intégrale bidirectionnelle, alertes éditions/f
     });
     expect(res1.results[0].book?.relatedOwnership).toEqual({
       kind: 'integral_volumes_owned',
+      includedVolumes: ['10', '11', '12'],
       ownedVolumes: ['10', '11', '12'],
+      missingVolumes: [],
       totalIncludedVolumes: 3,
       isFullyCovered: true
     });
@@ -909,5 +911,203 @@ describe('v1.8.0 — Couverture intégrale bidirectionnelle, alertes éditions/f
       '3',
       '4'
     ]);
+  });
+
+  it('reconnaît Magasin Général Intégrale 1 (9782203171732) via BnF 300/748 + Inventaire P629 multi-œuvres + OpenLibrary sans fusionner dans T.1, et détaille possédés vs manquants', async () => {
+    const config = loadServerConfig({
+      NODE_ENV: 'test',
+      PORT: '3000',
+      DATABASE_PATH: ':memory:',
+      COVERS_DIR: tmpCoversDir,
+      JWT_SECRET: 'test-secret-magasin-general-32-chars!!',
+      ADMIN_EMAIL: 'admin@test.local',
+      CRON_ENABLED: 'false'
+    });
+
+    const { parseMarcRecord } = await import('../../../shared/bibliographic/intermarc-parser');
+    const bnfXml = `
+      <mxc:record xmlns:mxc="info:lc/xmlns/marcxchange-v2">
+        <mxc:datafield tag="020"><mxc:subfield code="a">978-2-203-17173-2</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="051"><mxc:subfield code="a">txt</mxc:subfield><mxc:subfield code="a">sti</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="100"><mxc:subfield code="a">Loisel</mxc:subfield><mxc:subfield code="m">Régis</mxc:subfield><mxc:subfield code="4">0070</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="245"><mxc:subfield code="a">Magasin général</mxc:subfield><mxc:subfield code="u">01</mxc:subfield><mxc:subfield code="h">[Livre 1]</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="260"><mxc:subfield code="c">Casterman</mxc:subfield><mxc:subfield code="d">DL 2018</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="280"><mxc:subfield code="a">1 vol. (252 p.)</mxc:subfield><mxc:subfield code="c">ill. en coul.</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="300"><mxc:subfield code="a">Réunit : "Marie" ; "Serge" ; "Les hommes"</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="460"><mxc:subfield code="3">45699335</mxc:subfield><mxc:subfield code="t">Magasin général</mxc:subfield><mxc:subfield code="v">1</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="748"><mxc:subfield code="a">Marie</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="748"><mxc:subfield code="a">Serge</mxc:subfield></mxc:datafield>
+        <mxc:datafield tag="748"><mxc:subfield code="a">Les hommes</mxc:subfield></mxc:datafield>
+      </mxc:record>
+    `;
+    const parsedBnf = parseMarcRecord(bnfXml, '9782203171732');
+    expect(parsedBnf?.isIntegralHint).toBe(true);
+    expect(parsedBnf?.includedWorkTitles).toEqual(['Marie', 'Serge', 'Les hommes']);
+
+    const connectors = buildNoopConnectors();
+    connectors.bnf.lookupByIsbn = async (isbn) => {
+      if (isbn !== '9782203171732' || !parsedBnf) return null;
+      return {
+        source: 'bnf',
+        isbn13: isbn,
+        title: parsedBnf.title,
+        subtitle: parsedBnf.subtitle,
+        seriesName: parsedBnf.ensembleSeriesName,
+        seriesLinkKind: 'marc_ensemble_460',
+        volumeNumber: parsedBnf.ensembleVolumeNumber,
+        hasStructuredEnsembleVolume: parsedBnf.hasStructuredEnsembleVolume,
+        bnfEnsembleId: parsedBnf.bnfEnsembleId,
+        authors: parsedBnf.authors,
+        scriptwriters: parsedBnf.scriptwriters,
+        illustrators: parsedBnf.illustrators,
+        publisher: parsedBnf.publisher,
+        publishYear: parsedBnf.publishYear,
+        pageCount: parsedBnf.pageCount,
+        rawSubjects: [],
+        isIntegralHint: parsedBnf.isIntegralHint,
+        integralNotes: parsedBnf.integralNotes,
+        includedWorkTitles: parsedBnf.includedWorkTitles
+      };
+    };
+    connectors.openLibrary.lookupByIsbn = async (isbn) => {
+      if (isbn !== '9782203171732') return null;
+      return {
+        source: 'openlibrary',
+        isbn13: isbn,
+        title: 'Magasin Général : Intégrale - Livre 1',
+        subtitle: 'Marie - Serge - Les hommes',
+        authors: ['Régis Loisel', 'Jean-Louis Tripp'],
+        scriptwriters: [],
+        illustrators: [],
+        publisher: 'Casterman',
+        publishYear: '2018',
+        pageCount: 256,
+        rawSubjects: [],
+        isIntegralHint: true
+      };
+    };
+
+    const ctx = createApp({ db, config, connectors });
+    const now = new Date().toISOString();
+    ctx.repos.userRepo.createUser({
+      id: 'usr_mg',
+      email: 'admin@test.local',
+      username: 'Mathieu',
+      passwordHash: 'hash',
+      isAdmin: true,
+      gdprAcceptedAt: now,
+      now
+    });
+    ctx.repos.libraryRepo.createLibrary({
+      id: 'lib_mg',
+      name: 'Foyer Test',
+      ownerUserId: 'usr_mg',
+      familyInviteCode: 'FAM-MG-01',
+      friendShareToken: 'PUB-MG-01',
+      now
+    });
+    ctx.repos.libraryRepo.addMember('lib_mg', 'usr_mg', 'owner', now);
+
+    const fr = ctx.repos.catalogRepo.createFranchise({
+      id: 'fr_mg',
+      canonicalName: 'Magasin Général',
+      normalizedKey: 'magasin general',
+      wikidataQid: null,
+      now
+    });
+    const ser = ctx.repos.catalogRepo.createSeries({
+      id: 'ser_mg',
+      franchiseId: fr.id,
+      canonicalName: 'Magasin Général',
+      normalizedKey: 'magasin general',
+      editionSignature: '',
+      aliases: [],
+      primaryAuthors: ['Régis Loisel', 'Jean-Louis Tripp'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+
+    // Créer les tomes unitaires 1 (Marie), 2 (Serge), 3 (Les hommes) — l'utilisateur possède 1 et 2, PAS 3 !
+    const unitaries = [
+      { id: 'bk_mg_1', vol: 1, title: 'Marie', norm: 'marie', owned: true },
+      { id: 'bk_mg_2', vol: 2, title: 'Serge', norm: 'serge', owned: true },
+      { id: 'bk_mg_3', vol: 3, title: 'Les hommes', norm: 'les hommes', owned: false }
+    ];
+    for (const u of unitaries) {
+      ctx.repos.catalogRepo.upsertBookAutomatic({
+        id: u.id,
+        workCanonicalId: `isbn:978220300000${u.vol}`,
+        seriesId: ser.id,
+        title: u.title,
+        normalizedTitle: u.norm,
+        volumeNumber: u.vol,
+        volumeLabel: String(u.vol),
+        sortOrder: u.vol,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Régis Loisel', 'Jean-Louis Tripp'],
+        scriptwriters: ['Régis Loisel'],
+        illustrators: ['Jean-Louis Tripp'],
+        publisher: 'Casterman',
+        collectionName: null,
+        publishYear: '2006',
+        pageCount: 79,
+        description: null,
+        language: 'fr',
+        mainCategory: 'BD',
+        subgenres: [],
+        coverKey: null,
+        wikidataQid: null,
+        inventaireUri: null,
+        sourceOrigin: 'auto',
+        now
+      });
+      if (u.owned) {
+        ctx.repos.libraryRepo.upsertLibraryBookStatus({ libraryId: 'lib_mg', bookId: u.id, status: 'owned', now });
+      }
+    }
+
+    // 1. Test avec tomes 1 et 2 possédés, tome 3 MANQUANT (même sans Inventaire -> résolu via BnF 748$a / 300$a !)
+    const resPartial = await ctx.services.ingestionService.resolveIsbns({
+      rawIsbns: ['9782203171732'],
+      channel: 'text_search',
+      action: 'preview',
+      userId: 'usr_mg',
+      libraryId: 'lib_mg'
+    });
+    const bookPartial = resPartial.results[0].book!;
+    expect(bookPartial.id).not.toBe('bk_mg_1'); // NE DOIT PAS fusionner dans Tome 1 Marie !
+    expect(bookPartial.isIntegral).toBe(true);
+    expect(bookPartial.title).toBe('Magasin Général : Intégrale - Livre 1');
+    expect(bookPartial.includedVolumes).toEqual(['1', '2', '3']);
+    expect(bookPartial.ownershipStatus).toBe('none');
+    expect(bookPartial.relatedOwnership).toEqual({
+      kind: 'integral_volumes_owned',
+      includedVolumes: ['1', '2', '3'],
+      ownedVolumes: ['1', '2'],
+      missingVolumes: ['3'],
+      totalIncludedVolumes: 3,
+      isFullyCovered: false
+    });
+
+    // 2. Ajout du tome 3 en possédé -> maintenant tous les tomes 1-3 sont couverts !
+    ctx.repos.libraryRepo.upsertLibraryBookStatus({ libraryId: 'lib_mg', bookId: 'bk_mg_3', status: 'owned', now });
+    const resFull = await ctx.services.ingestionService.resolveIsbns({
+      rawIsbns: ['9782203171732'],
+      channel: 'text_search',
+      action: 'preview',
+      userId: 'usr_mg',
+      libraryId: 'lib_mg'
+    });
+    expect(resFull.results[0].book?.relatedOwnership).toEqual({
+      kind: 'integral_volumes_owned',
+      includedVolumes: ['1', '2', '3'],
+      ownedVolumes: ['1', '2', '3'],
+      missingVolumes: [],
+      totalIncludedVolumes: 3,
+      isFullyCovered: true
+    });
   });
 });

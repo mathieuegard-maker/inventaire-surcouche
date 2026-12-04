@@ -71,12 +71,17 @@ export function createOpenLibraryConnector(http: HttpClient): OpenLibraryConnect
       if (!entry?.title) return null;
       const cleanedTitle = cleanTitle(entry.title);
       if (!cleanedTitle || !isLatinScriptLabel(cleanedTitle)) return null;
+      const cleanedSubtitle = entry.subtitle ? cleanTitle(entry.subtitle) : undefined;
+      const combinedTitle = `${cleanedTitle} ${cleanedSubtitle ?? ''}`;
+      const isIntegralHint =
+        /\b(?:int[ée]grale|coffret|omnibus|compendium)\b/i.test(combinedTitle) &&
+        !/\b(?:texte|version)\s+int[ée]grale?\b/i.test(combinedTitle);
 
       return {
         source: 'openlibrary',
         isbn13,
         title: cleanedTitle,
-        subtitle: entry.subtitle ? cleanTitle(entry.subtitle) : undefined,
+        subtitle: cleanedSubtitle,
         authors: (entry.authors ?? []).map((a) => a.name?.trim() || '').filter(Boolean),
         scriptwriters: [],
         illustrators: [],
@@ -87,7 +92,8 @@ export function createOpenLibraryConnector(http: HttpClient): OpenLibraryConnect
             ? entry.number_of_pages
             : undefined,
         rawSubjects: (entry.subjects ?? []).map((s) => s.name?.trim() || '').filter(Boolean).slice(0, 12),
-        coverUrl: entry.cover?.large ?? entry.cover?.medium ?? entry.cover?.small
+        coverUrl: entry.cover?.large ?? entry.cover?.medium ?? entry.cover?.small,
+        isIntegralHint
       };
     },
 

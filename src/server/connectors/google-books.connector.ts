@@ -64,6 +64,11 @@ function mapVolumeInfoToCandidate(info: GoogleBooksVolumeInfo, fallbackIsbn13 = 
     '';
   const isbn13 = fallbackIsbn13 || (rawIsbn ? isbnUtil.normalizeToIsbn13(rawIsbn) ?? '' : '');
 
+  const combinedTitle = `${cleanedTitle} ${cleanedSubtitle ?? ''}`;
+  const isIntegralHint =
+    /\b(?:int[ée]grale|coffret|omnibus|compendium)\b/i.test(combinedTitle) &&
+    !/\b(?:texte|version)\s+int[ée]grale?\b/i.test(combinedTitle);
+
   return {
     source: 'google_books',
     isbn13,
@@ -79,7 +84,8 @@ function mapVolumeInfoToCandidate(info: GoogleBooksVolumeInfo, fallbackIsbn13 = 
     description: info.description?.trim() || undefined,
     language: info.language?.toLowerCase() || undefined,
     rawSubjects: info.categories ?? [],
-    coverUrl
+    coverUrl,
+    isIntegralHint
   };
 }
 

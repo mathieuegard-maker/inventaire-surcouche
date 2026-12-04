@@ -908,6 +908,36 @@ export class IngestionService {
           existingWork?.wikidata_qid && existingWork.volume_number !== null && !draft.wikidataWorkQid
         );
 
+        // Secours Étage 3 : si une intégrale BnF liste les titres des albums réunis (`748$a` / `300$a Réunit : "Marie" ; "Serge" ; "Les hommes"`)
+        // sans numéros directs (ex. si Inventaire.io n'a pas répondu), résoudre les numéros de tomes depuis les œuvres de la série.
+        let effectiveIncludedVolumes = draft.includedVolumes;
+        if (
+          draft.isIntegral &&
+          effectiveIncludedVolumes.length < 2 &&
+          (draft.includedWorkTitles?.length ?? 0) >= 2 &&
+          resolvedSeriesId
+        ) {
+          const seriesBooksForTitles = this.catalogRepo.listBooksBySeriesId(resolvedSeriesId);
+          const matchedVols = new Set<string>();
+          for (const wt of draft.includedWorkTitles!) {
+            const normWt = normalizeTextKey(wt);
+            if (!normWt) continue;
+            const found = seriesBooksForTitles.find(
+              (sb) =>
+                sb.is_integral === 0 &&
+                sb.volume_number !== null &&
+                (sb.normalized_title === normWt ||
+                  (tokenOverlapRatio(wt, sb.title) >= 0.85 && tokenOverlapRatio(sb.title, wt) >= 0.85))
+            );
+            if (found?.volume_number !== null && found?.volume_number !== undefined) {
+              matchedVols.add(String(found.volume_number));
+            }
+          }
+          if (matchedVols.size >= 2) {
+            effectiveIncludedVolumes = Array.from(matchedVols).sort((a, b) => parseFloat(a) - parseFloat(b));
+          }
+        }
+
         // Écriture Catalogue Central (Couche 1) en respectant STRICTEMENT locked_fields_json (Couche 2 Admin)
         const proposedBookId = existingWork?.id ?? generateId('bk');
         bookRow = this.catalogRepo.upsertBookAutomatic({
@@ -921,7 +951,7 @@ export class IngestionService {
           sortOrder: preserveCanonicalVol ? existingWork!.sort_order : draft.sortOrder,
           isHorsSerie: draft.isHorsSerie,
           isIntegral: draft.isIntegral,
-          includedVolumes: draft.includedVolumes,
+          includedVolumes: effectiveIncludedVolumes,
           authors: draft.authors,
           scriptwriters: draft.scriptwriters,
           illustrators: draft.illustrators,

@@ -46,6 +46,10 @@ export interface SourceCandidateRecord {
   isNonBook?: boolean;
   isIntegralHint?: boolean;
   integralNotes?: string;
+  /** Numéros de tomes inclus structurés (ex. Inventaire.io `wdt:P629` multi-œuvres -> `["1","2","3"]`). */
+  includedVolumesHint?: string[];
+  /** Titres des œuvres réunies (ex. BnF `748$a` / `300$a Réunit : ...` ou labels des œuvres `wdt:P629`). */
+  includedWorkTitles?: string[];
   contentKind?: 'illustrated' | 'text_only';
 }
 

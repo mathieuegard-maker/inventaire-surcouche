@@ -2,7 +2,10 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { BookView } from '../../../shared/types/domain.types';
-import { formatIntegralRangeLabel } from '../../../shared/bibliographic/integral.util';
+import {
+  formatIncludedVolumeNumbers,
+  formatIntegralRangeLabel
+} from '../../../shared/bibliographic/integral.util';
 import { formatCompactAuthors } from '../../../shared/bibliographic/text-normalize.util';
 import { t } from '../../../shared/locales';
 
@@ -55,10 +58,12 @@ const relatedOwnershipBadge = computed<{ label: string; kind: 'integral' | 'warn
   if (rel.kind === 'integral_volumes_owned') {
     const owned = rel.ownedVolumes?.length ?? 0;
     const total = rel.totalIncludedVolumes ?? 0;
+    const missingLabel =
+      formatIncludedVolumeNumbers(rel.missingVolumes ?? []) || (rel.missingVolumes ?? []).join(', ');
     return {
       label: rel.isFullyCovered
         ? t('book.relatedIntegralAllOwnedBadge', { owned, total })
-        : t('book.relatedIntegralPartialBadge', { owned, total }),
+        : t('book.relatedIntegralPartialBadge', { owned, total, missing: missingLabel || '?' }),
       kind: rel.isFullyCovered ? 'integral' : 'warning'
     };
   }

@@ -138,9 +138,10 @@ function shouldAuditRequest(method: string, path: string, query: string, statusC
     if (DOMAIN_LOGGED_ON_SUCCESS_PATHS.has(path)) return false;
   }
 
-  // Toujours tracer toutes les erreurs 4xx/5xx (sauf polling/health si 401 anonyme sur /api/me -> utile aussi)
+  // Toujours tracer toutes les erreurs 4xx/5xx (sauf reconnexions SSE 401 anonymes sur /api/jobs/stream qui bouclent toutes les 6s)
   if (isError) {
     if (path === '/api/health') return false;
+    if (path === '/api/jobs/stream' && statusCode === 401) return false;
     return true;
   }
 

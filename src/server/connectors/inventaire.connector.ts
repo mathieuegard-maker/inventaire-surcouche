@@ -1,6 +1,7 @@
 // src/server/connectors/inventaire.connector.ts
 // Connecteur Inventaire.io : graphe Édition (isbn: -> inv:...) -> Œuvre (P629) -> Série (P179), couvertures (invp:P2) & recherche textuelle.
 
+import { parseRomanNumeral } from '../../shared/bibliographic/integral.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
 import {
   cleanPublishDate,
@@ -388,39 +389,89 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
         Object.values(entities).find((e) => e.type === 'edition');
       if (!edition) return null;
 
-      const workUri = firstClaimString(edition, 'wdt:P629');
-      let work = workUri ? entities[workUri] : undefined;
-
-      // Si l'œuvre ou ses relations (P179 série, P50/P58/P110 auteurs) ne sont pas encore dans le lot, les récupérer
-      if (workUri && !work) {
-        const extra = await fetchEntitiesRaw([workUri]);
+      const workUris = claimStrings(edition, 'wdt:P629');
+      const missingWorkUris = workUris.filter((uri) => !entities[uri]);
+      if (missingWorkUris.length > 0) {
+        const extra = await fetchEntitiesRaw(missingWorkUris);
         Object.assign(entities, extra.entities);
-        work = entities[workUri] ?? (extra.redirects[workUri] ? entities[extra.redirects[workUri]] : undefined);
+        for (const [k, v] of Object.entries(extra.redirects)) {
+          redirects[k] = v;
+        }
       }
 
-      const seriesUri = firstClaimString(work, 'wdt:P179');
+      const resolvedWorks: InvEntity[] = workUris
+        .map((uri) => entities[uri] ?? (redirects[uri] ? entities[redirects[uri]] : undefined))
+        .filter((w): w is InvEntity => Boolean(w));
+
+      const isMultiWorkEdition = workUris.length >= 2;
+      const primaryWorkUri = isMultiWorkEdition ? undefined : workUris[0];
+      const primaryWork = resolvedWorks[0];
+
+      const seriesUri =
+        resolvedWorks.map((w) => firstClaimString(w, 'wdt:P179')).find((u): u is string => Boolean(u)) ?? undefined;
       const publisherUri = firstClaimString(edition, 'wdt:P123');
       const editionAuthorUris = claimStrings(edition, 'wdt:P50');
 
-      await hydrateWorkRelatives(entities, workUri ? [workUri] : [], [
+      await hydrateWorkRelatives(entities, workUris.slice(0, 10), [
         seriesUri,
         publisherUri,
         ...editionAuthorUris
       ]);
 
       const series = seriesUri ? entities[seriesUri] : undefined;
-      const creators = extractWorkCreators(entities, work ?? edition);
+      const creators = extractWorkCreators(entities, primaryWork ?? edition);
       const publisher = publisherUri ? pickLabel(entities[publisherUri]?.labels) || undefined : undefined;
 
+      const editionSubtitle = firstClaimString(edition, 'wdt:P1680') || undefined;
       const title = cleanTitle(
         firstClaimString(edition, 'wdt:P1476') ||
-          pickLabel(work?.labels) ||
+          (!isMultiWorkEdition ? pickLabel(primaryWork?.labels) : '') ||
           pickLabel(edition.labels)
       );
       if (!title) return null;
 
       const seriesName = series ? cleanSeriesName(pickLabel(series.labels)) : undefined;
-      const volumeNumber = normalizeSeriesNumber(firstClaimString(work, 'wdt:P1545'));
+
+      // Pour une édition multi-œuvres (`wdt:P629` >= 2 -> intégrale / recueil structuré dans le graphe) :
+      // - NE JAMAIS rattacher l'édition à l'œuvre unitaire n°1 (`inventaireWorkUri` / `wikidataWorkQid` = undefined)
+      // - Extraire les numéros de tomes inclus depuis `wdt:P1545` de chaque œuvre membre + leurs titres
+      // - Extraire le n° de l'intégrale uniquement depuis le sous-titre d'édition (ex. "Livre I" -> "1")
+      let volumeNumber = '';
+      let includedVolumesHint: string[] | undefined;
+      let includedWorkTitles: string[] | undefined;
+
+      if (isMultiWorkEdition) {
+        const incVols = new Set<string>();
+        const incTitles: string[] = [];
+        for (const w of resolvedWorks) {
+          const v = normalizeSeriesNumber(firstClaimString(w, 'wdt:P1545'));
+          if (v && /^\d+(?:\.\d+)?$/.test(v)) incVols.add(v);
+          const lbl = cleanTitle(pickLabel(w.labels));
+          if (lbl && !incTitles.some((t) => normalizeTextKey(t) === normalizeTextKey(lbl))) {
+            incTitles.push(lbl);
+          }
+        }
+        if (incVols.size >= 2) {
+          includedVolumesHint = Array.from(incVols).sort((a, b) => parseFloat(a) - parseFloat(b));
+        }
+        if (incTitles.length >= 2) {
+          includedWorkTitles = incTitles;
+        }
+        if (editionSubtitle) {
+          const numMatch = editionSubtitle.match(/\b(?:livre|tome|vol\.?|volume|int[ée]grale)\s*(\d{1,2}|[ivx]{1,5})\b/i);
+          if (numMatch) {
+            const rawTok = numMatch[1];
+            if (/^\d+$/.test(rawTok)) volumeNumber = String(parseInt(rawTok, 10));
+            else {
+              const rom = parseRomanNumeral(rawTok);
+              if (rom !== null) volumeNumber = String(rom);
+            }
+          }
+        }
+      } else {
+        volumeNumber = normalizeSeriesNumber(firstClaimString(primaryWork, 'wdt:P1545'));
+      }
+
       const rawPages = firstClaimString(edition, 'wdt:P1104');
       const pageCount = rawPages && /^\d+$/.test(rawPages) ? parseInt(rawPages, 10) : undefined;
       const publishYear = cleanPublishDate(firstClaimString(edition, 'wdt:P577') || '');
@@ -429,6 +480,7 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
         source: 'inventaire',
         isbn13,
         title,
+        subtitle: editionSubtitle ? cleanTitle(editionSubtitle) : undefined,
         seriesName: seriesName || undefined,
         seriesLinkKind: seriesName ? 'graph_p179' : undefined,
         volumeNumber: volumeNumber || undefined,
@@ -442,9 +494,12 @@ export function createInventaireConnector(http: HttpClient): InventaireConnector
         publishYear: publishYear || undefined,
         pageCount,
         rawSubjects: [],
-        wikidataWorkQid: extractWikidataQid(workUri),
-        inventaireWorkUri: workUri,
-        coverUrl: resolveInvImageUrl(edition) ?? resolveInvImageUrl(work)
+        wikidataWorkQid: extractWikidataQid(primaryWorkUri),
+        inventaireWorkUri: primaryWorkUri,
+        isIntegralHint: isMultiWorkEdition ? true : undefined,
+        includedVolumesHint,
+        includedWorkTitles,
+        coverUrl: resolveInvImageUrl(edition) ?? (!isMultiWorkEdition ? resolveInvImageUrl(primaryWork) : undefined)
       };
     },
 

@@ -173,7 +173,9 @@ describe('integral.util', () => {
     const fullCov = findOwnedVolumesCoveredByIntegral(integral, ownedUnitaries);
     expect(fullCov).toEqual({
       kind: 'integral_volumes_owned',
+      includedVolumes: ['10', '11', '12'],
       ownedVolumes: ['10', '11', '12'],
+      missingVolumes: [],
       totalIncludedVolumes: 3,
       isFullyCovered: true
     });
@@ -181,7 +183,9 @@ describe('integral.util', () => {
     const partialCov = findOwnedVolumesCoveredByIntegral(integral, ownedUnitaries.slice(0, 2));
     expect(partialCov).toEqual({
       kind: 'integral_volumes_owned',
+      includedVolumes: ['10', '11', '12'],
       ownedVolumes: ['10', '11'],
+      missingVolumes: ['12'],
       totalIncludedVolumes: 3,
       isFullyCovered: false
     });

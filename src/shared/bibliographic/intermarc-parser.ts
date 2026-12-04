@@ -56,6 +56,8 @@ export interface ParsedMarcRecord {
   isIntegralHint: boolean;
   /** Notes bibliographiques MARC (250/205 édition, 300/311/327 contenu/dépouillement) utiles à la détection des intégrales. */
   integralNotes?: string;
+  /** Titres analytiques des œuvres réunies dans le volume (INTERMARC `748$a` ou clause `300$a Réunit : "..." ; "..."`). */
+  includedWorkTitles?: string[];
   rawFormat?: string;
   /** Signal structurel ISO/RDA 051 / illustrateurs : distingue BD/albums illustrés vs romans purement textuels. */
   contentKind?: 'illustrated' | 'text_only';
@@ -74,7 +76,31 @@ const UNABRIDGED_PROSE_MENTION_RE =
   /(?:^|[^a-zA-ZÀ-ÿ])(?:texte|version|[ée]dition|ed\.?|œuvre)\s+int[ée]grale?(?![a-zA-ZÀ-ÿ])/i;
 
 const COMPILATION_NOTE_RE =
-  /\b(?:r[ée]unit\s+(?:les\s+)?(?:tomes?|vol\.?|volumes?|albums?|livres?|[0-9]+\s+tomes?|(?:deux|trois|quatre|cinq|six|sept|huit|neuf|dix|douze)\s+(?:premiers?\s+)?(?:tomes?|albums?|volumes?))|r[ée]unit\s*:|contient\s+(?:les\s+)?(?:tomes?|vol\.?|volumes?|albums?)|int[ée]grale\s+(?:des\s+tomes?|du\s+cycle|tomes?)|coffret\s+int[ée]gral|monovolume\s+int[ée]grale?)\b/i;
+  /\b(?:r[ée]unit\s*:|contient\s*:|r[ée]unit\s+(?:les\s+)?(?:tomes?|actes?|vol\.?|volumes?|albums?|livres?|[0-9]+\s+tomes?|(?:deux|trois|quatre|cinq|six|sept|huit|neuf|dix|douze)\s+(?:premiers?\s+)?(?:tomes?|actes?|albums?|volumes?))\b|contient\s+(?:les\s+)?(?:tomes?|actes?|vol\.?|volumes?|albums?)\b|int[ée]grale\s+(?:des\s+tomes?|du\s+cycle|tomes?)\b|coffret\s+int[ée]gral\b|monovolume\s+int[ée]grale?\b)/i;
+
+function extractIncludedTitlesFromReunitNote(notes: string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const note of notes) {
+    const m = note.match(/\b(?:r[ée]unit|contient)\s*:\s*(.+)$/i);
+    if (!m) continue;
+    const segments = m[1].split(/\s*;\s*/);
+    if (segments.length < 2) continue;
+    for (const seg of segments) {
+      const cleaned = seg
+        .replace(/^[\s"«“”»'’]+|[\s"«“”»'’.]+$/g, '')
+        .replace(/^(?:t\.?\s*|tome\s*|n°\s*)?\d{1,3}\s*[,.:–-]\s*/i, '')
+        .replace(/^[\s"«“”»'’]+|[\s"«“”»'’.]+$/g, '')
+        .trim();
+      const key = normalizeTextKey(cleaned);
+      if (cleaned.length >= 2 && key && !seen.has(key)) {
+        seen.add(key);
+        out.push(cleaned);
+      }
+    }
+  }
+  return out.length >= 2 ? out : [];
+}
 
 const EXCLUDED_RESP_CLAUSE_RE =
   /^(?:\[?\s*)?(?:d['’]apr[èe]s|adapt(?:[ée]e?s?|ation)|trad(?:uit[es]?|uction|\.)|pr[ée]face|postface|avant-propos|lettrage|maquette|couverture|photographies?|photos?|sous\s+la\s+direction|dirig[ée]|coordonn[ée]|[ée]dit[ée]|pr[ée]sent[ée]|conception|supervision|encrage|story-?board|avec\s+la\s+(?:collaboration|participation)|en\s+collaboration|assist[ée]|d[ée]cors?)\b/i;
@@ -346,6 +372,7 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
   const rawSubjects: string[] = [];
   const editionStatements: string[] = [];
   const noteClauses: string[] = [];
+  const analyticalTitles: string[] = [];
   const responsibilityMentions: string[] = [];
 
   // Langue depuis 008 (InterMarc), 041$a/$h (InterMarc) ou 101$a/$c (UNIMARC)
@@ -539,6 +566,14 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
       if (noteText) noteClauses.push(noteText);
     }
 
+    // Titres analytiques d'œuvres réunies dans le volume : 748$a (InterMarc BnF — intégrales / compilations)
+    if (f.tag === '748') {
+      const a = cleanTitle(sf('a'));
+      if (a && a.length >= 2 && !analyticalTitles.some((t) => normalizeTextKey(t) === normalizeTextKey(a))) {
+        analyticalTitles.push(a);
+      }
+    }
+
     // Éditeur & Date : 260 (InterMarc), 214/210 (UNIMARC)
     if (f.tag === '260' || f.tag === '214' || f.tag === '210') {
       const pub = cleanPublisher(sf('c') || sf('b'));
@@ -706,8 +741,19 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
     (isExplicitGraphic || Boolean(ensembleSeriesName)) &&
     !isUnabridgedProse;
 
+  const reunitTitles = extractIncludedTitlesFromReunitNote(noteClauses);
+  const includedWorkTitlesMap = new Map<string, string>();
+  for (const t of [...analyticalTitles, ...reunitTitles]) {
+    const key = normalizeTextKey(t);
+    if (key && !includedWorkTitlesMap.has(key)) includedWorkTitlesMap.set(key, t);
+  }
+  const includedWorkTitles =
+    includedWorkTitlesMap.size >= 2 ? Array.from(includedWorkTitlesMap.values()) : undefined;
+
   const noteOrDescCompilationHint =
-    COMPILATION_NOTE_RE.test(notesText) || COMPILATION_NOTE_RE.test(description ?? '');
+    COMPILATION_NOTE_RE.test(notesText) ||
+    COMPILATION_NOTE_RE.test(description ?? '') ||
+    (analyticalTitles.length >= 2 && (isExplicitGraphic || Boolean(ensembleSeriesName)));
 
   const isShortSingleGraphicVolume = Boolean(
     isExplicitGraphic &&
@@ -768,6 +814,7 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
     isNonBook,
     isIntegralHint,
     integralNotes,
+    includedWorkTitles,
     rawFormat,
     contentKind
   };

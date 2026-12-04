@@ -81,6 +81,7 @@ function toCandidate(parsed: ParsedMarcRecord, fallbackIsbn13: string): SourceCa
     isNonBook: parsed.isNonBook,
     isIntegralHint: parsed.isIntegralHint,
     integralNotes: parsed.integralNotes,
+    includedWorkTitles: parsed.includedWorkTitles,
     contentKind: parsed.contentKind
   };
 }

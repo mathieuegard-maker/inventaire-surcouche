@@ -87,14 +87,19 @@ const statusMessage = computed(() => {
   const rel = book.relatedOwnership;
   if (rel) {
     if (rel.kind === 'integral_volumes_owned') {
-      const volsLabel = formatIncludedVolumeNumbers(rel.ownedVolumes ?? []) || (rel.ownedVolumes ?? []).join(', ');
+      const includedLabel =
+        formatIncludedVolumeNumbers(rel.includedVolumes ?? book.includedVolumes ?? []) ||
+        (rel.includedVolumes ?? book.includedVolumes ?? []).join(', ');
+      const ownedLabel = formatIncludedVolumeNumbers(rel.ownedVolumes ?? []) || (rel.ownedVolumes ?? []).join(', ');
+      const missingLabel =
+        formatIncludedVolumeNumbers(rel.missingVolumes ?? []) || (rel.missingVolumes ?? []).join(', ');
       if (rel.isFullyCovered) {
-        return t('dashboard.quickCheckIntegralAllOwned', { volumes: volsLabel });
+        return t('dashboard.quickCheckIntegralAllOwned', { included: includedLabel || ownedLabel });
       }
       return t('dashboard.quickCheckIntegralPartialOwned', {
-        owned: rel.ownedVolumes?.length ?? 0,
-        total: rel.totalIncludedVolumes ?? 0,
-        volumes: volsLabel
+        included: includedLabel || ownedLabel,
+        owned: ownedLabel,
+        missing: missingLabel || '?'
       });
     }
     if (rel.kind === 'same_volume_other_edition') {
@@ -111,6 +116,10 @@ const statusMessage = computed(() => {
     }
   }
   if (book.ownershipStatus === 'wish') return t('dashboard.quickCheckWished');
+  if (book.isIntegral && book.includedVolumes.length > 0) {
+    const includedLabel = formatIncludedVolumeNumbers(book.includedVolumes) || book.includedVolumes.join(', ');
+    return t('dashboard.quickCheckIntegralNoneOwned', { included: includedLabel });
+  }
   return t('dashboard.quickCheckNotOwned');
 });
 

@@ -113,8 +113,10 @@ export type RelatedOwnershipKind =
 
 export interface RelatedOwnershipHint {
   kind: RelatedOwnershipKind;
-  /** Pour 'integral_volumes_owned' : tomes déjà possédés dans cette intégrale */
+  /** Pour 'integral_volumes_owned' : détail exact des tomes contenus, déjà possédés et manquants */
+  includedVolumes?: string[];
   ownedVolumes?: string[];
+  missingVolumes?: string[];
   totalIncludedVolumes?: number;
   isFullyCovered?: boolean;
   /** Pour 'same_volume_other_edition' : fiche déjà possédée pour le même tome */

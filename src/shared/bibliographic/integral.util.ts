@@ -469,12 +469,15 @@ export function findOwnedVolumesCoveredByIntegral(
 
   const ownedVolumes = normalizedIncluded.filter((v) => ownedVolSet.has(v));
   if (ownedVolumes.length === 0) return null;
+  const missingVolumes = normalizedIncluded.filter((v) => !ownedVolSet.has(v));
 
   return {
     kind: 'integral_volumes_owned',
+    includedVolumes: normalizedIncluded,
     ownedVolumes,
+    missingVolumes,
     totalIncludedVolumes: normalizedIncluded.length,
-    isFullyCovered: ownedVolumes.length >= normalizedIncluded.length
+    isFullyCovered: missingVolumes.length === 0
   };
 }
 

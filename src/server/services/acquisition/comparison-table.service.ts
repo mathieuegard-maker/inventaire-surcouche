@@ -35,6 +35,7 @@ export interface ConsolidatedBookDraft {
   isHorsSerie: boolean;
   isIntegral: boolean;
   includedVolumes: string[];
+  includedWorkTitles?: string[];
   authors: string[];
   scriptwriters: string[];
   illustrators: string[];
@@ -311,8 +312,8 @@ export class ComparisonTableService {
     );
     const rawTitle = (preferSudocCleanTitle ? sudocCol!.title : pickBestString(columns, (c) => c.title)) ?? '';
     if (!rawTitle) return null;
-    const title = cleanTitle(stripRedundantSeriesPrefix(rawTitle, seriesName));
-    const normalizedTitle = normalizeTextKey(title);
+    let title = cleanTitle(stripRedundantSeriesPrefix(rawTitle, seriesName));
+    let normalizedTitle = normalizeTextKey(title);
 
     // 3. Numéro de tome (uniquement depuis des colonnes compatibles avec la série retenue)
     let volumeLabel: string | null = null;
@@ -351,6 +352,7 @@ export class ComparisonTableService {
     // 4. Intégrale (JAMAIS déduite du seul nombre de pages) & Hors-série (évalué APRÈS agrégation)
     const fullTextForFlags = [
       rawTitle,
+      ...columns.map((c) => c.title ?? ''),
       ...columns.map((c) => c.subtitle ?? ''),
       volumeLabel ?? ''
     ].join(' ');
@@ -361,26 +363,74 @@ export class ComparisonTableService {
       .filter(Boolean)
       .join(' ; ');
 
+    const graphIncludedVols = Array.from(
+      new Set(
+        columns
+          .flatMap((c) => c.includedVolumesHint ?? [])
+          .map((v) => normalizeSeriesNumber(v))
+          .filter((v) => /^\d+(?:\.\d+)?$/.test(v))
+      )
+    ).sort((a, b) => parseFloat(a) - parseFloat(b));
+
+    const includedWorkTitlesMap = new Map<string, string>();
+    for (const col of columns) {
+      for (const wt of col.includedWorkTitles ?? []) {
+        const cleanWt = cleanTitle(wt);
+        const key = normalizeTextKey(cleanWt);
+        if (cleanWt && key && !includedWorkTitlesMap.has(key)) {
+          includedWorkTitlesMap.set(key, cleanWt);
+        }
+      }
+    }
+    const includedWorkTitles = Array.from(includedWorkTitlesMap.values());
+
     const parsedTitleIntegralRange = extractIncludedVolumesFromTitle(fullTextForFlags);
     const parsedNotesIntegralRange = extractIncludedVolumesFromEditorialText(editorialNotesAndDesc);
     const hasIntegralSignal =
       columns.some((c) => c.isIntegralHint) ||
+      graphIncludedVols.length >= 2 ||
       (parsedTitleIntegralRange.length >= 2 &&
         /\b(int[ée]grale|coffret|omnibus|compendium|tomes?|actes?|vol\.?|volumes?|livres?|albums?)\b/i.test(
           fullTextForFlags
         ));
 
     const isIntegral = Boolean(hasIntegralSignal);
-    // Privilégier la liste la plus riche entre le titre et les notes MARC (300/327) / résumé
+    // Priorité stricte pour les tomes inclus :
+    // 1. Graphe structuré (Inventaire wdt:P629 multi-œuvres -> ex. ["1","2","3"]),
+    // 2. Notes MARC (300$a / 327$a) ou plage explicite du titre (la plus riche).
     const includedVolumes = isIntegral
-      ? parsedNotesIntegralRange.length > parsedTitleIntegralRange.length
-        ? parsedNotesIntegralRange
-        : parsedTitleIntegralRange.length >= 2
-          ? parsedTitleIntegralRange
-          : parsedNotesIntegralRange.length > 0
-            ? parsedNotesIntegralRange
-            : parsedTitleIntegralRange
+      ? graphIncludedVols.length >= 2
+        ? graphIncludedVols
+        : parsedNotesIntegralRange.length > parsedTitleIntegralRange.length
+          ? parsedNotesIntegralRange
+          : parsedTitleIntegralRange.length >= 2
+            ? parsedTitleIntegralRange
+            : parsedNotesIntegralRange.length > 0
+              ? parsedNotesIntegralRange
+              : parsedTitleIntegralRange
       : [];
+
+    // Si c'est une intégrale confirmée mais que le titre retenu (ex. BnF "Magasin général") est générique sans mention d'intégrale,
+    // préférer un titre d'intégrale explicite d'une autre source (ex. Open Library "Magasin Général : Intégrale - Livre 1")
+    // ou enrichir proprement le titre et le libellé ("Int. 1").
+    if (isIntegral) {
+      const hasExplicitIntegralWord = /\b(?:int[ée]grale|coffret|omnibus|compendium|actes?)\b/i.test(title);
+      if (!hasExplicitIntegralWord && isGenericVolumeTitle(title, seriesName ?? '')) {
+        const explicitColTitle = columns
+          .map((c) => (c.title ? cleanTitle(c.title) : ''))
+          .find((t) => Boolean(t) && /\b(?:int[ée]grale|coffret|omnibus|compendium)\b/i.test(t));
+        if (explicitColTitle) {
+          title = explicitColTitle;
+          normalizedTitle = normalizeTextKey(title);
+        } else if (seriesName) {
+          title = volumeNumber ? `${seriesName} — Intégrale ${volumeNumber}` : `${seriesName} — Intégrale`;
+          normalizedTitle = normalizeTextKey(title);
+        }
+      }
+      if (volumeNumber !== null && (!volumeLabel || /^\d+$/.test(volumeLabel))) {
+        volumeLabel = `Int. ${volumeNumber}`;
+      }
+    }
 
     // Hors-série évalué après agrégation (un tome numéroté entier standard n'est pas HS sauf mention explicite HS)
     const isHorsSerie =
@@ -482,6 +532,7 @@ export class ComparisonTableService {
       isHorsSerie,
       isIntegral,
       includedVolumes,
+      includedWorkTitles,
       authors,
       scriptwriters: effectiveScriptwriters,
       illustrators,

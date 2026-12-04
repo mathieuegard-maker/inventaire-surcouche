@@ -179,15 +179,20 @@ const relatedOwnershipBanner = computed<{
   linkLabel: string;
 } | null>(() => {
   const b = book.value;
-  const rel = b?.relatedOwnership;
-  if (!b || !rel || b.ownershipStatus === 'owned' || b.ownedViaIntegral) return null;
+  if (!b || b.ownershipStatus === 'owned' || b.ownedViaIntegral) return null;
+  const rel = b.relatedOwnership;
 
-  if (rel.kind === 'integral_volumes_owned') {
-    const volsLabel = formatIncludedVolumeNumbers(rel.ownedVolumes ?? []) || (rel.ownedVolumes ?? []).join(', ');
+  if (rel?.kind === 'integral_volumes_owned') {
+    const includedLabel =
+      formatIncludedVolumeNumbers(rel.includedVolumes ?? b.includedVolumes ?? []) ||
+      (rel.includedVolumes ?? b.includedVolumes ?? []).join(', ');
+    const ownedLabel = formatIncludedVolumeNumbers(rel.ownedVolumes ?? []) || (rel.ownedVolumes ?? []).join(', ');
+    const missingLabel =
+      formatIncludedVolumeNumbers(rel.missingVolumes ?? []) || (rel.missingVolumes ?? []).join(', ');
     if (rel.isFullyCovered) {
       return {
         bannerClass: 'ds-banner--success',
-        message: t('book.relatedIntegralAllOwnedBanner', { volumes: volsLabel }),
+        message: t('book.relatedIntegralAllOwnedBanner', { included: includedLabel || ownedLabel }),
         linkTo: b.seriesId ? `/series/${encodeURIComponent(b.seriesId)}` : null,
         linkLabel: t('book.openRelatedSeriesBtn')
       };
@@ -195,14 +200,26 @@ const relatedOwnershipBanner = computed<{
     return {
       bannerClass: 'ds-banner--warning',
       message: t('book.relatedIntegralPartialBanner', {
-        owned: rel.ownedVolumes?.length ?? 0,
-        total: rel.totalIncludedVolumes ?? 0,
-        volumes: volsLabel
+        included: includedLabel || ownedLabel,
+        owned: ownedLabel,
+        missing: missingLabel || '?'
       }),
       linkTo: b.seriesId ? `/series/${encodeURIComponent(b.seriesId)}` : null,
       linkLabel: t('book.openRelatedSeriesBtn')
     };
   }
+
+  if (!rel && b.isIntegral && b.includedVolumes.length > 0) {
+    const includedLabel = formatIncludedVolumeNumbers(b.includedVolumes) || b.includedVolumes.join(', ');
+    return {
+      bannerClass: 'ds-banner--info',
+      message: t('book.relatedIntegralNoneBanner', { included: includedLabel }),
+      linkTo: b.seriesId ? `/series/${encodeURIComponent(b.seriesId)}` : null,
+      linkLabel: t('book.openRelatedSeriesBtn')
+    };
+  }
+
+  if (!rel) return null;
 
   if (rel.kind === 'same_volume_other_edition') {
     return {
