@@ -113,7 +113,21 @@ export const fr = {
     laterBtn: 'Plus tard',
     offlineReadyTitle: 'Prêt pour le mode hors-ligne',
     offlineReadyMessage: "L'application est prête à fonctionner sans connexion.",
-    understoodBtn: 'Compris'
+    understoodBtn: 'Compris',
+    versionBadge: 'Version {version}',
+    versionMismatchBadge: 'App {client} · Serveur {server}',
+    updateReadyBadge: 'Mise à jour prête',
+    checkUpdateBtn: 'Vérifier les mises à jour',
+    forceUpdateBtn: 'Mettre à jour l’application',
+    alreadyUpToDateToast: 'L’application est déjà sur la dernière version ({version}).',
+    updatingAppToast: 'Mise à jour de l’application en cours…',
+    checkUpdateOfflineToast: 'Impossible de vérifier les mises à jour hors connexion.',
+    profileCardTitle: 'Application & Mises à jour',
+    profileCardDesc:
+      'Vérifiez manuellement si une nouvelle version est disponible et installez-la en un clic, même si vous avez fermé la fenêtre de mise à jour au démarrage.',
+    profileCardAvailableDesc:
+      'Une nouvelle version de l’application est prête à être installée. Cliquez ci-dessous pour recharger sur la dernière version.',
+    profileUpdateBanner: 'Une nouvelle version de l’application est prête à être installée.'
   },
   dashboard: {
     title: 'Tableau de bord',
@@ -760,6 +774,10 @@ export const fr = {
     searchExternalHeader: 'Catalogue externe ({count})',
     searchExternalCollapsedBtn: 'Voir d’autres ouvrages isolés ({count})',
     searchExternalEditionsCount: '{count} éditions regroupées',
+    searchResultsSummaryFound: 'Résultats de la recherche ({count})',
+    searchResultsSummaryEmpty: 'Aucun résultat trouvé',
+    lookupResultsSummaryFound: '{count} proposition(s) trouvée(s)',
+    lookupResultsSummaryEmpty: 'Aucune proposition trouvée',
     searchEmpty: 'Aucun résultat trouvé pour cette recherche.',
     searchImportBtn: 'Consulter / Importer',
     clearField: 'Effacer ce champ',

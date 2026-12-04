@@ -2,12 +2,13 @@
 <!-- Panneau réutilisable (DRY) de recherche bibliographique 6 champs + caméra ISBN + liste de propositions avec couvertures.
      Utilisé en modale (BookLookupModal) et en page pleine (BookCreateView étape 1). -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { Camera } from '@lucide/vue';
 import CameraBarcodeModal from '../modals/CameraBarcodeModal.vue';
 import { apiRequest, ApiClientError } from '../../api/client';
 import { useUiStore } from '../../stores/ui.store';
 import type { PhotoCandidateOption } from '../../stores/scan.store';
+import { blurActiveTextInput, createResultsScrollController } from '../../utils/scroll-to-results';
 import { t } from '../../../shared/locales';
 
 export interface BookLookupHints {
@@ -72,6 +73,9 @@ const pickerCameraOpen = ref(false);
 const searching = ref(false);
 const hasSearched = ref(false);
 const options = ref<PhotoCandidateOption[]>([]);
+const lookupResultsRef = ref<HTMLElement | null>(null);
+const lookupResultsStatusRef = ref<HTMLElement | null>(null);
+const lookupResultsScroller = createResultsScrollController();
 let searchSeq = 0;
 
 const hasAnyInput = computed(() =>
@@ -141,6 +145,7 @@ watch(
 
 onBeforeUnmount(() => {
   searchSeq++;
+  lookupResultsScroller.cancelPending();
   if (searching.value) {
     searching.value = false;
   }
@@ -166,6 +171,7 @@ function handlePickerDetected(isbn13: string): void {
 
 async function handleSubmit(overrideHints?: BookLookupHints): Promise<void> {
   const hints = overrideHints ?? buildHints();
+  blurActiveTextInput();
   if (props.mode === 'retry') {
     emit('submit-hints', hints);
     return;
@@ -183,6 +189,10 @@ async function handleSubmit(overrideHints?: BookLookupHints): Promise<void> {
     if (seq !== searchSeq) return;
     options.value = res.options;
     hasSearched.value = true;
+    await nextTick();
+    if (seq === searchSeq) {
+      await lookupResultsScroller.scrollToResults(lookupResultsRef.value, lookupResultsStatusRef.value);
+    }
   } catch (err) {
     if (seq !== searchSeq) return;
     uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
@@ -357,7 +367,20 @@ defineExpose({ reset });
     </form>
 
     <!-- Liste des propositions trouvées avec couvertures (mode 'pick') -->
-    <div v-if="mode === 'pick' && hasSearched" class="ds-stack">
+    <div v-if="mode === 'pick' && hasSearched" ref="lookupResultsRef" class="ds-stack lookup-results-section">
+      <p
+        ref="lookupResultsStatusRef"
+        tabindex="-1"
+        role="status"
+        aria-live="polite"
+        class="lookup-results-status"
+      >
+        {{
+          options.length > 0
+            ? t('scan.lookupResultsSummaryFound', { count: options.length })
+            : t('scan.lookupResultsSummaryEmpty')
+        }}
+      </p>
       <div v-if="options.length === 0" class="ds-panel ds-stack lookup-not-found-box">
         <p v-if="allowManualCreate" class="lookup-not-found-msg">
           {{ t('scan.lookupNotFoundAskCreate') }}
@@ -517,5 +540,20 @@ defineExpose({ reset });
   gap: var(--space-1);
   flex: 1;
   min-width: 0;
+}
+
+.lookup-results-section {
+  scroll-margin-top: calc(var(--header-height) + env(safe-area-inset-top, 0px) + var(--space-3));
+}
+
+.lookup-results-status {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.lookup-results-status:focus:not(:focus-visible) {
+  outline: none;
 }
 </style>

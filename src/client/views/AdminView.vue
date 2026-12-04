@@ -33,8 +33,8 @@ import { apiRequest, ApiClientError } from '../api/client';
 import { useAuthStore } from '../stores/auth.store';
 import { useLibraryStore } from '../stores/library.store';
 import { useUiStore } from '../stores/ui.store';
+import { useAppUpdate } from '../composables/useAppUpdate';
 import { t } from '../../shared/locales';
-import { APP_VERSION, APP_VERSION_LABEL } from '../../shared/version';
 import {
   ADMIN_CATALOG_SORT_KEYS,
   BOOK_MAIN_CATEGORIES,
@@ -160,66 +160,16 @@ function handleMessageCountsChanged(counts: { openCount: number; unreadCount: nu
   }
 }
 
-// Version client vs serveur & mise à jour manuelle PWA
-const serverVersion = ref<string | null>(null);
-const checkingUpdate = ref(false);
-const hasVersionMismatch = computed(
-  () => Boolean(serverVersion.value && serverVersion.value !== APP_VERSION)
-);
-
-async function loadServerHealth(): Promise<void> {
-  try {
-    const res = await fetch('/api/health', { cache: 'no-store' });
-    if (!res.ok) return;
-    const data = (await res.json()) as { version?: string };
-    if (typeof data.version === 'string' && data.version.trim()) {
-      serverVersion.value = data.version.trim();
-    }
-  } catch {
-    // ignore si hors-ligne
-  }
-}
-
-async function handleCheckOrForceUpdate(): Promise<void> {
-  if (checkingUpdate.value) return;
-  checkingUpdate.value = true;
-  try {
-    await loadServerHealth();
-    let activatedWaiting = false;
-
-    if ('serviceWorker' in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration();
-      if (reg) {
-        await reg.update().catch(() => {});
-        const waiting = reg.waiting;
-        if (waiting) {
-          activatedWaiting = true;
-          uiStore.pushToast(t('admin.updatingAppToast'), 'info');
-          navigator.serviceWorker.addEventListener(
-            'controllerchange',
-            () => window.location.reload(),
-            { once: true }
-          );
-          waiting.postMessage({ type: 'SKIP_WAITING' });
-          window.setTimeout(() => window.location.reload(), 1200);
-          return;
-        }
-      }
-    }
-
-    if (hasVersionMismatch.value) {
-      uiStore.pushToast(t('admin.updatingAppToast'), 'info');
-      window.location.reload();
-      return;
-    }
-
-    if (!activatedWaiting) {
-      uiStore.pushToast(t('admin.alreadyUpToDateToast', { version: APP_VERSION_LABEL }), 'success');
-    }
-  } finally {
-    checkingUpdate.value = false;
-  }
-}
+// Version client vs serveur & mise à jour manuelle PWA (DRY partagé avec Mon Profil)
+const {
+  APP_VERSION_LABEL,
+  serverVersion,
+  hasVersionMismatch,
+  hasUpdateAvailable,
+  checkingUpdate,
+  loadServerHealth,
+  checkOrForceUpdate: handleCheckOrForceUpdate
+} = useAppUpdate();
 
 // ==================== OVERVIEW (KPIS CLIQUABLES & ACTIVITÉ AGRÉGÉE) ====================
 const overview = ref<AdminOverview | null>(null);
@@ -922,18 +872,20 @@ onMounted(() => {
       <div class="ds-row">
         <span
           class="ds-badge"
-          :class="hasVersionMismatch ? 'admin-version-badge--outdated' : 'ds-badge--accent'"
+          :class="hasUpdateAvailable ? 'admin-version-badge--outdated' : 'ds-badge--accent'"
         >
           {{
             hasVersionMismatch && serverVersion
               ? t('admin.versionMismatchBadge', { client: APP_VERSION_LABEL, server: `v${serverVersion}` })
-              : t('admin.versionBadge', { version: APP_VERSION_LABEL })
+              : hasUpdateAvailable
+                ? t('pwa.updateReadyBadge')
+                : t('admin.versionBadge', { version: APP_VERSION_LABEL })
           }}
         </span>
         <button
           type="button"
           class="ds-btn ds-btn--sm"
-          :class="{ 'ds-btn--primary': hasVersionMismatch }"
+          :class="{ 'ds-btn--primary': hasUpdateAvailable }"
           :disabled="checkingUpdate"
           @click="handleCheckOrForceUpdate"
         >
@@ -941,7 +893,7 @@ onMounted(() => {
           {{
             checkingUpdate
               ? t('app.loading')
-              : hasVersionMismatch
+              : hasUpdateAvailable
                 ? t('admin.forceUpdateBtn')
                 : t('admin.checkUpdateBtn')
           }}

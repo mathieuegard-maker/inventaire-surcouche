@@ -15,6 +15,7 @@ import {
   LogOut,
   Mail,
   Palette,
+  RefreshCw,
   RotateCcw,
   ScanBarcode,
   Shield,
@@ -27,6 +28,7 @@ import ContactModal from '../components/contact/ContactModal.vue';
 import SupportConversationCard from '../components/contact/SupportConversationCard.vue';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
+import { useAppUpdate } from '../composables/useAppUpdate';
 import { apiDownloadFile, apiRequest, ApiClientError } from '../api/client';
 import { isExclusiveMainCategoryLabel } from '../../shared/bibliographic/category-classifier';
 import { t } from '../../shared/locales';
@@ -45,6 +47,15 @@ const route = useRoute();
 const router = useRouter();
 const authStore = useAuthStore();
 const uiStore = useUiStore();
+const {
+  APP_VERSION_LABEL,
+  serverVersion,
+  hasVersionMismatch,
+  hasUpdateAvailable,
+  checkingUpdate,
+  loadServerHealth,
+  checkOrForceUpdate
+} = useAppUpdate();
 
 const validTabs: ProfileTab[] = ['account', 'appearance', 'genres', 'stats', 'notifications', 'help'];
 
@@ -620,6 +631,7 @@ watch(
 );
 
 onMounted(() => {
+  void loadServerHealth();
   if (activeTab.value !== 'help') {
     void loadUnreadSupportBadge();
   }
@@ -633,6 +645,34 @@ onMounted(() => {
       <button type="button" class="ds-btn ds-btn--sm profile-logout-btn" @click="handleLogout">
         <LogOut :size="15" aria-hidden="true" />
         {{ t('auth.logoutBtn') }}
+      </button>
+    </div>
+
+    <!-- Bandeau discret visible dès qu'une mise à jour PWA est en attente (ex. pop-up fermée au démarrage) -->
+    <div
+      v-if="hasUpdateAvailable"
+      class="ds-banner ds-banner--warning ds-row ds-row--between profile-update-banner"
+      role="status"
+      aria-live="polite"
+    >
+      <span class="ds-row">
+        <RefreshCw :size="16" aria-hidden="true" />
+        <span>
+          {{
+            hasVersionMismatch && serverVersion
+              ? `${t('pwa.profileUpdateBanner')} (${t('pwa.versionMismatchBadge', { client: APP_VERSION_LABEL, server: `v${serverVersion}` })})`
+              : t('pwa.profileUpdateBanner')
+          }}
+        </span>
+      </span>
+      <button
+        type="button"
+        class="ds-btn ds-btn--primary ds-btn--sm"
+        :disabled="checkingUpdate"
+        @click="checkOrForceUpdate"
+      >
+        <RefreshCw :size="14" aria-hidden="true" />
+        {{ checkingUpdate ? t('app.loading') : t('pwa.forceUpdateBtn') }}
       </button>
     </div>
 
@@ -791,6 +831,49 @@ onMounted(() => {
         <button type="button" class="ds-btn ds-btn--soft ds-btn--sm" @click="handleAdminClick">
           {{ t('nav.admin') }}
         </button>
+      </div>
+
+      <!-- Vérification & mise à jour manuelle de l'application (accessible à tous les utilisateurs) -->
+      <div class="ds-card ds-stack--sm">
+        <div class="ds-row ds-row--between profile-update-head">
+          <div class="ds-row">
+            <RefreshCw :size="18" aria-hidden="true" />
+            <h2>{{ t('pwa.profileCardTitle') }}</h2>
+          </div>
+          <span
+            class="ds-badge"
+            :class="hasUpdateAvailable ? 'profile-version-badge--outdated' : 'ds-badge--accent'"
+          >
+            {{
+              hasVersionMismatch && serverVersion
+                ? t('pwa.versionMismatchBadge', { client: APP_VERSION_LABEL, server: `v${serverVersion}` })
+                : hasUpdateAvailable
+                  ? t('pwa.updateReadyBadge')
+                  : t('pwa.versionBadge', { version: APP_VERSION_LABEL })
+            }}
+          </span>
+        </div>
+        <p class="ds-text-muted profile-update-desc">
+          {{ hasUpdateAvailable ? t('pwa.profileCardAvailableDesc') : t('pwa.profileCardDesc') }}
+        </p>
+        <div class="ds-row">
+          <button
+            type="button"
+            class="ds-btn"
+            :class="{ 'ds-btn--primary': hasUpdateAvailable }"
+            :disabled="checkingUpdate"
+            @click="checkOrForceUpdate"
+          >
+            <RefreshCw :size="15" aria-hidden="true" />
+            {{
+              checkingUpdate
+                ? t('app.loading')
+                : hasUpdateAvailable
+                  ? t('pwa.forceUpdateBtn')
+                  : t('pwa.checkUpdateBtn')
+            }}
+          </button>
+        </div>
       </div>
 
       <div class="ds-card ds-stack">
@@ -1629,5 +1712,23 @@ onMounted(() => {
   color: var(--text-primary);
   text-decoration: none;
   text-align: left;
+}
+
+.profile-update-banner {
+  gap: var(--space-3);
+}
+
+.profile-update-head {
+  gap: var(--space-2);
+}
+
+.profile-update-desc {
+  margin: 0;
+}
+
+.profile-version-badge--outdated {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+  border-color: var(--warning-text);
 }
 </style>

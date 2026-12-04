@@ -2,7 +2,7 @@
 <!-- Hub d'acquisition unifié (V2.6 mobile-first) : Photo IA (multi-photos, notification push & historique 30j),
      Mode Rafale (sélection persistante), Scan simple, Recherche multi-critères, Importer et Création manuelle. -->
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
   Bell,
@@ -43,6 +43,7 @@ import { useScanStore, type PhotoJobItem, type PhotoJobResultPayload, type ScanT
 import { useJobsStore } from '../stores/jobs.store';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
+import { blurActiveTextInput, createResultsScrollController } from '../utils/scroll-to-results';
 import { useUiStore } from '../stores/ui.store';
 import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
@@ -861,12 +862,28 @@ async function handleCommitSearchSeries(targetStatus: 'owned' | 'wish'): Promise
   }
 }
 
+const searchResultsRef = ref<HTMLElement | null>(null);
+const searchResultsStatusRef = ref<HTMLElement | null>(null);
+const searchResultsScroller = createResultsScrollController();
+
+onBeforeUnmount(() => {
+  searchResultsScroller.cancelPending();
+});
+
 const hasSearchResults = computed(
   () =>
     Boolean(scanStore.searchSeriesDiscovery?.options.length) ||
     scanStore.searchSeries.length > 0 ||
     scanStore.searchBooks.length > 0 ||
     scanStore.searchExternalBooks.length > 0
+);
+
+const searchTotalResultCount = computed(
+  () =>
+    (scanStore.searchSeriesDiscovery?.options.length ?? 0) +
+    searchOtherSeries.value.length +
+    scanStore.searchBooks.length +
+    scanStore.searchExternalBooks.length
 );
 
 const searchedUnknownIsbn = computed<string | null>(() => {
@@ -878,9 +895,20 @@ const searchedUnknownIsbn = computed<string | null>(() => {
 
 async function handleRunCatalogSearch(): Promise<void> {
   scanStore.clearCommitBanner();
-  await scanStore.runCatalogSearch();
+  blurActiveTextInput();
+  try {
+    await scanStore.runCatalogSearch();
+  } catch (err) {
+    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    return;
+  }
   if (searchedUnknownIsbn.value) {
     openUnknownIsbnModal(searchedUnknownIsbn.value, 'search');
+    return;
+  }
+  if (scanStore.hasSearched && !scanStore.searchLoading) {
+    await nextTick();
+    await searchResultsScroller.scrollToResults(searchResultsRef.value, searchResultsStatusRef.value);
   }
 }
 
@@ -1727,7 +1755,25 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
         </div>
       </form>
 
-      <template v-if="scanStore.hasSearched && !scanStore.searchLoading">
+      <div
+        v-if="scanStore.hasSearched && !scanStore.searchLoading"
+        ref="searchResultsRef"
+        class="ds-stack search-results-section"
+      >
+        <p
+          ref="searchResultsStatusRef"
+          tabindex="-1"
+          role="status"
+          aria-live="polite"
+          class="search-results-status"
+        >
+          {{
+            hasSearchResults
+              ? t('scan.searchResultsSummaryFound', { count: searchTotalResultCount })
+              : t('scan.searchResultsSummaryEmpty')
+          }}
+        </p>
+
         <div v-if="!hasSearchResults" class="ds-card ds-stack">
           <p class="ds-text-muted scan-empty-msg">
             {{
@@ -1922,7 +1968,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
             {{ t('scan.lookupStillCreateManualBtn') }}
           </button>
         </div>
-      </template>
+      </div>
 
       <RecentSearchHistoryAccordion />
       </template>
@@ -2346,5 +2392,20 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
 .search-series-commit-actions {
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+.search-results-section {
+  scroll-margin-top: calc(var(--header-height) + env(safe-area-inset-top, 0px) + var(--space-3));
+}
+
+.search-results-status {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.search-results-status:focus:not(:focus-visible) {
+  outline: none;
 }
 </style>
