@@ -285,13 +285,6 @@ export interface SeriesView {
   updatedAt: string;
 }
 
-export interface FranchiseView {
-  id: string;
-  canonicalName: string;
-  wikidataQid: string | null;
-  series: SeriesView[];
-}
-
 export interface BackgroundJobView {
   id: string;
   type: BackgroundJobType;

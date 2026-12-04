@@ -564,7 +564,7 @@ watch(
     if (res?.parentJobId && res.parentJobId !== selectedJobId.value) return;
     if (j.status === 'done' || j.status === 'cancelled' || j.status === 'error') {
       void fetchReport(false);
-      void authStore.fetchMe();
+      void authStore.initSession();
     } else if (j.status === 'running' && j.progressDone > 0) {
       void fetchReport(false);
     }

@@ -393,20 +393,6 @@ export class CatalogRepository {
     );
   }
 
-  findSeriesByNormalizedKey(normalizedKey: string): SeriesRow[] {
-    return this.db.all<SeriesRow>(
-      'SELECT * FROM series WHERE normalized_key = ? ORDER BY created_at ASC',
-      [normalizedKey]
-    );
-  }
-
-  findSeriesByWikidataQid(wikidataQid: string): SeriesRow[] {
-    return this.db.all<SeriesRow>(
-      'SELECT * FROM series WHERE wikidata_qid = ? ORDER BY created_at ASC',
-      [wikidataQid]
-    );
-  }
-
   findSeriesByAliasOrName(normalizedAlias: string): SeriesRow[] {
     return this.db.all<SeriesRow>(
       `SELECT * FROM series
@@ -1388,6 +1374,8 @@ export class CatalogRepository {
       dropBookId
     ]);
 
+    this.db.run("DELETE FROM collective_proposals WHERE target_type = 'book' AND target_id = ?", [dropBookId]);
+    this.db.run("DELETE FROM collective_signals WHERE target_type = 'book' AND target_id = ?", [dropBookId]);
     this.db.run('DELETE FROM books WHERE id = ?', [dropBookId]);
 
     if (keep.series_id) this.recountSeriesVolumes(keep.series_id, now);
@@ -1492,6 +1480,8 @@ export class CatalogRepository {
     }
 
     this.db.run('UPDATE series_release_alerts SET series_id = ? WHERE series_id = ?', [keepSeriesId, dropSeriesId]);
+    this.db.run("DELETE FROM collective_proposals WHERE target_type = 'series' AND target_id = ?", [dropSeriesId]);
+    this.db.run("DELETE FROM collective_signals WHERE target_type = 'series' AND target_id = ?", [dropSeriesId]);
     this.db.run('DELETE FROM series WHERE id = ?', [dropSeriesId]);
 
     if (drop.franchise_id && drop.franchise_id !== keep.franchise_id) {

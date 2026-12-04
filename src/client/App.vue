@@ -1,18 +1,21 @@
 <!-- src/client/App.vue -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue';
 import AppHeader from './components/base/AppHeader.vue';
 import ActivityBanner from './components/base/ActivityBanner.vue';
 import PwaReloadPrompt from './components/base/PwaReloadPrompt.vue';
-import AppTutorialModal from './components/modals/AppTutorialModal.vue';
-import NotificationOnboardingModal from './components/modals/NotificationOnboardingModal.vue';
-import ManualBookMatchModal from './components/modals/ManualBookMatchModal.vue';
 import { useAuthStore } from './stores/auth.store';
 import { useUiStore } from './stores/ui.store';
 import { useJobsStore } from './stores/jobs.store';
 import { useLibraryStore } from './stores/library.store';
 import { isDevEnvironment } from './utils/env.util';
 import { t } from '../shared/locales';
+
+const AppTutorialModal = defineAsyncComponent(() => import('./components/modals/AppTutorialModal.vue'));
+const NotificationOnboardingModal = defineAsyncComponent(
+  () => import('./components/modals/NotificationOnboardingModal.vue')
+);
+const ManualBookMatchModal = defineAsyncComponent(() => import('./components/modals/ManualBookMatchModal.vue'));
 
 const authStore = useAuthStore();
 const uiStore = useUiStore();
@@ -119,14 +122,15 @@ onBeforeUnmount(() => {
 
     <PwaReloadPrompt />
     <AppTutorialModal
+      v-if="isTutorialOpen"
       :open="isTutorialOpen"
       :is-replay="isTutorialReplay"
       :busy="tutorialSaving"
       @skip="handleCloseTutorial(true)"
       @finish="handleCloseTutorial(false)"
     />
-    <NotificationOnboardingModal :open="isNotifOnboardingOpen" />
-    <ManualBookMatchModal v-if="authStore.isAuthenticated" />
+    <NotificationOnboardingModal v-if="isNotifOnboardingOpen" :open="isNotifOnboardingOpen" />
+    <ManualBookMatchModal v-if="authStore.isAuthenticated && libraryStore.manualMatchModalOpen" />
   </div>
 </template>
 

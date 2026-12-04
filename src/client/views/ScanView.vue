@@ -1934,7 +1934,7 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
                     }}
                   </span>
                   <span v-if="(hit.editionCount ?? 1) > 1" class="ds-badge">
-                    {{ t('scan.searchExternalEditionsCount', { count: hit.editionCount }) }}
+                    {{ t('scan.searchExternalEditionsCount', { count: hit.editionCount ?? 1 }) }}
                   </span>
                 </div>
                 <p class="ds-text-muted">

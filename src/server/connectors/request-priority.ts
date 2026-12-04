@@ -112,14 +112,6 @@ export class PriorityRateLimiter {
     }
   }
 
-  /**
-   * Indique si le domaine est actuellement sous backoff significatif (> 1 s).
-   */
-  getRemainingBackoffMs(domain: RateLimitDomain): number {
-    const state = this.getState(domain);
-    return Math.max(0, state.nextAllowedAt - Date.now());
-  }
-
   private pump(domain: RateLimitDomain): void {
     const state = this.getState(domain);
     const policy = this.policies[domain];

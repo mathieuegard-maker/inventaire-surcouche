@@ -609,7 +609,7 @@ async function uploadAndStreamTranscription(blob: Blob, mimeType: string, durati
     transcriptTextareaRef.value?.focus();
   } catch (err) {
     recorderError.value = err instanceof Error ? err.message : t('scan.voice.genericTranscribeError');
-    uiStore.pushToast(recorderError.value, 'error');
+    uiStore.pushToast(recorderError.value, 'danger');
   } finally {
     phase.value = 'idle';
   }
@@ -642,7 +642,7 @@ async function submitAnalyzeTranscript(): Promise<void> {
   } catch (err) {
     const msg = err instanceof ApiClientError ? err.message : t('scan.voice.genericAnalyzeError');
     recorderError.value = msg;
-    uiStore.pushToast(msg, 'error');
+    uiStore.pushToast(msg, 'danger');
   } finally {
     analyzingSubmit.value = false;
   }
@@ -685,7 +685,7 @@ async function patchVoiceItem(
     jobsStore.upsertJob(res.job);
   } catch (err) {
     const msg = err instanceof ApiClientError ? err.message : t('scan.voice.genericSaveError');
-    uiStore.pushToast(msg, 'error');
+    uiStore.pushToast(msg, 'danger');
   }
 }
 
@@ -740,7 +740,7 @@ async function commitVoiceSelection(targetStatus: 'owned' | 'wish'): Promise<voi
     jobsStore.upsertJob(res.job);
   } catch (err) {
     const msg = err instanceof ApiClientError ? err.message : t('scan.voice.genericCommitError');
-    uiStore.pushToast(msg, 'error');
+    uiStore.pushToast(msg, 'danger');
   } finally {
     committing.value = false;
   }
@@ -860,7 +860,7 @@ onBeforeUnmount(() => {
       <!-- Erreur job précédent (si relance souhaitée) -->
       <div v-if="latestVoiceJob?.status === 'error'" class="voice-error-box" role="alert">
         <strong>{{ t('scan.voice.jobErrorTitle') }}</strong>
-        <p>{{ latestVoiceJob.errorMessage || t('app.unknownError') }}</p>
+        <p>{{ latestVoiceJob.errorMessage || t('scan.voice.genericAnalyzeError') }}</p>
         <div class="ds-row">
           <button
             v-if="transcriptText.trim()"
@@ -970,7 +970,6 @@ onBeforeUnmount(() => {
           v-model="transcriptText"
           class="ds-input voice-transcript-textarea"
           :placeholder="t('scan.voice.transcriptPlaceholder')"
-          :readonly="phase === 'transcribing'"
           aria-describedby="voice-transcript-hint"
           rows="5"
         ></textarea>

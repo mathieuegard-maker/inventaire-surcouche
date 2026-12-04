@@ -19,7 +19,7 @@ import {
 import BaseModal from '../base/BaseModal.vue';
 import { apiRequest, ApiClientError } from '../../api/client';
 import { useUiStore } from '../../stores/ui.store';
-import { t } from '../../../shared/locales';
+import { t, type TranslationKey } from '../../../shared/locales';
 import type { ContactCategory } from '../../../shared/schemas';
 import type {
   AdminUserView,
@@ -74,14 +74,14 @@ const composeForm = reactive({
   message: ''
 });
 
-const FILTER_OPTIONS: ReadonlyArray<{ value: StatusFilter; labelKey: string }> = [
+const FILTER_OPTIONS: ReadonlyArray<{ value: StatusFilter; labelKey: TranslationKey }> = [
   { value: 'open', labelKey: 'admin.messagesFilterOpen' },
   { value: 'replied', labelKey: 'admin.messagesFilterReplied' },
   { value: 'closed', labelKey: 'admin.messagesFilterClosed' },
   { value: 'all', labelKey: 'admin.messagesFilterAll' }
 ];
 
-const CATEGORY_OPTIONS: ReadonlyArray<{ value: ContactCategory; labelKey: string }> = [
+const CATEGORY_OPTIONS: ReadonlyArray<{ value: ContactCategory; labelKey: TranslationKey }> = [
   { value: 'question', labelKey: 'contact.categoryQuestion' },
   { value: 'bug', labelKey: 'contact.categoryBug' },
   { value: 'suggestion', labelKey: 'contact.categorySuggestion' },

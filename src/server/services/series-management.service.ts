@@ -25,6 +25,7 @@ import type { DatabaseAdapter } from '../db/database.adapter';
 import type { BookRow, CatalogRepository, SeriesRow } from '../repositories/catalog.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import type { LoanRepository } from '../repositories/loan.repo';
+import { NotificationRepository } from '../repositories/notification.repo';
 import type { ReadingRepository } from '../repositories/reading.repo';
 import type { ComparisonTableService } from './acquisition/comparison-table.service';
 import type { IngestionService } from './acquisition/ingestion.service';
@@ -95,6 +96,7 @@ export class SeriesManagementService {
   private readonly libraryRepo: LibraryRepository;
   private readonly loanRepo: LoanRepository;
   private readonly readingRepo: ReadingRepository;
+  private readonly notificationRepo: NotificationRepository;
   private readonly ingestionService: IngestionService;
   private readonly seriesGraphService: SeriesGraphService;
   private readonly comparisonService?: ComparisonTableService;
@@ -110,6 +112,7 @@ export class SeriesManagementService {
     libraryRepo: LibraryRepository;
     loanRepo: LoanRepository;
     readingRepo: ReadingRepository;
+    notificationRepo?: NotificationRepository;
     ingestionService: IngestionService;
     seriesGraphService: SeriesGraphService;
     comparisonService?: ComparisonTableService;
@@ -124,6 +127,7 @@ export class SeriesManagementService {
     this.libraryRepo = deps.libraryRepo;
     this.loanRepo = deps.loanRepo;
     this.readingRepo = deps.readingRepo;
+    this.notificationRepo = deps.notificationRepo ?? new NotificationRepository(deps.db);
     this.ingestionService = deps.ingestionService;
     this.seriesGraphService = deps.seriesGraphService;
     this.comparisonService = deps.comparisonService;
@@ -1050,12 +1054,7 @@ export class SeriesManagementService {
 
       // Ré-attacher les éventuelles alertes nouveautés actives des séries sources vers la série conservée
       for (const srcId of sourceSet) {
-        this.db.run(
-          `UPDATE series_release_alerts
-           SET series_id = ?
-           WHERE library_id = ? AND series_id = ? AND dismissed_at IS NULL`,
-          [targetId, input.libraryId, srcId]
-        );
+        this.notificationRepo.reassignActiveAlertsSeries(input.libraryId, srcId, targetId);
       }
     });
 

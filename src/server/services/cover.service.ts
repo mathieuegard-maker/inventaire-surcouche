@@ -79,7 +79,8 @@ export interface CoverCascadeInput {
 function fetchBinaryIpv4(
   urlStr: string,
   timeoutMs = 8000,
-  redirectsLeft = 3
+  redirectsLeft = 3,
+  dnsLookup?: DnsLookupFn
 ): Promise<{ status: number; contentType: string; buffer: Buffer } | null> {
   return new Promise((resolve) => {
     try {
@@ -100,8 +101,8 @@ function fetchBinaryIpv4(
           if (location && status >= 300 && status < 400 && redirectsLeft > 0) {
             res.resume();
             const nextUrl = new URL(location, parsed).toString();
-            assertSafePublicUrl(nextUrl, { allowHttp: true })
-              .then(() => fetchBinaryIpv4(nextUrl, timeoutMs, redirectsLeft - 1))
+            assertSafePublicUrl(nextUrl, { allowHttp: true, dnsLookup })
+              .then(() => fetchBinaryIpv4(nextUrl, timeoutMs, redirectsLeft - 1, dnsLookup))
               .then(resolve)
               .catch(() => resolve(null));
             return;
@@ -486,7 +487,7 @@ export class CoverService {
       const initialUrl = await this.validateExternalImageUrl(cleanUrl);
       const downloaded = await this.rateLimiter.schedule('covers_cdn', async () => {
         if (!this.hasCustomFetch && /^https?:\/\/catalogue\.bnf\.fr\b/i.test(initialUrl.toString())) {
-          const res = await fetchBinaryIpv4(initialUrl.toString(), Math.max(timeoutMs, 4500));
+          const res = await fetchBinaryIpv4(initialUrl.toString(), Math.max(timeoutMs, 4500), 3, this.dnsLookup);
           if (!res) return null;
           return { contentType: res.contentType, rawBuf: res.buffer };
         }
@@ -787,24 +788,6 @@ export class CoverService {
       winner: preferredEntry?.cover ?? distinctCovers[0]?.cover ?? null,
       distinctCovers
     };
-  }
-
-  /**
-   * Vérifie qu'une URL externe répond bien avec une vraie image décodable (>= 40x40, non SVG, non Wikimedia, non placeholder).
-   */
-  async probeExternalCoverUrl(
-    url: string,
-    options?: { minBytes?: number; rejectExactBytes?: number }
-  ): Promise<boolean> {
-    const cleanUrl = (url || '').trim();
-    if (!cleanUrl || /(?:wikimedia|wikipedia)\.org/i.test(cleanUrl)) return false;
-    if (this.catalogRepo.findCoverBySourceUrl(cleanUrl)) return true;
-    const buf = await this.fetchAndValidateImageBuffer(cleanUrl, {
-      minBytes: options?.minBytes ?? 1000,
-      rejectExactBytes: options?.rejectExactBytes ?? EYROLLES_PLACEHOLDER_BYTES,
-      timeoutMs: 3500
-    });
-    return buf !== null;
   }
 
   /**

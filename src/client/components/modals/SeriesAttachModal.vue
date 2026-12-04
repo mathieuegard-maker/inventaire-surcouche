@@ -99,7 +99,7 @@ async function handleSubmit(): Promise<void> {
         volumeLabel: props.bookIds.length === 1 && volumeLabel.value.trim() ? volumeLabel.value.trim() : undefined,
         sortOrder: props.bookIds.length === 1 && parsedSort !== undefined && Number.isFinite(parsedSort) ? parsedSort : undefined,
         propagateToCentral:
-          authStore.user?.isAdmin && !mergeEntireSource.value ? propagateToCentral.value : undefined
+          authStore.isAdmin && !mergeEntireSource.value ? propagateToCentral.value : undefined
       }
     });
     await libraryStore.syncNow();
@@ -186,7 +186,7 @@ async function handleSubmit(): Promise<void> {
         </div>
       </template>
 
-      <div v-if="authStore.user?.isAdmin && !mergeEntireSource" class="ds-panel attach-admin-central-box">
+      <div v-if="authStore.isAdmin && !mergeEntireSource" class="ds-panel attach-admin-central-box">
         <label class="ds-checkbox">
           <input v-model="propagateToCentral" type="checkbox" />
           <span><strong>{{ t('book.propagateToCentralCheckbox') }}</strong></span>

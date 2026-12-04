@@ -27,19 +27,19 @@ import {
   WifiOff
 } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
-import { t } from '../../../shared/locales';
+import { t, type TranslationKey } from '../../../shared/locales';
 
 interface TutorialPoint {
   icon: Component;
-  titleKey: string;
-  descKey: string;
+  titleKey: TranslationKey;
+  descKey: TranslationKey;
 }
 
 interface TutorialSlide {
   id: string;
   heroIcon: Component;
   accentIcon: Component;
-  titleKey: string;
+  titleKey: TranslationKey;
   points: TutorialPoint[];
 }
 

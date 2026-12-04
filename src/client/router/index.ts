@@ -3,18 +3,6 @@
 
 import { createRouter, createWebHistory } from 'vue-router';
 import { useAuthStore } from '../stores/auth.store';
-import LoginView from '../views/LoginView.vue';
-import DashboardView from '../views/DashboardView.vue';
-import CollectionView from '../views/CollectionView.vue';
-import WishlistView from '../views/WishlistView.vue';
-import LoansView from '../views/LoansView.vue';
-import ProfileView from '../views/ProfileView.vue';
-import DebugCacheView from '../views/DebugCacheView.vue';
-import BookDetailView from '../views/BookDetailView.vue';
-import BookEditView from '../views/BookEditView.vue';
-import SeriesDetailView from '../views/SeriesDetailView.vue';
-import AuthorDetailView from '../views/AuthorDetailView.vue';
-import ReleasesView from '../views/ReleasesView.vue';
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -23,49 +11,49 @@ export const router = createRouter({
     {
       path: '/login',
       name: 'login',
-      component: LoginView,
+      component: () => import('../views/LoginView.vue'),
       meta: { publicOnly: true }
     },
     {
       path: '/dashboard',
       name: 'dashboard',
-      component: DashboardView,
+      component: () => import('../views/DashboardView.vue'),
       meta: { requiresAuth: true }
     },
     {
       path: '/check',
       name: 'quick-check',
-      component: DashboardView,
+      component: () => import('../views/DashboardView.vue'),
       meta: { requiresAuth: true }
     },
     {
       path: '/collection',
       name: 'collection',
-      component: CollectionView,
+      component: () => import('../views/CollectionView.vue'),
       meta: { requiresAuth: true }
     },
     {
       path: '/wishlist',
       name: 'wishlist',
-      component: WishlistView,
+      component: () => import('../views/WishlistView.vue'),
       meta: { requiresAuth: true }
     },
     {
       path: '/loans',
       name: 'loans',
-      component: LoansView,
+      component: () => import('../views/LoansView.vue'),
       meta: { requiresAuth: true }
     },
     {
       path: '/profile',
       name: 'profile',
-      component: ProfileView,
+      component: () => import('../views/ProfileView.vue'),
       meta: { requiresAuth: true }
     },
     {
       path: '/debug',
       name: 'debug',
-      component: DebugCacheView,
+      component: () => import('../views/DebugCacheView.vue'),
       meta: { requiresAuth: true }
     },
     // Alias de rétrocompatibilité navigation
@@ -83,9 +71,19 @@ export const router = createRouter({
         }
       })
     },
-    { path: '/book/:bookId/edit', name: 'book-edit', component: BookEditView, meta: { requiresAuth: true } },
-    { path: '/book/:bookId', name: 'book-detail', component: BookDetailView, meta: { requiresAuth: true } },
-    // Acquisition 4 onglets (lazy-loaded pour isoler html5-qrcode du bundle principal)
+    {
+      path: '/book/:bookId/edit',
+      name: 'book-edit',
+      component: () => import('../views/BookEditView.vue'),
+      meta: { requiresAuth: true }
+    },
+    {
+      path: '/book/:bookId',
+      name: 'book-detail',
+      component: () => import('../views/BookDetailView.vue'),
+      meta: { requiresAuth: true }
+    },
+    // Acquisition 7 onglets (lazy-loaded pour isoler html5-qrcode du bundle principal)
     {
       path: '/scan',
       name: 'scan',
@@ -93,9 +91,24 @@ export const router = createRouter({
       meta: { requiresAuth: true }
     },
     // Séries, Auteurs & Nouveautés
-    { path: '/series/:seriesId', name: 'series-detail', component: SeriesDetailView, meta: { requiresAuth: true } },
-    { path: '/author/:name', name: 'author-detail', component: AuthorDetailView, meta: { requiresAuth: true } },
-    { path: '/releases', name: 'releases', component: ReleasesView, meta: { requiresAuth: true } },
+    {
+      path: '/series/:seriesId',
+      name: 'series-detail',
+      component: () => import('../views/SeriesDetailView.vue'),
+      meta: { requiresAuth: true }
+    },
+    {
+      path: '/author/:name',
+      name: 'author-detail',
+      component: () => import('../views/AuthorDetailView.vue'),
+      meta: { requiresAuth: true }
+    },
+    {
+      path: '/releases',
+      name: 'releases',
+      component: () => import('../views/ReleasesView.vue'),
+      meta: { requiresAuth: true }
+    },
     // Social, Partage Public & Administration (Jalon 7, lazy-loaded)
     {
       path: '/social',

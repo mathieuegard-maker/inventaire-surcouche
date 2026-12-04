@@ -230,7 +230,8 @@ async function loadItemCovers(refresh = false): Promise<void> {
 
 watch(
   () => [props.open, props.item?.id, activeOption.value?.isbn13] as const,
-  ([isOpen, itemId, optIsbn], [, prevItemId]) => {
+  ([isOpen, itemId, optIsbn], prev) => {
+    const prevItemId = prev?.[1];
     if (!isOpen) {
       manualModalOpen.value = false;
       pickingOption.value = false;
@@ -559,7 +560,7 @@ async function handleManualBookCreated(book: BookView): Promise<void> {
             (val) =>
               patchItem({
                 isIntegral: val,
-                ...(val ? { integralMode: item.integralMode ?? 'create_separate' } : {})
+                ...(val ? { integralMode: item?.integralMode ?? 'create_separate' } : {})
               })
           "
           @update:included-volumes="(vols) => patchItem({ includedVolumes: vols })"

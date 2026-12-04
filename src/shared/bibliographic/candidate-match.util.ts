@@ -436,9 +436,6 @@ export function isCandidateMatchAcceptable(
     if (!isFrIsbn && !isExplicitFrLang) {
       return false;
     }
-    if (candLang && !isExplicitFrLang && !isFrIsbn) {
-      return false;
-    }
   }
 
   // 1b. Séparation stricte Unitaire vs Intégrale : une demande non-intégrale ne doit jamais matcher une intégrale

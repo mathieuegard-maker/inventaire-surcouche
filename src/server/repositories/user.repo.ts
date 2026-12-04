@@ -221,13 +221,6 @@ export class UserRepository {
     return Number(row?.failed_attempts ?? 0);
   }
 
-  findPasswordResetToken(tokenHash: string, userId: string): PasswordResetRow | null {
-    return this.db.get<PasswordResetRow>(
-      'SELECT * FROM password_reset_tokens WHERE token_hash = ? AND user_id = ? LIMIT 1',
-      [tokenHash, userId]
-    );
-  }
-
   markPasswordResetUsed(tokenHash: string, now: string): void {
     this.db.run('UPDATE password_reset_tokens SET used_at = ? WHERE token_hash = ?', [now, tokenHash]);
   }

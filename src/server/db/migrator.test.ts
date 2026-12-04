@@ -63,7 +63,16 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(firstRun.applied).toContain('0013_dedupe_main_category_subgenres.sql');
       expect(firstRun.applied).toContain('0014_user_tutorial_seen.sql');
       expect(firstRun.applied).toContain('0015_collective_intelligence.sql');
+      expect(firstRun.applied).toContain('0016_indexes_and_integrity.sql');
       expect(firstRun.skipped).toBe(0);
+
+      const indexes = db
+        .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index'")
+        .map((r) => r.name);
+      expect(indexes).toContain('idx_covers_sha256');
+      expect(indexes).toContain('idx_library_books_book_id');
+      expect(indexes).toContain('idx_books_cover_key');
+      expect(indexes).toContain('idx_book_editions_cover_key');
 
       // Vérifie les colonnes ajoutées par les migrations 0002 à 0011
       const contactThreadCols = db.all<{ name: string }>('PRAGMA table_info(contact_threads)').map((c) => c.name);

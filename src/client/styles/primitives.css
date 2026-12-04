@@ -338,6 +338,11 @@
   margin-bottom: var(--space-4);
 }
 
+.ds-banner--info {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .ds-banner--warning {
   background: var(--warning-bg);
   color: var(--warning-text);

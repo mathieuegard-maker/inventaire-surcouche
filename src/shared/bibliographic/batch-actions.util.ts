@@ -57,9 +57,17 @@ export function partitionBooksForDeletion<T extends BatchBookLike>(books: T[]): 
   return { standardToDelete, lentRequiringDecision };
 }
 
+const ALL_BATCH_ACTIONS: readonly BatchActionType[] = [
+  'ADD_OWNED',
+  'ADD_WISH',
+  'LEND',
+  'RETURN',
+  'DELETE'
+];
+
 export function computeCommonBatchActions(selectedBooks: BatchBookLike[]): BatchSelectionSummary {
   const count = selectedBooks.length;
-  const emptyCounts: Record<BatchActionType, number> = {
+  const eligibleCounts: Record<BatchActionType, number> = {
     ADD_OWNED: 0,
     ADD_WISH: 0,
     LEND: 0,
@@ -67,40 +75,16 @@ export function computeCommonBatchActions(selectedBooks: BatchBookLike[]): Batch
     DELETE: 0
   };
   if (count === 0) {
-    return { count: 0, actions: [], eligibleCounts: emptyCounts, lentCountInDelete: 0 };
+    return { count: 0, actions: [], eligibleCounts, lentCountInDelete: 0 };
   }
-
-  let ownedAvailable = 0;
-  let wishCount = 0;
-  let noneCount = 0;
-  let lentCount = 0;
-
-  for (const book of selectedBooks) {
-    if (book.activeLoan) {
-      lentCount++;
-    } else if (book.ownershipStatus === 'owned') {
-      ownedAvailable++;
-    } else if (book.ownershipStatus === 'wish') {
-      wishCount++;
-    } else if (!book.ownedViaIntegral) {
-      noneCount++;
-    }
-  }
-
-  const eligibleCounts: Record<BatchActionType, number> = {
-    ADD_OWNED: noneCount + wishCount,
-    ADD_WISH: noneCount,
-    LEND: ownedAvailable,
-    RETURN: lentCount,
-    DELETE: ownedAvailable + lentCount + wishCount
-  };
 
   const actions: BatchActionType[] = [];
-  if (eligibleCounts.ADD_OWNED > 0) actions.push('ADD_OWNED');
-  if (eligibleCounts.ADD_WISH > 0) actions.push('ADD_WISH');
-  if (eligibleCounts.LEND > 0) actions.push('LEND');
-  if (eligibleCounts.RETURN > 0) actions.push('RETURN');
-  if (eligibleCounts.DELETE > 0) actions.push('DELETE');
+  for (const action of ALL_BATCH_ACTIONS) {
+    const eligible = filterEligibleBooksForBatchAction(selectedBooks, action).length;
+    eligibleCounts[action] = eligible;
+    if (eligible > 0) actions.push(action);
+  }
 
-  return { count, actions, eligibleCounts, lentCountInDelete: lentCount };
+  const lentCountInDelete = partitionBooksForDeletion(selectedBooks).lentRequiringDecision.length;
+  return { count, actions, eligibleCounts, lentCountInDelete };
 }

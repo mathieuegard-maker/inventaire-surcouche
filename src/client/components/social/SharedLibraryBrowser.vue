@@ -57,7 +57,9 @@ const facets = computed<ExtractedFilterFacets>(() => {
   const authors = new Set<string>();
   const seriesNames = new Set<string>();
   for (const b of props.shared.books) {
-    if (b.mainCategory) presentMainCats.add(b.mainCategory);
+    if (b.mainCategory && (BOOK_MAIN_CATEGORIES as readonly string[]).includes(b.mainCategory)) {
+      presentMainCats.add(b.mainCategory as BookMainCategory);
+    }
     for (const g of b.genres) {
       if (!isExclusiveMainCategoryLabel(g)) genres.add(g);
     }

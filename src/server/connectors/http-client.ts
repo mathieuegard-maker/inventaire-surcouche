@@ -136,11 +136,6 @@ export class HttpClient {
     return state.openUntil > Date.now();
   }
 
-  tripCircuit(source: SourceName, durationMs = RATE_LIMIT_COOLDOWN_MS): void {
-    const state = this.getCircuit(source);
-    state.openUntil = Date.now() + durationMs;
-  }
-
   async fetchText(options: HttpFetchOptions): Promise<string | null> {
     const nowIso = new Date().toISOString();
     const bypassCache = Boolean(options.bypassCache || isCacheBypassActive());

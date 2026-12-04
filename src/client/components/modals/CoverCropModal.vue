@@ -4,7 +4,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { Check, Crop, Maximize2, RotateCcw, RotateCw } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
-import { t } from '../../../shared/locales';
+import { t, type TranslationKey } from '../../../shared/locales';
 import {
   applyAspectModeToRect,
   computePixelCropBox,
@@ -67,7 +67,7 @@ let dragStartRect: NormalizedCropRect | null = null;
 let stageBoxWidth = 1;
 let stageBoxHeight = 1;
 
-const RATIO_OPTIONS: ReadonlyArray<{ mode: CropAspectMode; labelKey: string }> = [
+const RATIO_OPTIONS: ReadonlyArray<{ mode: CropAspectMode; labelKey: TranslationKey }> = [
   { mode: 'free', labelKey: 'book.coverCropRatioFree' },
   { mode: '2:3', labelKey: 'book.coverCropRatioBook' },
   { mode: '3:4', labelKey: 'book.coverCropRatioBd' }

@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeCommonBatchActions,
+  filterEligibleBooksForBatchAction,
   partitionBooksForDeletion,
   type BatchBookLike
 } from './batch-actions.util';
@@ -31,5 +32,24 @@ describe('batch-actions.util', () => {
     const partitioned = partitionBooksForDeletion(selection);
     expect(partitioned.standardToDelete.map((b) => b.id)).toEqual(['b1', 'b3']);
     expect(partitioned.lentRequiringDecision.map((b) => b.id)).toEqual(['b2']);
+  });
+
+  it('reste strictement cohérent avec filterEligibleBooksForBatchAction sur un souhait couvert par une intégrale', () => {
+    const selection: Array<BatchBookLike & { id: string }> = [
+      {
+        id: 'b_wish_covered',
+        ownershipStatus: 'wish',
+        activeLoan: null,
+        ownedViaIntegral: { integralBookId: 'int_1', title: 'Intégrale T1-T3' }
+      }
+    ];
+
+    const summary = computeCommonBatchActions(selection);
+    expect(summary.eligibleCounts.ADD_OWNED).toBe(
+      filterEligibleBooksForBatchAction(selection, 'ADD_OWNED').length
+    );
+    expect(summary.eligibleCounts.ADD_OWNED).toBe(0);
+    expect(summary.eligibleCounts.DELETE).toBe(1);
+    expect(summary.actions).toEqual(['DELETE']);
   });
 });

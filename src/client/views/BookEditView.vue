@@ -123,7 +123,7 @@ async function handleSave(): Promise<void> {
       mainCategory: mainCategory.value,
       genres: genres.value,
       propagateGenresToSeries: propagateGenresToSeries.value,
-      propagateToCentral: authStore.user?.isAdmin ? propagateToCentral.value : undefined
+      propagateToCentral: authStore.isAdmin ? propagateToCentral.value : undefined
     });
 
     await returnToBookCleanly(book.value.id);
@@ -247,7 +247,7 @@ onMounted(() => {
         </template>
       </GenresPicker>
 
-      <div v-if="authStore.user?.isAdmin" class="ds-panel edit-admin-central-box">
+      <div v-if="authStore.isAdmin" class="ds-panel edit-admin-central-box">
         <label class="ds-checkbox">
           <input v-model="propagateToCentral" type="checkbox" />
           <span><strong>{{ t('book.propagateToCentralCheckbox') }}</strong></span>
@@ -273,7 +273,7 @@ onMounted(() => {
       @saved="load"
     />
 
-    <BaseModal :open="resetModalOpen" :title="t('book.resetOverridesConfirmTitle')" size="sm" @close="resetModalOpen = false">
+    <BaseModal :open="resetModalOpen" :title="t('book.resetOverridesConfirmTitle')" max-width="420px" @close="resetModalOpen = false">
       <p>{{ t('book.resetOverridesConfirmDesc') }}</p>
       <template #footer>
         <button type="button" class="ds-btn" @click="resetModalOpen = false">{{ t('app.cancel') }}</button>

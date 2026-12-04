@@ -553,6 +553,8 @@ export class AdminRepository {
 
       const res = this.db.run('DELETE FROM books WHERE id = ?', [bookId]);
       deletedBooksCount += res.changes;
+      this.db.run("DELETE FROM collective_proposals WHERE target_type = 'book' AND target_id = ?", [bookId]);
+      this.db.run("DELETE FROM collective_signals WHERE target_type = 'book' AND target_id = ?", [bookId]);
     }
 
     return {
@@ -580,6 +582,8 @@ export class AdminRepository {
         );
         if (serRow?.franchise_id) candidateFranchiseIds.add(serRow.franchise_id);
         deletedSeriesCount += this.db.run('DELETE FROM series WHERE id = ?', [seriesId]).changes;
+        this.db.run("DELETE FROM collective_proposals WHERE target_type = 'series' AND target_id = ?", [seriesId]);
+        this.db.run("DELETE FROM collective_signals WHERE target_type = 'series' AND target_id = ?", [seriesId]);
       } else {
         this.db.run('UPDATE series SET known_volumes_count = ? WHERE id = ?', [remaining, seriesId]);
       }

@@ -2,14 +2,15 @@
 <!-- Panneau réutilisable (DRY) de recherche bibliographique 6 champs + caméra ISBN + liste de propositions avec couvertures.
      Utilisé en modale (BookLookupModal) et en page pleine (BookCreateView étape 1). -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { Camera } from '@lucide/vue';
-import CameraBarcodeModal from '../modals/CameraBarcodeModal.vue';
 import { apiRequest, ApiClientError } from '../../api/client';
 import { useUiStore } from '../../stores/ui.store';
 import type { PhotoCandidateOption } from '../../stores/scan.store';
 import { blurActiveTextInput, createResultsScrollController } from '../../utils/scroll-to-results';
 import { t } from '../../../shared/locales';
+
+const CameraBarcodeModal = defineAsyncComponent(() => import('../modals/CameraBarcodeModal.vue'));
 
 export interface BookLookupHints {
   title?: string;
@@ -447,6 +448,7 @@ defineExpose({ reset });
     </div>
 
     <CameraBarcodeModal
+      v-if="pickerCameraOpen"
       :open="pickerCameraOpen"
       mode="picker"
       @close="pickerCameraOpen = false"

@@ -31,7 +31,7 @@ const emit = defineEmits<{
 <template>
   <BaseModal
     :open="open"
-    :title="title || t('book.createTitle')"
+    :title="title || t('book.manualCreateBtn')"
     max-width="640px"
     @close="emit('close')"
   >

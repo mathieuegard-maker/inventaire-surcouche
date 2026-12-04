@@ -146,7 +146,7 @@ export class SeriesCoverEditionService {
       if (seenIds.has(lr.book_id)) continue;
       const ov = parseOverrides(lr.overrides_json);
       if (!ov.oneShotForced && ov.seriesId === seriesId) {
-        const br = this.catalogRepo.findBookById(lr.book_id);
+        const br = this.catalogRepo.findAccessibleBookById(lr.book_id, libraryId);
         if (br) {
           catalogBooks.push(br);
           seenIds.add(br.id);

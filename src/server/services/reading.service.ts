@@ -15,17 +15,6 @@ export class ReadingService {
     this.catalogRepo = deps.catalogRepo;
   }
 
-  getReadingState(userId: string, bookId: string): UserReadingStateView | null {
-    const row = this.readingRepo.findByUserAndBook(userId, bookId);
-    if (!row) return null;
-    return {
-      status: row.status,
-      rating: row.rating,
-      notes: row.notes,
-      updatedAt: row.updated_at
-    };
-  }
-
   saveReadingState(input: {
     userId: string;
     libraryId?: string;

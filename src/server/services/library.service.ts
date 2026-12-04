@@ -1272,14 +1272,6 @@ export class LibraryService {
     return candidates;
   }
 
-  async importExternalCoverUrl(url: string): Promise<{ coverKey: string; coverUrl: string }> {
-    const stored = await this.coverService.ingestFromExternalUrl(url);
-    if (!stored) {
-      throw new AppError(400, 'COVER_IMPORT_FAILED', "Impossible de télécharger ou convertir cette image.");
-    }
-    return { coverKey: stored.coverKey, coverUrl: stored.coverUrl };
-  }
-
   /**
    * Création manuelle d'un ouvrage inconnu (`source_origin = 'manual'`, zéro dépendance Inventaire.io).
    */

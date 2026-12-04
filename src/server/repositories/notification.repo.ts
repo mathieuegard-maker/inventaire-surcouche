@@ -171,17 +171,19 @@ export class NotificationRepository {
     return res.changes > 0;
   }
 
-  dismissAlertsByBook(libraryId: string, bookId: string, now: string): void {
-    this.db.run(
-      'UPDATE series_release_alerts SET dismissed_at = ? WHERE library_id = ? AND book_id = ? AND dismissed_at IS NULL',
-      [now, libraryId, bookId]
-    );
-  }
-
   dismissAllAlerts(libraryId: string, now: string): number {
     return this.db.run(
       'UPDATE series_release_alerts SET dismissed_at = ? WHERE library_id = ? AND dismissed_at IS NULL',
       [now, libraryId]
+    ).changes;
+  }
+
+  reassignActiveAlertsSeries(libraryId: string, sourceSeriesId: string, targetSeriesId: string): number {
+    return this.db.run(
+      `UPDATE series_release_alerts
+       SET series_id = ?
+       WHERE library_id = ? AND series_id = ? AND dismissed_at IS NULL`,
+      [targetSeriesId, libraryId, sourceSeriesId]
     ).changes;
   }
 

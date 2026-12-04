@@ -366,6 +366,7 @@ export function createApp(options: CreateAppOptions) {
     libraryRepo,
     loanRepo,
     readingRepo,
+    notificationRepo: notifRepo,
     ingestionService,
     seriesGraphService,
     comparisonService,
