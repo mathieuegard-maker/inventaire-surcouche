@@ -105,7 +105,12 @@ describe('Rattrapage nocturne 60j & fusion atomique des fiches manuelles (v2.20.
       COVERS_DIR: tmpCoversDir,
       CRON_ENABLED: 'false'
     });
-    appCtx = createApp({ db, config, connectors: mockConnectors });
+    appCtx = createApp({
+      db,
+      config,
+      connectors: mockConnectors,
+      coverFetchImpl: async () => new Response(null, { status: 404 })
+    });
   });
 
   afterEach(() => {

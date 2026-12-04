@@ -96,6 +96,8 @@ export class IngestionService {
   private readonly connectors?: BibliographicConnectors;
   private readonly onJobEnqueued?: () => void;
   private readonly onJobChanged?: (row: BackgroundJobRow | null) => void;
+  /** Mémoire bornée des ISBN d'intégrales vides déjà rafraîchis dans cette session serveur (évite tout appel réseau répétitif). */
+  private readonly incompleteIntegralRefreshAttempted = new Set<string>();
 
   constructor(deps: {
     catalogRepo: CatalogRepository;
@@ -646,9 +648,16 @@ export class IngestionService {
         continue;
       }
 
-      // 1. Recherche O(1) dans le Catalogue Central (sauf forceRefresh)
+      // 1. Recherche O(1) dans le Catalogue Central (sauf forceRefresh ou squelette d'intégrale vide à auto-réparer)
       let bookRow = this.catalogRepo.findBookByIsbn13(isbn13);
       let fromCache = Boolean(bookRow);
+      const isIncompleteCachedIntegral = Boolean(
+        bookRow &&
+          bookRow.is_integral === 1 &&
+          parseJsonStringArray(bookRow.included_volumes_json).length === 0 &&
+          !parseJsonStringArray(bookRow.locked_fields_json).includes('includedVolumes') &&
+          !this.incompleteIntegralRefreshAttempted.has(isbn13)
+      );
       let enqueuedSeriesExpandJobId: string | null = null;
       let externalLogMeta: {
         matchedExisting: boolean;
@@ -660,32 +669,46 @@ export class IngestionService {
         seriesGuard?: unknown;
       } | null = null;
 
-      if (!bookRow || input.forceRefresh) {
+      if (!bookRow || input.forceRefresh || isIncompleteCachedIntegral) {
+        const prevBookRow = bookRow;
+        if (isIncompleteCachedIntegral) {
+          if (this.incompleteIntegralRefreshAttempted.size >= 1000) {
+            this.incompleteIntegralRefreshAttempted.clear();
+          }
+          this.incompleteIntegralRefreshAttempted.add(isbn13);
+        }
         fromCache = false;
         const draft = await this.comparisonService.collectAndArbitrate(isbn13);
 
         if (!draft) {
-          this.logRepo.safeAppend({
-            traceId,
-            userId: input.userId,
-            channel: input.channel,
-            stage: 'stage2_comparison',
-            step: 'collect',
-            status: 'warn',
-            durationMs: Date.now() - startedAt,
-            summary: `Aucune notice trouvée pour ISBN ${isbn13}`,
-            payload: { isbn13, action: input.action, outcome: 'not_found' }
-          });
-          results.push({
-            isbn13,
-            found: false,
-            fromCache: false,
-            book: null,
-            enqueuedSeriesExpandJobId: null
-          });
-          continue;
+          if (prevBookRow) {
+            // Repli sûr sur la fiche locale existante si les API externes sont temporairement indisponibles
+            bookRow = prevBookRow;
+            fromCache = true;
+          } else {
+            this.logRepo.safeAppend({
+              traceId,
+              userId: input.userId,
+              channel: input.channel,
+              stage: 'stage2_comparison',
+              step: 'collect',
+              status: 'warn',
+              durationMs: Date.now() - startedAt,
+              summary: `Aucune notice trouvée pour ISBN ${isbn13}`,
+              payload: { isbn13, action: input.action, outcome: 'not_found' }
+            });
+            results.push({
+              isbn13,
+              found: false,
+              fromCache: false,
+              book: null,
+              enqueuedSeriesExpandJobId: null
+            });
+            continue;
+          }
         }
 
+        if (draft) {
         const now = new Date().toISOString();
 
         // 2. Étage 3 : Résolution Franchise -> Découpage Éditorial
@@ -1023,7 +1046,10 @@ export class IngestionService {
           inventaireWorkUri: draft.inventaireWorkUri,
           seriesGuard: draft.seriesGuardVerdict
         };
+        }
       }
+
+      if (!bookRow) continue;
 
       // 5. Liaison Foyer (si action === 'owned' | 'wish') SANS JAMAIS écraser overrides_json (Couche 3)
       let libBook = this.libraryRepo.findLibraryBook(input.libraryId, bookRow.id);

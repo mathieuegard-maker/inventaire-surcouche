@@ -564,6 +564,28 @@ export function parseMarcRecord(recordXml: string, fallbackIsbn13?: string): Par
         .filter(Boolean)
         .join(' ');
       if (noteText) noteClauses.push(noteText);
+      // Tag 327 = Note de contenu / dépouillement officielle (MARC) : les segments séparés par `;` sont les titres réunis
+      if (f.tag === '327') {
+        const tocJoined = f.subfields
+          .filter((s) => s.code === 'a' || s.code === 'e' || s.code === 't')
+          .map((s) => s.value.trim())
+          .filter(Boolean)
+          .join(' ; ');
+        const segs = tocJoined.split(/\s*;\s*/).filter(Boolean);
+        if (segs.length >= 2) {
+          for (const seg of segs) {
+            const cleaned = cleanTitle(
+              seg
+                .replace(/^[\s"«“”»'’]+|[\s"«“”»'’.]+$/g, '')
+                .replace(/^(?:t\.?\s*|tome\s*|n°\s*)?\d{1,3}\s*[,.:–-]\s*/i, '')
+                .replace(/^[\s"«“”»'’]+|[\s"«“”»'’.]+$/g, '')
+            );
+            if (cleaned && cleaned.length >= 2 && !analyticalTitles.some((t) => normalizeTextKey(t) === normalizeTextKey(cleaned))) {
+              analyticalTitles.push(cleaned);
+            }
+          }
+        }
+      }
     }
 
     // Titres analytiques d'œuvres réunies dans le volume : 748$a (InterMarc BnF — intégrales / compilations)

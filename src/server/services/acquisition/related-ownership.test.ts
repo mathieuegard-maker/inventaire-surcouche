@@ -111,7 +111,12 @@ describe('v1.8.0 — Couverture intégrale bidirectionnelle, alertes éditions/f
       ADMIN_EMAIL: 'admin@test.local',
       CRON_ENABLED: 'false'
     });
-    const ctx = createApp({ db, config, connectors: buildNoopConnectors() });
+    const ctx = createApp({
+      db,
+      config,
+      connectors: buildNoopConnectors(),
+      coverFetchImpl: async () => new Response(null, { status: 404 })
+    });
     const now = new Date().toISOString();
 
     const userId = 'usr_1';
@@ -987,7 +992,12 @@ describe('v1.8.0 — Couverture intégrale bidirectionnelle, alertes éditions/f
       };
     };
 
-    const ctx = createApp({ db, config, connectors });
+    const ctx = createApp({
+      db,
+      config,
+      connectors,
+      coverFetchImpl: async () => new Response(null, { status: 404 })
+    });
     const now = new Date().toISOString();
     ctx.repos.userRepo.createUser({
       id: 'usr_mg',
@@ -1109,5 +1119,195 @@ describe('v1.8.0 — Couverture intégrale bidirectionnelle, alertes éditions/f
       totalIncludedVolumes: 3,
       isFullyCovered: true
     });
+  });
+
+  it('auto-répare à la volée un squelette d’intégrale déjà en cache avec included_volumes_json = [] (ex. Universal War One) + repli sûr hors-ligne', async () => {
+    const config = loadServerConfig({
+      NODE_ENV: 'test',
+      PORT: '3000',
+      DATABASE_PATH: ':memory:',
+      COVERS_DIR: tmpCoversDir,
+      JWT_SECRET: 'test-secret-lazy-integral-heal-32ch!!',
+      ADMIN_EMAIL: 'admin@test.local',
+      CRON_ENABLED: 'false'
+    });
+
+    let invCalls = 0;
+    const connectors = buildNoopConnectors();
+    connectors.inventaire.lookupByIsbn = async (isbn) => {
+      if (isbn !== '9782302037786') return null;
+      invCalls++;
+      return {
+        source: 'inventaire',
+        isbn13: isbn,
+        title: 'Universal War One',
+        subtitle: "L'intégrale",
+        seriesName: 'Universal War One',
+        seriesLinkKind: 'graph_p179',
+        authors: ['Denis Bajram'],
+        scriptwriters: ['Denis Bajram'],
+        illustrators: ['Denis Bajram'],
+        publisher: 'Soleil',
+        publishYear: '2014',
+        pageCount: 332,
+        rawSubjects: [],
+        isIntegralHint: true,
+        includedVolumesHint: ['1', '2', '3', '4', '5', '6'],
+        includedWorkTitles: ['La Genèse', 'Le Fruit de la connaissance', 'Caïn et Abel', 'Le Déluge', 'Babel', 'Le Patriarche']
+      };
+    };
+
+    const ctx = createApp({
+      db,
+      config,
+      connectors,
+      coverFetchImpl: async () => new Response(null, { status: 404 })
+    });
+    const now = new Date().toISOString();
+    ctx.repos.userRepo.createUser({
+      id: 'usr_uw',
+      email: 'admin@test.local',
+      username: 'Mathieu',
+      passwordHash: 'hash',
+      isAdmin: true,
+      gdprAcceptedAt: now,
+      now
+    });
+    ctx.repos.libraryRepo.createLibrary({
+      id: 'lib_uw',
+      name: 'Foyer Test',
+      ownerUserId: 'usr_uw',
+      familyInviteCode: 'FAM-UW-01',
+      friendShareToken: 'PUB-UW-01',
+      now
+    });
+    ctx.repos.libraryRepo.addMember('lib_uw', 'usr_uw', 'owner', now);
+
+    const fr = ctx.repos.catalogRepo.createFranchise({
+      id: 'fr_uw',
+      canonicalName: 'Universal War One',
+      normalizedKey: 'universal war one',
+      wikidataQid: null,
+      now
+    });
+    const ser = ctx.repos.catalogRepo.createSeries({
+      id: 'ser_uw',
+      franchiseId: fr.id,
+      canonicalName: 'Universal War One',
+      normalizedKey: 'universal war one',
+      editionSignature: '',
+      aliases: [],
+      primaryAuthors: ['Denis Bajram'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      now
+    });
+
+    for (let v = 1; v <= 6; v++) {
+      const u = ctx.repos.catalogRepo.upsertBookAutomatic({
+        id: `bk_uw_${v}`,
+        workCanonicalId: `isbn:978284946000${v}`,
+        seriesId: ser.id,
+        title: `Tome ${v}`,
+        normalizedTitle: `tome ${v}`,
+        volumeNumber: v,
+        volumeLabel: String(v),
+        sortOrder: v,
+        isHorsSerie: false,
+        isIntegral: false,
+        includedVolumes: [],
+        authors: ['Denis Bajram'],
+        scriptwriters: ['Denis Bajram'],
+        illustrators: ['Denis Bajram'],
+        publisher: 'Soleil',
+        collectionName: null,
+        publishYear: '2006',
+        pageCount: 54,
+        description: null,
+        language: 'fr',
+        mainCategory: 'BD',
+        subgenres: [],
+        coverKey: null,
+        wikidataQid: null,
+        inventaireUri: null,
+        sourceOrigin: 'auto',
+        now
+      });
+      ctx.repos.libraryRepo.upsertLibraryBookStatus({ libraryId: 'lib_uw', bookId: u.id, status: 'owned', now });
+    }
+
+    // Squelette d'intégrale VIDE pré-existant en cache (`included_volumes_json = '[]'`)
+    const cachedInt = ctx.repos.catalogRepo.upsertBookAutomatic({
+      id: 'bk_uw_int',
+      workCanonicalId: 'ser:ser_uw:int:x:universal war one',
+      seriesId: ser.id,
+      title: 'Universal war one',
+      normalizedTitle: 'universal war one',
+      volumeNumber: null,
+      volumeLabel: 'Intégrale',
+      sortOrder: null,
+      isHorsSerie: false,
+      isIntegral: true,
+      includedVolumes: [],
+      authors: ['Denis Bajram'],
+      scriptwriters: ['Denis Bajram'],
+      illustrators: ['Denis Bajram'],
+      publisher: 'Soleil',
+      collectionName: null,
+      publishYear: null,
+      pageCount: null,
+      description: null,
+      language: 'fr',
+      mainCategory: 'BD',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'auto',
+      now
+    });
+    ctx.repos.catalogRepo.upsertBookEdition({
+      isbn13: '9782302037786',
+      bookId: cachedInt.id,
+      publisher: 'Soleil',
+      collectionName: null,
+      publishYear: null,
+      pageCount: null,
+      coverKey: null,
+      source: 'bnf',
+      now
+    });
+
+    // 1er scan -> auto-répare la fiche en place et détecte 6/6 tomes possédés !
+    const res1 = await ctx.services.ingestionService.resolveIsbns({
+      rawIsbns: ['9782302037786'],
+      channel: 'text_search',
+      action: 'preview',
+      userId: 'usr_uw',
+      libraryId: 'lib_uw'
+    });
+    expect(invCalls).toBe(1);
+    expect(res1.results[0].book?.id).toBe('bk_uw_int');
+    expect(res1.results[0].book?.includedVolumes).toEqual(['1', '2', '3', '4', '5', '6']);
+    expect(res1.results[0].book?.relatedOwnership).toEqual({
+      kind: 'integral_volumes_owned',
+      includedVolumes: ['1', '2', '3', '4', '5', '6'],
+      ownedVolumes: ['1', '2', '3', '4', '5', '6'],
+      missingVolumes: [],
+      totalIncludedVolumes: 6,
+      isFullyCovered: true
+    });
+
+    // 2e scan -> pur cache_hit 0 ms (invCalls reste à 1 !)
+    const res2 = await ctx.services.ingestionService.resolveIsbns({
+      rawIsbns: ['9782302037786'],
+      channel: 'text_search',
+      action: 'preview',
+      userId: 'usr_uw',
+      libraryId: 'lib_uw'
+    });
+    expect(invCalls).toBe(1);
+    expect(res2.results[0].fromCache).toBe(true);
+    expect(res2.results[0].book?.relatedOwnership?.isFullyCovered).toBe(true);
   });
 });
