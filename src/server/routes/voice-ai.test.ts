@@ -24,6 +24,7 @@ import { applySqlMigrations } from '../db/migrator';
 import { SqliteDatabaseAdapter } from '../db/sqlite.adapter';
 import { CatalogRepository } from '../repositories/catalog.repo';
 import { computeSelectedVolumesForOption } from '../services/voice-ai.service';
+import { noopCoverFetch } from '../test-helpers';
 import type { VoiceJobResultPayload, VoiceResolvedBookItem, VoiceResolvedSeriesItem } from '../../shared/types/domain.types';
 
 function extractCookie(res: Response): string {
@@ -458,6 +459,7 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
       config,
       connectors: mockConnectors,
       geminiConnector: mockGemini,
+      coverFetchImpl: noopCoverFetch,
       rateLimitEnabled: false
     });
 
@@ -901,6 +903,7 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
         config: loadServerConfig({ NODE_ENV: 'test', DATA_DIR: tmpDir2, COVERS_DIR: tmpDir2, GEMINI_API_KEY: 'test-key' }),
         connectors: pocketConnectors,
         geminiConnector: pocketGemini,
+        coverFetchImpl: noopCoverFetch,
         rateLimitEnabled: false
       });
 
@@ -1026,6 +1029,7 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
         config: loadServerConfig({ NODE_ENV: 'test', DATA_DIR: tmpDir3, COVERS_DIR: tmpDir3, GEMINI_API_KEY: 'test-key' }),
         connectors: adeleConnectors,
         geminiConnector: adeleGemini,
+        coverFetchImpl: noopCoverFetch,
         rateLimitEnabled: false
       });
 
@@ -1269,6 +1273,7 @@ describe('Dictée vocale IA — Intégration API complète (SQLite :memory:)', (
         config: loadServerConfig({ NODE_ENV: 'test', DATA_DIR: tmpDir5, COVERS_DIR: tmpDir5, GEMINI_API_KEY: 'test-key' }),
         connectors: jeunesseConnectors,
         geminiConnector: jeunesseGemini,
+        coverFetchImpl: noopCoverFetch,
         rateLimitEnabled: false
       });
 

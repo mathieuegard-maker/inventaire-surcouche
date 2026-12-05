@@ -859,6 +859,10 @@ async function readGeminiSseTextStream(
 
 export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = fetch): GeminiConnector {
   const cleanKey = (apiKey || '').trim();
+  const sleepRetry = (ms: number): Promise<void> =>
+    process.env.NODE_ENV === 'test' || process.env.VITEST === 'true'
+      ? Promise.resolve()
+      : new Promise((r) => setTimeout(r, ms));
 
   return {
     isConfigured(): boolean {
@@ -881,7 +885,7 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
 
       for (let round = 1; round <= 2; round++) {
         if (round > 1) {
-          await new Promise((r) => setTimeout(r, 1500));
+          await sleepRetry(1500);
         }
 
         for (const modelId of PREFERRED_GEMINI_MODELS) {
@@ -1132,7 +1136,7 @@ export function createGeminiConnector(apiKey: string, fetchImpl: typeof fetch = 
 
       for (let round = 1; round <= 2; round++) {
         if (round > 1) {
-          await new Promise((r) => setTimeout(r, 1200));
+          await sleepRetry(1200);
         }
 
         for (const modelId of PREFERRED_GEMINI_MODELS) {

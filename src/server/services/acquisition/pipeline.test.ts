@@ -12,6 +12,7 @@ import { LibraryRepository } from '../../repositories/library.repo';
 import { JobRepository } from '../../repositories/job.repo';
 import { LogRepository } from '../../repositories/log.repo';
 import { UserRepository } from '../../repositories/user.repo';
+import { noopCoverFetch } from '../../test-helpers';
 import { CoverService } from '../cover.service';
 import { CollectionGuardService } from './collection-guard.service';
 import { ComparisonTableService } from './comparison-table.service';
@@ -111,7 +112,8 @@ describe('Jalon 2 — Pipeline Bibliographique 3 Étages (Anti-fausses séries, 
     coverService = new CoverService({
       coversDir: tmpCoversDir,
       catalogRepo,
-      libraryRepo
+      libraryRepo,
+      fetchImpl: noopCoverFetch
     });
 
     const now = new Date().toISOString();
