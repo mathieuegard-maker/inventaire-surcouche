@@ -4,7 +4,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { Camera } from '@lucide/vue';
-import { apiRequest, ApiClientError } from '../../api/client';
+import { apiRequest } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { useUiStore } from '../../stores/ui.store';
 import type { PhotoCandidateOption } from '../../stores/scan.store';
 import { blurActiveTextInput, createResultsScrollController } from '../../utils/scroll-to-results';
@@ -196,7 +197,7 @@ async function handleSubmit(overrideHints?: BookLookupHints): Promise<void> {
     }
   } catch (err) {
     if (seq !== searchSeq) return;
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     if (seq === searchSeq) {
       searching.value = false;

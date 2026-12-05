@@ -3,7 +3,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue';
 import { Send } from '@lucide/vue';
-import { apiRequest, ApiClientError } from '../../api/client';
+import { apiRequest } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { useUiStore } from '../../stores/ui.store';
 import { t } from '../../../shared/locales';
 import type { PublicSupportThreadView } from '../../../shared/types/domain.types';
@@ -73,7 +74,7 @@ async function handleSendReply(): Promise<void> {
     uiStore.pushToast(t('contact.supportReplySentToast'), 'success');
     scrollToBottom();
   } catch (err) {
-    replyError.value = err instanceof ApiClientError ? err.message : t('app.retry');
+    replyError.value = getErrorMessage(err);
   } finally {
     sending.value = false;
   }

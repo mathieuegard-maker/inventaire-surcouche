@@ -25,7 +25,7 @@ import QrCodeDisplay from '../components/base/QrCodeDisplay.vue';
 import { useAuthStore } from '../stores/auth.store';
 import { useSocialStore, type FriendItem } from '../stores/social.store';
 import { useUiStore } from '../stores/ui.store';
-import { ApiClientError } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import type { FamilyDetachPolicy } from '../../shared/types/domain.types';
 import { t } from '../../shared/locales';
 
@@ -136,7 +136,7 @@ async function confirmRegenerate(): Promise<void> {
     regenTarget.value = null;
     uiStore.pushToast(t('social.regeneratedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     regenBusy.value = false;
   }
@@ -151,7 +151,7 @@ async function handleJoinFamily(): Promise<void> {
     joinCodeInput.value = '';
     uiStore.pushToast(t('social.joinFamilySuccess', { name: res.targetLibraryName }), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     joiningFamily.value = false;
   }
@@ -164,7 +164,7 @@ async function handleDetachPolicyChange(nextPolicy: FamilyDetachPolicy): Promise
     await socialStore.updateFamilyPolicy(nextPolicy);
     uiStore.pushToast(t('social.detachPolicyUpdatedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     savingPolicy.value = false;
   }
@@ -184,7 +184,7 @@ async function handleAddFriend(): Promise<void> {
     addFriendModalOpen.value = false;
     uiStore.pushToast(t('social.friendAddedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     addingFriend.value = false;
   }
@@ -198,7 +198,7 @@ async function confirmRemoveFriend(): Promise<void> {
     removeConfirmFriend.value = null;
     uiStore.pushToast(t('social.friendRemovedToast'), 'info');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     removingFriend.value = false;
   }
@@ -210,7 +210,7 @@ async function handleRestoreFriend(libraryId: string): Promise<void> {
     await socialStore.restoreFriend(libraryId);
     uiStore.pushToast(t('social.friendRestoredToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     restoringLibraryId.value = null;
   }

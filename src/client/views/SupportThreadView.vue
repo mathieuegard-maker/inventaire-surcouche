@@ -5,7 +5,8 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { ArrowLeft, Mail, RefreshCw } from '@lucide/vue';
 import SupportConversationCard from '../components/contact/SupportConversationCard.vue';
-import { apiRequest, ApiClientError } from '../api/client';
+import { apiRequest } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import { useAuthStore } from '../stores/auth.store';
 import { t } from '../../shared/locales';
 import type { ContactCategory } from '../../shared/schemas';
@@ -47,7 +48,7 @@ async function loadThread(): Promise<void> {
     thread.value = res.thread;
   } catch (err) {
     thread.value = null;
-    errorMsg.value = err instanceof ApiClientError ? err.message : t('contact.supportNotFound');
+    errorMsg.value = getErrorMessage(err, t('contact.supportNotFound'));
   } finally {
     loading.value = false;
   }

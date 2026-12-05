@@ -21,7 +21,8 @@ import BookCreateModal from '../modals/BookCreateModal.vue';
 import type { BookCreateFormInitial } from '../books/BookCreateForm.vue';
 import ImportCompareModal from './ImportCompareModal.vue';
 import PaginationBar from '../base/PaginationBar.vue';
-import { apiDownloadFile, apiRequest, ApiClientError } from '../../api/client';
+import { apiDownloadFile, apiRequest } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { useAuthStore } from '../../stores/auth.store';
 import { useJobsStore } from '../../stores/jobs.store';
 import { useLibraryStore } from '../../stores/library.store';
@@ -39,6 +40,7 @@ import type {
   ImportReportPayload,
   LibraryBookOverrides
 } from '../../../shared/types/domain.types';
+import { formatDateFr } from '../../utils/date-format.util';
 import { t } from '../../../shared/locales';
 
 const props = defineProps<{
@@ -186,7 +188,7 @@ async function fetchReport(autoPickTab = false): Promise<void> {
       }
     }
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     loading.value = false;
   }
@@ -256,7 +258,7 @@ async function downloadCsv(scope: 'issues' | 'all'): Promise<void> {
       `rapport-import-${scope}.csv`
     );
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   }
 }
 
@@ -271,7 +273,7 @@ async function handleVerifyRow(item: ImportReportItemView): Promise<void> {
     uiStore.pushToast(t('profile.importReportVerifiedToast', { row: item.rowNumber }), 'success', 2400);
     await fetchReport(false);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     busyRowNumber.value = null;
   }
@@ -311,7 +313,7 @@ async function handleSaveCompareChoices(payload: {
     uiStore.pushToast(t('profile.importCompareSavedToast', { row: item.rowNumber }), 'success');
     await fetchReport(false);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     compareSubmitting.value = false;
   }
@@ -382,7 +384,7 @@ async function handleSelectLookupOption(option: PhotoCandidateOption): Promise<v
     );
     await fetchReport(false);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     lookupSubmitting.value = false;
   }
@@ -460,7 +462,7 @@ async function handleManualBookCreated(book: BookView): Promise<void> {
     uiStore.pushToast(t('profile.importReportManualCreatedToast', { row: target.rowNumber }), 'success');
     await fetchReport(false);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   }
 }
 
@@ -532,7 +534,7 @@ async function handleStartAiRescue(): Promise<void> {
     jobsStore.upsertJob(res.job);
     uiStore.pushToast(t('profile.importReportAiRescueStartedToast', { count: res.targetCount }), 'info');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     aiRescueStarting.value = false;
   }
@@ -545,7 +547,7 @@ async function handleStopAiRescue(): Promise<void> {
   try {
     await jobsStore.cancelJob(job.id, 'keep_processed');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     aiRescueStopping.value = false;
   }
@@ -591,7 +593,7 @@ onMounted(() => {
       <div>
         <h3 class="import-report__title">{{ t('profile.importReportTitle') }}</h3>
         <p class="ds-text-muted import-report__subtitle">
-          {{ report.filename }} · {{ report.summary.totalRows }} ligne(s)
+          {{ report.filename }} · {{ t('profile.importReportRowsCount', { count: report.summary.totalRows }) }}
           <template v-if="report.summary.skippedCount > 0">
             · {{ t('profile.importReportSkippedHint', { count: report.summary.skippedCount }) }}
           </template>
@@ -607,7 +609,7 @@ onMounted(() => {
           @change="handleJobChange"
         >
           <option v-for="entry in history" :key="entry.jobId" :value="entry.jobId">
-            {{ entry.filename }} ({{ new Date(entry.createdAt).toLocaleDateString('fr-FR') }})
+            {{ entry.filename }} ({{ formatDateFr(entry.createdAt) }})
           </option>
         </select>
       </div>

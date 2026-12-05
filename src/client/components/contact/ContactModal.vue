@@ -7,7 +7,8 @@ import { AlertCircle, CheckCircle2, Send } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
 import { useAuthStore } from '../../stores/auth.store';
 import { useUiStore } from '../../stores/ui.store';
-import { apiRequest, ApiClientError } from '../../api/client';
+import { apiRequest } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { t } from '../../../shared/locales';
 import type { ContactCategory } from '../../../shared/schemas';
 
@@ -115,7 +116,7 @@ async function handleSubmit(): Promise<void> {
     emit('submitted', { threadId: res.threadId ?? null, publicToken: res.publicToken ?? null });
     uiStore.pushToast(t('contact.successToast'), 'success');
   } catch (err) {
-    serverError.value = err instanceof ApiClientError ? err.message : t('app.retry');
+    serverError.value = getErrorMessage(err);
   } finally {
     submitting.value = false;
   }

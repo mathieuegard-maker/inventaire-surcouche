@@ -6,7 +6,8 @@
 import { computed, ref, watch } from 'vue';
 import BookCreateForm, { type BookCreateFormInitial } from './BookCreateForm.vue';
 import BookLookupPanel, { type BookLookupHints } from './BookLookupPanel.vue';
-import { apiRequest, ApiClientError } from '../../api/client';
+import { apiRequest } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
 import type { PhotoCandidateOption } from '../../stores/scan.store';
@@ -105,7 +106,7 @@ async function handleSelectFoundOption(option: PhotoCandidateOption): Promise<vo
     uiStore.pushToast(t('series.addVolumeFoundToast', { title: book.title }), 'success');
     emit('created', book);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     selectingOption.value = false;
   }

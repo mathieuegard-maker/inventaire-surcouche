@@ -21,7 +21,7 @@ import {
   type FamilyDetachPreview
 } from '../stores/social.store';
 import { useUiStore } from '../stores/ui.store';
-import { ApiClientError } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import { t } from '../../shared/locales';
 
@@ -65,7 +65,7 @@ async function loadPreview(): Promise<void> {
     pickTab.value = data.canTransferOwned ? 'series' : 'wishlist';
   } catch (err) {
     preview.value = null;
-    loadError.value = err instanceof ApiClientError ? err.message : t('app.retry');
+    loadError.value = getErrorMessage(err);
   } finally {
     loading.value = false;
   }
@@ -240,7 +240,7 @@ async function confirmDetach(): Promise<void> {
     );
     await router.replace(res.selfDetached ? '/dashboard' : '/social');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     submitting.value = false;
   }
@@ -268,7 +268,7 @@ async function confirmDetach(): Promise<void> {
 
     <template v-else>
       <!-- Fil d'étapes 1 / 2 / 3 -->
-      <div class="detach-stepper" role="navigation" aria-label="Étapes">
+      <div class="detach-stepper" role="navigation" :aria-label="t('social.detachStepperLabel')">
         <button
           type="button"
           class="detach-step"

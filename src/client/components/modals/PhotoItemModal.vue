@@ -20,7 +20,7 @@ import {
 } from '../../stores/scan.store';
 import { useAuthStore } from '../../stores/auth.store';
 import { useUiStore } from '../../stores/ui.store';
-import { ApiClientError } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import type { BookMainCategory, BookView } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
 
@@ -268,7 +268,7 @@ async function patchItem(
   try {
     await scanStore.updatePhotoItem(props.jobId, props.item.id, patch);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     saving.value = false;
   }
@@ -335,7 +335,7 @@ async function handlePickOption(option: PhotoCandidateOption): Promise<void> {
     loadedCoverSignature.value = null;
     uiStore.pushToast(t('scan.photoOptionSavedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     pickingOption.value = false;
   }
@@ -385,7 +385,7 @@ async function handleManualBookCreated(book: BookView): Promise<void> {
     uiStore.pushToast(t('scan.photoCreatedFromModalToast', { title: book.title }), 'success');
     emit('close');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     saving.value = false;
   }

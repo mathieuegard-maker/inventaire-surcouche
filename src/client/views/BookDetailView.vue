@@ -24,7 +24,8 @@ import SeriesAttachModal from '../components/modals/SeriesAttachModal.vue';
 import { useLibraryStore, type BookSeriesContext } from '../stores/library.store';
 import { useScanStore } from '../stores/scan.store';
 import { useUiStore } from '../stores/ui.store';
-import { apiRequest, ApiClientError } from '../api/client';
+import { apiRequest } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import { formatIncludedVolumeNumbers, formatIntegralRangeLabel } from '../../shared/bibliographic/integral.util';
 import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import type { BookView, ReadingStatus } from '../../shared/types/domain.types';
@@ -364,7 +365,7 @@ async function saveIntegralModal(): Promise<void> {
     integralModalOpen.value = false;
     uiStore.pushToast(t('book.overridesSavedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     savingOverrides.value = false;
   }
@@ -567,7 +568,7 @@ async function confirmResetOverrides(): Promise<void> {
           <p v-if="book.publisher || book.publishYear || book.pageCount || book.collectionName" class="ds-text-muted book-hero__meta">
             <span v-if="book.publisher">{{ book.publisher }}</span>
             <span v-if="book.publishYear"> · {{ book.publishYear }}</span>
-            <span v-if="book.pageCount"> · {{ book.pageCount }} p.</span>
+            <span v-if="book.pageCount"> · {{ t('book.pagesShort', { count: book.pageCount }) }}</span>
             <span v-if="book.collectionName"> · {{ book.collectionName }}</span>
           </p>
 

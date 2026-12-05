@@ -3,7 +3,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { Check, Eye, RefreshCw, Sparkles, UploadCloud, X } from '@lucide/vue';
-import { apiRequest, ApiClientError } from '../../api/client';
+import { apiRequest } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { useUiStore } from '../../stores/ui.store';
 import { t, type TranslationKey } from '../../../shared/locales';
 import type {
@@ -86,7 +87,7 @@ async function loadStatus(): Promise<void> {
     proposals.value = res.proposals;
     emit('pending-changed', res.status.pendingCount);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     loading.value = false;
   }
@@ -101,7 +102,7 @@ async function runSimulation(): Promise<void> {
     );
     simulationReport.value = res.report;
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     simulating.value = false;
   }
@@ -123,7 +124,7 @@ async function runPromotePreview(dryRun: boolean): Promise<void> {
       await loadStatus();
     }
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     promoting.value = false;
   }
@@ -141,7 +142,7 @@ async function handleDecision(proposal: CollectiveProposalView, action: 'approve
     );
     await loadStatus();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     decidingId.value = null;
   }

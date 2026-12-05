@@ -20,6 +20,7 @@ import BatchActionBar from '../components/books/BatchActionBar.vue';
 import BaseModal from '../components/base/BaseModal.vue';
 import ListControlBar from '../components/base/ListControlBar.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
+import { useClientPagination } from '../composables/useClientPagination';
 import IntegralFields from '../components/books/IntegralFields.vue';
 import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
 import LendModal from '../components/modals/LendModal.vue';
@@ -28,7 +29,8 @@ import SeriesAttachModal from '../components/modals/SeriesAttachModal.vue';
 import BookLookupModal, { type BookLookupHints } from '../components/modals/BookLookupModal.vue';
 import BookCreateModal from '../components/modals/BookCreateModal.vue';
 import MergeBooksModal from '../components/modals/MergeBooksModal.vue';
-import { apiRequest, ApiClientError } from '../api/client';
+import { apiRequest } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
@@ -283,21 +285,14 @@ const visibleBooks = computed(() => {
   return applyBookListFilters(base, filters.value);
 });
 
-const totalPages = computed(() => Math.max(1, Math.ceil(visibleBooks.value.length / pageSize.value)));
-
-watch([filterMode, filters], () => {
-  page.value = 1;
-}, { deep: true });
-
-watch(pageSize, (nextSize, prevSize) => {
-  if (!prevSize || nextSize === prevSize) return;
-  const firstIndex = Math.max(0, (page.value - 1) * prevSize);
-  page.value = Math.max(1, Math.floor(firstIndex / nextSize) + 1);
-});
-
-const paginatedBooks = computed(() => {
-  const start = (page.value - 1) * pageSize.value;
-  return visibleBooks.value.slice(start, start + pageSize.value);
+const { totalPages, paginatedItems: paginatedBooks } = useClientPagination({
+  items: visibleBooks,
+  getPage: () => page.value,
+  setPage: (p) => {
+    page.value = p;
+  },
+  getPageSize: () => pageSize.value,
+  resetOn: [filterMode, filters]
 });
 
 const selectedBooks = computed(() => books.value.filter((b) => selectedIds.value.has(b.id)));
@@ -486,7 +481,7 @@ async function handleAddVolumeOptionSelected(option: PhotoCandidateOption): Prom
     await Promise.all([loadSeries(), libraryStore.syncNow({ forceFullPull: true })]);
     uiStore.pushToast(t('series.addVolumeFoundToast', { title: book.title }), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     addVolumeBusy.value = false;
   }
@@ -541,7 +536,7 @@ async function submitAddIntegral(): Promise<void> {
     await libraryStore.syncNow();
     uiStore.pushToast(t('book.integralSeparateCreatedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     modalBusy.value = false;
   }
@@ -589,7 +584,7 @@ async function handleExpandNow(): Promise<void> {
       'success'
     );
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     expanding.value = false;
   }
@@ -612,7 +607,7 @@ async function confirmExcludeSelected(): Promise<void> {
     await loadSeries();
     await libraryStore.syncNow();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     modalBusy.value = false;
   }

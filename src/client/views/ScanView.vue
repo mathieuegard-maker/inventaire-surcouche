@@ -47,8 +47,9 @@ import { blurActiveTextInput, createResultsScrollController } from '../utils/scr
 import { useUiStore } from '../stores/ui.store';
 import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
-import { ApiClientError } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import { useWebPushPrompt } from '../composables/useWebPushPrompt';
+import { formatShortDateTimeFr } from '../utils/date-format.util';
 import type { BackgroundJobView, BookView, JobCancelMode } from '../../shared/types/domain.types';
 import { t } from '../../shared/locales';
 
@@ -221,7 +222,7 @@ async function handleConfirmCancelPhotoJob(mode: JobCancelMode): Promise<void> {
       'info'
     );
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     cancellingPhotoJob.value = false;
   }
@@ -299,16 +300,12 @@ function getPhotoItemSubtitle(item: PhotoJobItem): string {
 }
 
 function formatPhotoDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString('fr-FR', {
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  } catch {
-    return iso;
-  }
+  return formatShortDateTimeFr(iso, {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 }
 
 function summarizeHistoryJob(job: BackgroundJobView): {
@@ -331,6 +328,13 @@ function summarizeHistoryJob(job: BackgroundJobView): {
     ignored
   };
 }
+
+const photoHistoryEntries = computed(() =>
+  jobsStore.photoHistory.map((job) => ({
+    job,
+    summary: summarizeHistoryJob(job)
+  }))
+);
 
 async function compressPhotoForUpload(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -410,7 +414,7 @@ async function handleLaunchPhotoBatch(): Promise<void> {
     }
     void jobsStore.refreshPhotoHistory();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     photoUploading.value = false;
   }
@@ -421,7 +425,7 @@ async function togglePhotoItemSelected(item: PhotoJobItem): Promise<void> {
   try {
     await scanStore.updatePhotoItem(displayedPhotoJob.value.id, item.id, { selected: !item.selected });
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   }
 }
 
@@ -431,7 +435,7 @@ async function handleRetryFailed(): Promise<void> {
     await scanStore.retryPhotoJobFailed(displayedPhotoJob.value.id);
     uiStore.pushToast(t('scan.photoRetryBnfSuccess'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   }
 }
 
@@ -442,7 +446,7 @@ async function handleRetryOcr(): Promise<void> {
     await scanStore.retryPhotoJobOcr(displayedPhotoJob.value.id);
     uiStore.pushToast(t('scan.photoRetryOcrToast'), 'info');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     photoRetryingOcr.value = false;
   }
@@ -474,7 +478,7 @@ async function handleCommitPhoto(target: 'owned' | 'wish'): Promise<void> {
     }
     void jobsStore.refreshPhotoHistory();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     photoCommitting.value = false;
   }
@@ -495,7 +499,7 @@ async function handleClearActivePhotoJob(): Promise<void> {
     uiStore.pushToast(t('scan.photoDeletedToast'), 'info');
     void jobsStore.refreshPhotoHistory();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   }
 }
 
@@ -858,7 +862,7 @@ async function handleCommitSearchSeries(targetStatus: 'owned' | 'wish'): Promise
       scanStore.clearSearchForm();
     }
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   }
 }
 
@@ -899,7 +903,7 @@ async function handleRunCatalogSearch(): Promise<void> {
   try {
     await scanStore.runCatalogSearch();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
     return;
   }
   if (searchedUnknownIsbn.value) {
@@ -1511,16 +1515,16 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
 
           <div v-else class="photo-history-list">
             <button
-              v-for="job in jobsStore.photoHistory"
-              :key="job.id"
+              v-for="entry in photoHistoryEntries"
+              :key="entry.job.id"
               type="button"
               class="ds-panel photo-history-card"
-              @click="openHistoryJob(job.id)"
+              @click="openHistoryJob(entry.job.id)"
             >
               <span class="photo-history-card__thumb">
                 <img
-                  v-if="summarizeHistoryJob(job).previewUrl"
-                  :src="summarizeHistoryJob(job).previewUrl!"
+                  v-if="entry.summary.previewUrl"
+                  :src="entry.summary.previewUrl"
                   :alt="t('scan.tabPhoto')"
                   loading="lazy"
                 />
@@ -1529,24 +1533,24 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
 
               <span class="photo-history-card__info">
                 <span class="ds-row ds-row--between">
-                  <strong>{{ formatPhotoDate(job.createdAt) }}</strong>
+                  <strong>{{ formatPhotoDate(entry.job.createdAt) }}</strong>
                   <span
-                    v-if="job.status === 'running' || job.status === 'pending'"
+                    v-if="entry.job.status === 'running' || entry.job.status === 'pending'"
                     class="ds-badge ds-badge--accent"
                   >
-                    {{ job.progressDone }}/{{ Math.max(1, job.progressTotal) }}
+                    {{ entry.job.progressDone }}/{{ Math.max(1, entry.job.progressTotal) }}
                   </span>
-                  <span v-else-if="job.status === 'error'" class="ds-badge ds-badge--danger">
+                  <span v-else-if="entry.job.status === 'error'" class="ds-badge ds-badge--danger">
                     {{ t('scan.photoBannerError') }}
                   </span>
                 </span>
                 <span class="ds-text-muted photo-history-card__summary">
                   {{
                     t('scan.photoHistorySummary', {
-                      owned: summarizeHistoryJob(job).owned,
-                      wish: summarizeHistoryJob(job).wish,
-                      ignored: summarizeHistoryJob(job).ignored,
-                      total: summarizeHistoryJob(job).total
+                      owned: entry.summary.owned,
+                      wish: entry.summary.wish,
+                      ignored: entry.summary.ignored,
+                      total: entry.summary.total
                     })
                   }}
                 </span>

@@ -2,9 +2,8 @@
 <!-- Administration V2.6 : KPIs cliquables, miniatures couvertures + PaginationBar (20/50/100) + BatchActionBar flottante,
      infobulles ? sur la maintenance, bannissement réversible (soft delete) et suppression de l'onglet temporaire Labo CSV. -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import Sortable from 'sortablejs';
 import {
   Activity,
   Ban,
@@ -29,11 +28,13 @@ import AdminCollectivePanel from '../components/admin/AdminCollectivePanel.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
 import CreatorsFields, { mergeCreatorFields } from '../components/books/CreatorsFields.vue';
 import GenresPicker from '../components/books/GenresPicker.vue';
-import { apiRequest, ApiClientError } from '../api/client';
+import { apiRequest } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import { useAuthStore } from '../stores/auth.store';
 import { useLibraryStore } from '../stores/library.store';
 import { useUiStore } from '../stores/ui.store';
 import { useAppUpdate } from '../composables/useAppUpdate';
+import { useSortableGenres } from '../composables/useSortableGenres';
 import { t } from '../../shared/locales';
 import {
   ADMIN_CATALOG_SORT_KEYS,
@@ -184,7 +185,7 @@ async function loadOverview(days: 7 | 30 | 90 | 365 = overviewDays.value): Promi
     const res = await apiRequest<{ ok: true; overview: AdminOverview }>(`/api/admin/overview?days=${days}`);
     overview.value = res.overview;
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     overviewLoading.value = false;
   }
@@ -397,7 +398,7 @@ async function loadCatalog(): Promise<void> {
     catalogItems.value = res.items;
     catalogTotal.value = res.total;
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     catalogLoading.value = false;
   }
@@ -424,48 +425,20 @@ const globalDefaultGenres = ref<string[]>([]);
 const newGlobalGenreInput = ref('');
 const globalGenresBusy = ref(false);
 const adminGenresListRef = ref<HTMLElement | null>(null);
-let adminGenresSortable: Sortable | null = null;
 
-function destroyAdminGenresSortable(): void {
-  if (adminGenresSortable) {
-    adminGenresSortable.destroy();
-    adminGenresSortable = null;
-  }
-}
-
-function initAdminGenresSortable(): void {
-  destroyAdminGenresSortable();
-  if (activeTab.value !== 'catalog' || !adminGenresListRef.value) return;
-  adminGenresSortable = Sortable.create(adminGenresListRef.value, {
-    animation: 180,
-    delay: 180,
-    delayOnTouchOnly: true,
-    touchStartThreshold: 6,
-    forceFallback: true,
-    fallbackOnBody: true,
-    fallbackTolerance: 4,
-    swapThreshold: 0.65,
-    filter: '.ds-chip__remove',
-    preventOnFilter: false,
-    onEnd: (evt) => {
-      const oldIdx = evt.oldIndex;
-      const newIdx = evt.newIndex;
-      if (oldIdx === undefined || newIdx === undefined || oldIdx === newIdx) return;
-      const next = [...globalDefaultGenres.value];
-      if (oldIdx < 0 || oldIdx >= next.length || newIdx < 0 || newIdx >= next.length) return;
-      const [moved] = next.splice(oldIdx, 1);
-      next.splice(newIdx, 0, moved);
-      void persistGlobalDefaultGenres(next);
-    }
-  });
-}
+const adminGenresSortable = useSortableGenres({
+  listRef: adminGenresListRef,
+  isActive: () => activeTab.value === 'catalog',
+  getItems: () => globalDefaultGenres.value,
+  onReorder: persistGlobalDefaultGenres,
+  delayMs: 180
+});
 
 async function loadGlobalDefaultGenres(): Promise<void> {
   try {
     const res = await apiRequest<{ ok: true; defaultGenres: string[] }>('/api/admin/default-genres');
     globalDefaultGenres.value = res.defaultGenres;
-    await nextTick();
-    initAdminGenresSortable();
+    await adminGenresSortable.reinit();
   } catch {
     // non bloquant
   }
@@ -483,7 +456,7 @@ async function persistGlobalDefaultGenres(next: string[]): Promise<void> {
     globalDefaultGenres.value = res.defaultGenres;
     uiStore.pushToast(t('admin.defaultGenresSavedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
     await loadGlobalDefaultGenres();
   } finally {
     globalGenresBusy.value = false;
@@ -516,7 +489,7 @@ async function handleResetGlobalGenres(): Promise<void> {
     globalDefaultGenres.value = res.defaultGenres;
     uiStore.pushToast(t('admin.defaultGenresResetToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     globalGenresBusy.value = false;
   }
@@ -619,7 +592,7 @@ async function submitBulkEdit(): Promise<void> {
     uiStore.pushToast(t('admin.bulkSavedToast', { count: res.updatedCount }), 'success');
     await loadCatalog();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     bulkSaving.value = false;
   }
@@ -659,7 +632,7 @@ async function confirmDeleteBooks(): Promise<void> {
     uiStore.pushToast(t('admin.bulkDeletedToast', { count: res.deletedBooksCount }), 'success');
     await Promise.all([loadCatalog(), loadOverview(), libraryStore.syncNow({ forceFullPull: true })]);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     deletingBooks.value = false;
   }
@@ -678,7 +651,7 @@ async function loadUsers(): Promise<void> {
     const res = await apiRequest<{ ok: true; users: AdminUserItem[] }>('/api/admin/users');
     users.value = res.users;
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     usersLoading.value = false;
   }
@@ -690,7 +663,7 @@ async function handleResetAiQuota(userId: string): Promise<void> {
     uiStore.pushToast(t('admin.quotaResetToast'), 'success');
     await loadUsers();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   }
 }
 
@@ -704,7 +677,7 @@ async function confirmBanUser(): Promise<void> {
     uiStore.pushToast(t('admin.userBannedToast', { name: target.username }), 'info');
     await loadUsers();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     banBusy.value = false;
   }
@@ -717,7 +690,7 @@ async function handleUnbanUser(user: AdminUserItem): Promise<void> {
     uiStore.pushToast(t('admin.userUnbannedToast', { name: user.username }), 'success');
     await loadUsers();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     banBusy.value = false;
   }
@@ -771,7 +744,7 @@ async function runMaintenance(
     }
     await loadOverview();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     maintenanceBusy.value = false;
   }
@@ -796,7 +769,7 @@ async function loadLogs(): Promise<void> {
     const res = await apiRequest<{ ok: true; logs: AdminLogItem[] }>(`/api/admin/logs?${params.toString()}`);
     logs.value = res.logs;
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     logsLoading.value = false;
   }
@@ -820,7 +793,7 @@ async function handlePurgeLogs(): Promise<void> {
     uiStore.pushToast(t('admin.logsPurgedToast', { count: res.purgedCount }), 'info');
     await loadLogs();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   }
 }
 
@@ -851,11 +824,6 @@ watch(activeTab, (tab) => {
     void loadGlobalDefaultGenres();
   } else if (tab === 'users') void loadUsers();
   else if (tab === 'logs') void loadLogs();
-  if (tab !== 'catalog') destroyAdminGenresSortable();
-});
-
-onBeforeUnmount(() => {
-  destroyAdminGenresSortable();
 });
 
 onMounted(() => {

@@ -5,22 +5,19 @@
 import { useRouter } from 'vue-router';
 import { BookOpen, Clock, Trash2 } from '@lucide/vue';
 import { useScanStore, type RecentSearchHistoryItem } from '../../stores/scan.store';
+import { formatShortDateTimeFr } from '../../utils/date-format.util';
 import { t } from '../../../shared/locales';
 
 const router = useRouter();
 const scanStore = useScanStore();
 
 function formatDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString('fr-FR', {
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  } catch {
-    return iso;
-  }
+  return formatShortDateTimeFr(iso, {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 }
 
 function sourceLabel(source: RecentSearchHistoryItem['source']): string {

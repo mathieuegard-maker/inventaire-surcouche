@@ -12,7 +12,7 @@ import CoverPicker from './CoverPicker.vue';
 import { useLibraryStore } from '../../stores/library.store';
 import { useAuthStore } from '../../stores/auth.store';
 import { useUiStore } from '../../stores/ui.store';
-import { ApiClientError } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { normalizeTextKey } from '../../../shared/bibliographic/text-normalize.util';
 import type { BookMainCategory, BookView, OwnershipStatus } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
@@ -148,7 +148,7 @@ async function handlePrefill(): Promise<void> {
     if (preview.coverKey) coverKey.value = preview.coverKey;
     uiStore.pushToast(t('book.prefillSuccess'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('book.prefillNotFound'), 'warning');
+    uiStore.pushToast(getErrorMessage(err, t('book.prefillNotFound')), 'warning');
   } finally {
     prefilling.value = false;
   }
@@ -200,7 +200,7 @@ async function handleCreate(): Promise<void> {
     uiStore.pushToast(t('book.manualCreatedToast'), 'success');
     emit('created', book);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     submitting.value = false;
   }

@@ -25,8 +25,10 @@ import {
 import HelpTooltip from '../base/HelpTooltip.vue';
 import SeriesVolumePicker, { type SeriesPickerBadge } from '../acquisition/SeriesVolumePicker.vue';
 import LibraryCommitProgressCard from '../acquisition/LibraryCommitProgressCard.vue';
-import { apiRequest, ApiClientError } from '../../api/client';
+import { apiRequest } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { useWebPushPrompt } from '../../composables/useWebPushPrompt';
+import { formatShortDateTimeFr } from '../../utils/date-format.util';
 import { useAuthStore } from '../../stores/auth.store';
 import { useJobsStore } from '../../stores/jobs.store';
 import { useScanStore } from '../../stores/scan.store';
@@ -124,16 +126,12 @@ function parseVoiceResult(job: BackgroundJobView | null): VoiceJobResultPayload 
 const voiceResult = computed<VoiceJobResultPayload | null>(() => parseVoiceResult(displayedVoiceJob.value));
 
 function formatVoiceDate(iso: string): string {
-  try {
-    return new Date(iso).toLocaleString('fr-FR', {
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit'
-    });
-  } catch {
-    return iso;
-  }
+  return formatShortDateTimeFr(iso, {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 }
 
 function summarizeVoiceHistoryJob(job: BackgroundJobView): { committed: number; total: number; excerpt: string } {
@@ -538,7 +536,7 @@ async function uploadAndStreamTranscription(blob: Blob, mimeType: string, durati
 
     if (!res.ok) {
       const errData = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
-      throw new Error(errData?.error?.message || `Erreur HTTP ${res.status}`);
+      throw new Error(errData?.error?.message || t('app.httpError', { status: res.status }));
     }
 
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -640,7 +638,7 @@ async function submitAnalyzeTranscript(): Promise<void> {
     updateQuotaLocally(res.quota);
     jobsStore.upsertJob(res.job);
   } catch (err) {
-    const msg = err instanceof ApiClientError ? err.message : t('scan.voice.genericAnalyzeError');
+    const msg = getErrorMessage(err, t('scan.voice.genericAnalyzeError'));
     recorderError.value = msg;
     uiStore.pushToast(msg, 'danger');
   } finally {
@@ -684,7 +682,7 @@ async function patchVoiceItem(
     );
     jobsStore.upsertJob(res.job);
   } catch (err) {
-    const msg = err instanceof ApiClientError ? err.message : t('scan.voice.genericSaveError');
+    const msg = getErrorMessage(err, t('scan.voice.genericSaveError'));
     uiStore.pushToast(msg, 'danger');
   }
 }
@@ -739,7 +737,7 @@ async function commitVoiceSelection(targetStatus: 'owned' | 'wish'): Promise<voi
     }
     jobsStore.upsertJob(res.job);
   } catch (err) {
-    const msg = err instanceof ApiClientError ? err.message : t('scan.voice.genericCommitError');
+    const msg = getErrorMessage(err, t('scan.voice.genericCommitError'));
     uiStore.pushToast(msg, 'danger');
   } finally {
     committing.value = false;

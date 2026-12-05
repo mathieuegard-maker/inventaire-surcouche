@@ -5,7 +5,7 @@ import BaseModal from '../base/BaseModal.vue';
 import CoverPicker, { type CoverPropagationPlan } from '../books/CoverPicker.vue';
 import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
-import { ApiClientError } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import type { BookView } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
 
@@ -89,7 +89,7 @@ async function handleConfirm(): Promise<void> {
     emit('saved');
     emit('close');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     saving.value = false;
   }

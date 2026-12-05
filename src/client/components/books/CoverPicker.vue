@@ -5,7 +5,7 @@ import { Camera, Crop, Image as ImageIcon } from '@lucide/vue';
 import CoverCropModal from '../modals/CoverCropModal.vue';
 import { useLibraryStore, type CoverCandidateItem } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
-import { ApiClientError } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import type {
   CoverCandidateEditionMeta,
   SeriesCoverPropagationScope,
@@ -182,7 +182,7 @@ async function loadCandidates(includeExternal = false, silentEmpty = false): Pro
     }
   } catch (err) {
     if (!silentEmpty) {
-      uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+      uiStore.pushToast(getErrorMessage(err), 'danger');
     }
   } finally {
     if (includeExternal) searchingExternal.value = false;
@@ -226,7 +226,7 @@ async function uploadProcessedCoverDataUrl(dataUrl: string): Promise<void> {
     cleanupCropModalState();
     uiStore.pushToast(t('book.coverImportedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     busy.value = false;
   }
@@ -275,7 +275,7 @@ async function handleCropSkip(): Promise<void> {
     await uploadProcessedCoverDataUrl(dataUrl);
   } catch (err) {
     busy.value = false;
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   }
 }
 
@@ -305,7 +305,7 @@ async function handleImportUrl(): Promise<void> {
     }
     uiStore.pushToast(t('book.coverImportedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     busy.value = false;
   }
@@ -344,7 +344,7 @@ async function selectCandidate(item: CoverCandidateItem): Promise<void> {
     }
     uiStore.pushToast(t('book.coverImportedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     busy.value = false;
   }

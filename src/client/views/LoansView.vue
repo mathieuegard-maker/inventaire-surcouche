@@ -1,21 +1,22 @@
 <!-- src/client/views/LoansView.vue -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ChevronDown, ChevronRight } from '@lucide/vue';
 import BookCard from '../components/books/BookCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
+import BookBatchModals from '../components/books/BookBatchModals.vue';
 import ListControlBar from '../components/base/ListControlBar.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
-import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
-import BatchGenreModal, { type BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
+import { useBookBatchActions } from '../composables/useBookBatchActions';
+import { useClientPagination } from '../composables/useClientPagination';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
-import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
 import { applyBookListFilters, extractFilterFacets } from '../../shared/bibliographic/list-filter.util';
 import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import type { BookView } from '../../shared/types/domain.types';
+import { formatDateFr } from '../utils/date-format.util';
 import { t } from '../../shared/locales';
 
 const router = useRouter();
@@ -26,9 +27,6 @@ const uiStore = useUiStore();
 const state = libraryStore.loansState;
 const collapsedBorrowers = ref<Set<string>>(new Set());
 const selectedIds = computed(() => new Set(state.selectedBookIds));
-const deleteModalOpen = ref(false);
-const genreModalOpen = ref(false);
-const modalBusy = ref(false);
 
 const facets = computed(() =>
   extractFilterFacets(libraryStore.lentBooks, authStore.profile?.defaultGenres ?? [])
@@ -50,32 +48,14 @@ const filteredLentBooks = computed(() => {
   );
 });
 
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredLentBooks.value.length / state.pageSize)));
-
-watch(
-  [() => state.filters, () => state.mode],
-  () => {
-    state.page = 1;
+const { totalPages, paginatedItems: paginatedLentBooks } = useClientPagination({
+  items: filteredLentBooks,
+  getPage: () => state.page,
+  setPage: (p) => {
+    state.page = p;
   },
-  { deep: true }
-);
-
-watch(
-  () => state.pageSize,
-  (nextSize, prevSize) => {
-    if (!prevSize || nextSize === prevSize) return;
-    const firstIndex = Math.max(0, (state.page - 1) * prevSize);
-    state.page = Math.max(1, Math.floor(firstIndex / nextSize) + 1);
-  }
-);
-
-watch(totalPages, (max) => {
-  if (state.page > max) state.page = max;
-});
-
-const paginatedLentBooks = computed(() => {
-  const start = (state.page - 1) * state.pageSize;
-  return filteredLentBooks.value.slice(start, start + state.pageSize);
+  getPageSize: () => state.pageSize,
+  resetOn: [() => state.filters, () => state.mode]
 });
 
 const borrowerGroups = computed(() => {
@@ -128,11 +108,7 @@ function clearSelection(): void {
 
 function formatDate(iso?: string): string {
   if (!iso) return '';
-  try {
-    return new Date(iso).toLocaleDateString('fr-FR');
-  } catch {
-    return iso.slice(0, 10);
-  }
+  return formatDateFr(iso);
 }
 
 async function handleReturnSingle(bookId: string): Promise<void> {
@@ -140,53 +116,18 @@ async function handleReturnSingle(bookId: string): Promise<void> {
   uiStore.pushToast(res.offlineQueued ? t('batch.offlineQueuedToast') : t('loans.returnedToast'), 'success');
 }
 
-async function handleBatchAction(action: BatchActionType): Promise<void> {
-  const eligible = filterEligibleBooksForBatchAction(selectedBooks.value, action);
-  if (eligible.length === 0) return;
-
-  if (action === 'DELETE') {
-    deleteModalOpen.value = true;
-    return;
-  }
-  if (action === 'RETURN') {
-    const res = await libraryStore.returnBooks(eligible.map((b) => b.id));
-    uiStore.pushToast(res.offlineQueued ? t('batch.offlineQueuedToast') : t('loans.returnedToast'), 'success');
-    clearSelection();
-  }
-}
-
-async function confirmDelete(payload: {
-  bookIds: string[];
-  lentDecisions: Record<string, 'keep' | 'return_and_delete'>;
-}): Promise<void> {
-  modalBusy.value = true;
-  try {
-    const res = await libraryStore.applyBatchStatus({
-      bookIds: payload.bookIds,
-      status: 'none',
-      lentDecisions: payload.lentDecisions
-    });
-    deleteModalOpen.value = false;
-    clearSelection();
-    uiStore.pushToast(res.offlineQueued ? t('batch.offlineQueuedToast') : t('batch.statusUpdatedToast'), 'success');
-  } finally {
-    modalBusy.value = false;
-  }
-}
-
-async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
-  const ids = selectedBooks.value.map((b) => b.id);
-  if (ids.length === 0) return;
-  modalBusy.value = true;
-  try {
-    const res = await libraryStore.applyBatchGenres({ bookIds: ids, ...payload });
-    genreModalOpen.value = false;
-    clearSelection();
-    uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
-  } finally {
-    modalBusy.value = false;
-  }
-}
+const {
+  deleteModalOpen,
+  genreModalOpen,
+  modalBusy,
+  handleBatchAction,
+  confirmDelete,
+  confirmGenres
+} = useBookBatchActions({
+  selectedBooks,
+  clearSelection,
+  allowLend: false
+});
 
 function openBook(bookId: string): void {
   const orderedIds =
@@ -331,22 +272,16 @@ onBeforeUnmount(() => {
       @clear="clearSelection"
     />
 
-    <ConfirmDeleteModal
-      :open="deleteModalOpen"
-      :books="selectedBooks"
+    <BookBatchModals
+      :selected-books="selectedBooks"
+      :delete-open="deleteModalOpen"
+      :genre-open="genreModalOpen"
       :busy="modalBusy"
-      @close="deleteModalOpen = false"
-      @confirm="confirmDelete"
-    />
-
-    <BatchGenreModal
-      :open="genreModalOpen"
-      :book-count="selectedBooks.length"
-      :default-genres="authStore.profile?.defaultGenres ?? []"
-      :busy="modalBusy"
-      @close="genreModalOpen = false"
-      @confirm="confirmGenres"
-      @add-default-genre="(g) => authStore.updateDefaultGenres('add', g)"
+      :show-lend="false"
+      @close-delete="deleteModalOpen = false"
+      @confirm-delete="confirmDelete"
+      @close-genre="genreModalOpen = false"
+      @confirm-genre="confirmGenres"
     />
   </section>
 </template>

@@ -7,7 +7,7 @@ import InviteWelcomeModal from '../components/modals/InviteWelcomeModal.vue';
 import { useAuthStore } from '../stores/auth.store';
 import { useSocialStore, type SharedBookItem, type SharedLibraryData } from '../stores/social.store';
 import { useUiStore } from '../stores/ui.store';
-import { ApiClientError } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import { t } from '../../shared/locales';
 
 const route = useRoute();
@@ -34,7 +34,7 @@ async function loadShared(): Promise<void> {
     }
   } catch (err) {
     shared.value = null;
-    errorMsg.value = err instanceof ApiClientError ? err.message : t('social.sharedNotFound');
+    errorMsg.value = getErrorMessage(err, t('social.sharedNotFound'));
   } finally {
     loading.value = false;
   }
@@ -64,7 +64,7 @@ async function handleFollowFriend(): Promise<void> {
     shared.value.alreadyFriend = true;
     uiStore.pushToast(t('social.friendAddedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     addingFriend.value = false;
   }

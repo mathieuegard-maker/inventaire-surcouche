@@ -1,14 +1,15 @@
 <!-- src/client/components/social/SharedLibraryBrowser.vue -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { Gift } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
 import ListControlBar from '../base/ListControlBar.vue';
 import PaginationBar from '../base/PaginationBar.vue';
+import { useClientPagination } from '../../composables/useClientPagination';
 import { useSocialStore, type SharedBookItem, type SharedLibraryData } from '../../stores/social.store';
 import { useUiStore } from '../../stores/ui.store';
-import { ApiClientError } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import {
   createEmptyListFilters,
   type CompositeListFilters,
@@ -104,21 +105,14 @@ const filteredBooks = computed(() => {
   });
 });
 
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredBooks.value.length / pageSize.value)));
-
-watch([statusFilter, filters], () => {
-  page.value = 1;
-}, { deep: true });
-
-watch(pageSize, (nextSize, prevSize) => {
-  if (!prevSize || nextSize === prevSize) return;
-  const firstIndex = Math.max(0, (page.value - 1) * prevSize);
-  page.value = Math.max(1, Math.floor(firstIndex / nextSize) + 1);
-});
-
-const paginatedBooks = computed(() => {
-  const start = (page.value - 1) * pageSize.value;
-  return filteredBooks.value.slice(start, start + pageSize.value);
+const { totalPages, paginatedItems: paginatedBooks } = useClientPagination({
+  items: filteredBooks,
+  getPage: () => page.value,
+  setPage: (p) => {
+    page.value = p;
+  },
+  getPageSize: () => pageSize.value,
+  resetOn: [statusFilter, filters]
 });
 
 async function handleReserve(book: SharedBookItem): Promise<void> {
@@ -132,7 +126,7 @@ async function handleReserve(book: SharedBookItem): Promise<void> {
     emit('updated-reservation', { bookId: book.id, status });
     uiStore.pushToast(t('social.giftReservedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     busyBookId.value = null;
   }
@@ -145,7 +139,7 @@ async function handleCancelReserve(book: SharedBookItem): Promise<void> {
     emit('updated-reservation', { bookId: book.id, status });
     uiStore.pushToast(t('social.giftCanceledToast'), 'info');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     busyBookId.value = null;
   }

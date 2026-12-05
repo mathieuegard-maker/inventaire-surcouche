@@ -5,15 +5,14 @@ import { useRoute, useRouter } from 'vue-router';
 import BookCard from '../components/books/BookCard.vue';
 import SeriesCard from '../components/books/SeriesCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
+import BookBatchModals from '../components/books/BookBatchModals.vue';
 import ListControlBar from '../components/base/ListControlBar.vue';
-import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
-import LendModal from '../components/modals/LendModal.vue';
-import BatchGenreModal, { type BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
-import { apiRequest, ApiClientError } from '../api/client';
+import { useBookBatchActions } from '../composables/useBookBatchActions';
+import { apiRequest } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
-import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
 import {
   applyBookListFilters,
   createEmptyListFilters,
@@ -81,11 +80,6 @@ function setAuthorSelection(next: Set<string>): void {
 function clearSelection(): void {
   setAuthorSelection(new Set());
 }
-
-const deleteOpen = ref(false);
-const lendOpen = ref(false);
-const genreOpen = ref(false);
-const modalBusy = ref(false);
 
 const facets = computed(() => extractFilterFacets(books.value, authStore.profile?.defaultGenres ?? []));
 
@@ -213,96 +207,31 @@ async function importExternalIsbn(isbn13: string, openSeriesIfAvailable: boolean
       uiStore.pushToast(t('book.notFound'), 'warning');
     }
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     importingIsbn.value = null;
   }
 }
 
-async function handleBatchAction(action: BatchActionType): Promise<void> {
-  const eligible = filterEligibleBooksForBatchAction(selectedBooks.value, action);
-  if (eligible.length === 0) return;
-  if (action === 'DELETE') {
-    deleteOpen.value = true;
-    return;
-  }
-  if (action === 'LEND') {
-    lendOpen.value = true;
-    return;
-  }
-  if (action === 'RETURN') {
-    await libraryStore.returnBooks(eligible.map((b) => b.id));
-    clearSelection();
-    uiStore.pushToast(t('loans.returnedToast'), 'success');
-    await loadAuthor();
-    return;
-  }
-  await libraryStore.applyBatchStatus({
-    bookIds: eligible.map((b) => b.id),
-    status: action === 'ADD_OWNED' ? 'owned' : 'wish'
-  });
-  clearSelection();
-  uiStore.pushToast(t('batch.statusUpdatedToast'), 'success');
-  await loadAuthor();
-}
-
-async function confirmDelete(payload: {
-  bookIds: string[];
-  lentDecisions: Record<string, 'keep' | 'return_and_delete'>;
-}): Promise<void> {
-  modalBusy.value = true;
-  try {
-    await libraryStore.applyBatchStatus({
-      bookIds: payload.bookIds,
-      status: 'none',
-      lentDecisions: payload.lentDecisions
-    });
-    deleteOpen.value = false;
-    clearSelection();
-    await loadAuthor();
-    uiStore.pushToast(t('batch.statusUpdatedToast'), 'success');
-  } finally {
-    modalBusy.value = false;
-  }
-}
-
-async function confirmLend(payload: { borrowerName: string; notes?: string }): Promise<void> {
-  const eligible = filterEligibleBooksForBatchAction(selectedBooks.value, 'LEND');
-  if (eligible.length === 0) return;
-  modalBusy.value = true;
-  try {
-    await libraryStore.lendBooks({
-      bookIds: eligible.map((b) => b.id),
-      borrowerName: payload.borrowerName,
-      notes: payload.notes
-    });
-    lendOpen.value = false;
-    clearSelection();
-    await loadAuthor();
-    uiStore.pushToast(t('loans.lentToast', { name: payload.borrowerName }), 'success');
-  } finally {
-    modalBusy.value = false;
-  }
-}
+const {
+  deleteModalOpen: deleteOpen,
+  lendModalOpen: lendOpen,
+  genreModalOpen: genreOpen,
+  modalBusy,
+  lendEligibleBooks,
+  handleBatchAction,
+  confirmDelete,
+  confirmLend,
+  confirmGenres
+} = useBookBatchActions({
+  selectedBooks,
+  clearSelection,
+  onAfterMutation: () => loadAuthor()
+});
 
 function openAuthorBook(bookId: string, list: BookView[]): void {
   libraryStore.setNavigationList(list.map((b) => b.id));
   void router.push(`/book/${encodeURIComponent(bookId)}`);
-}
-
-async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
-  const ids = selectedBooks.value.map((b) => b.id);
-  if (ids.length === 0) return;
-  modalBusy.value = true;
-  try {
-    const res = await libraryStore.applyBatchGenres({ bookIds: ids, ...payload });
-    genreOpen.value = false;
-    clearSelection();
-    await loadAuthor();
-    uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
-  } finally {
-    modalBusy.value = false;
-  }
 }
 </script>
 
@@ -443,31 +372,19 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
       @clear="clearSelection"
     />
 
-    <ConfirmDeleteModal
-      :open="deleteOpen"
-      :books="selectedBooks"
+    <BookBatchModals
+      :selected-books="selectedBooks"
+      :lend-eligible-count="lendEligibleBooks.length"
+      :delete-open="deleteOpen"
+      :lend-open="lendOpen"
+      :genre-open="genreOpen"
       :busy="modalBusy"
-      @close="deleteOpen = false"
-      @confirm="confirmDelete"
-    />
-
-    <LendModal
-      :open="lendOpen"
-      :book-count="filterEligibleBooksForBatchAction(selectedBooks, 'LEND').length"
-      :contacts="libraryStore.contacts"
-      :busy="modalBusy"
-      @close="lendOpen = false"
-      @confirm="confirmLend"
-    />
-
-    <BatchGenreModal
-      :open="genreOpen"
-      :book-count="selectedBooks.length"
-      :default-genres="authStore.profile?.defaultGenres ?? []"
-      :busy="modalBusy"
-      @close="genreOpen = false"
-      @confirm="confirmGenres"
-      @add-default-genre="(g) => authStore.updateDefaultGenres('add', g)"
+      @close-delete="deleteOpen = false"
+      @confirm-delete="confirmDelete"
+      @close-lend="lendOpen = false"
+      @confirm-lend="confirmLend"
+      @close-genre="genreOpen = false"
+      @confirm-genre="confirmGenres"
     />
   </section>
 </template>

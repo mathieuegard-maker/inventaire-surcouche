@@ -13,7 +13,8 @@ import IntegralFields from '../components/books/IntegralFields.vue';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
-import { apiRequest, ApiClientError } from '../api/client';
+import { apiRequest } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import type { PhotoCandidateOption } from '../stores/scan.store';
 import type { BookMainCategory, BookView } from '../../shared/types/domain.types';
 import { t } from '../../shared/locales';
@@ -128,7 +129,7 @@ async function handleSave(): Promise<void> {
 
     await returnToBookCleanly(book.value.id);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     saving.value = false;
   }
@@ -164,7 +165,7 @@ async function handleReplaceBook(option: PhotoCandidateOption): Promise<void> {
     uiStore.pushToast(t('book.replaceSuccessToast'), 'success');
     await router.replace(`/book/${encodeURIComponent(res.book.id)}`);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     replacing.value = false;
   }

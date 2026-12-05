@@ -17,7 +17,8 @@ import {
   User
 } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
-import { apiRequest, ApiClientError } from '../../api/client';
+import { apiRequest } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { useUiStore } from '../../stores/ui.store';
 import { t, type TranslationKey } from '../../../shared/locales';
 import type { ContactCategory } from '../../../shared/schemas';
@@ -147,7 +148,7 @@ async function loadThreads(): Promise<void> {
     counts.value = res.counts;
     emit('counts-changed', res.counts);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     listLoading.value = false;
   }
@@ -177,7 +178,7 @@ async function openThread(threadId: string, syncUrl = true): Promise<void> {
     scrollToLatestMessage();
   } catch (err) {
     activeThread.value = null;
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     detailLoading.value = false;
   }
@@ -209,7 +210,7 @@ async function handleSendReply(): Promise<void> {
     scrollToLatestMessage();
     await loadThreads();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     replySending.value = false;
   }
@@ -238,7 +239,7 @@ async function handleToggleStatus(): Promise<void> {
     uiStore.pushToast(t('admin.messagesStatusUpdatedToast'), 'success');
     await loadThreads();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     statusUpdating.value = false;
   }
@@ -270,7 +271,7 @@ async function confirmDeleteThread(): Promise<void> {
     uiStore.pushToast(t('admin.messagesDeletedToast'), 'info');
     await loadThreads();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     deletingThread.value = false;
   }
@@ -334,7 +335,7 @@ async function handleSubmitCompose(): Promise<void> {
     await loadThreads();
     scrollToLatestMessage();
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     composeSending.value = false;
   }

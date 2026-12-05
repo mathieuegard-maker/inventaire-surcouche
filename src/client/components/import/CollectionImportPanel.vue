@@ -8,7 +8,8 @@ import ImportReportPanel from './ImportReportPanel.vue';
 import CancelJobModal from '../modals/CancelJobModal.vue';
 import { useJobsStore } from '../../stores/jobs.store';
 import { useUiStore } from '../../stores/ui.store';
-import { apiRequest, ApiClientError } from '../../api/client';
+import { apiRequest } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { t } from '../../../shared/locales';
 import type { ImportColumnMapping, ImportFilePreview } from '../../../shared/bibliographic/collection-import.util';
 import type { BackgroundJobView, JobCancelMode } from '../../../shared/types/domain.types';
@@ -94,7 +95,7 @@ async function fetchImportPreview(hasHeaderRow?: boolean): Promise<void> {
     importPreviewData.value = res.preview;
   } catch (err) {
     importPreviewData.value = null;
-    importError.value = err instanceof ApiClientError ? err.message : t('app.retry');
+    importError.value = getErrorMessage(err);
   } finally {
     importPreviewLoading.value = false;
   }
@@ -182,7 +183,7 @@ async function handleConfirmMappedImport(payload: {
     importSelectedBase64.value = '';
     if (importFileInput.value) importFileInput.value.value = '';
   } catch (err) {
-    importError.value = err instanceof ApiClientError ? err.message : t('app.retry');
+    importError.value = getErrorMessage(err);
   } finally {
     importUploading.value = false;
   }
@@ -202,7 +203,7 @@ async function handleConfirmCancelImport(mode: JobCancelMode): Promise<void> {
       'info'
     );
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     cancellingImport.value = false;
   }

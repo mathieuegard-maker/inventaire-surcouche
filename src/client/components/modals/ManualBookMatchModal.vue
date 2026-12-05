@@ -6,7 +6,7 @@
 import { computed, ref } from 'vue';
 import ImportCompareModal from '../import/ImportCompareModal.vue';
 import BookLookupModal, { type BookLookupHints } from './BookLookupModal.vue';
-import { ApiClientError } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
 import type { PhotoCandidateOption } from '../../stores/scan.store';
@@ -99,7 +99,7 @@ async function handleMerge(payload: { overrides: LibraryBookOverrides; hasOverri
     });
     uiStore.pushToast(t('manualMatch.mergedToast', { title: res.book.title }), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     busy.value = false;
   }
@@ -113,7 +113,7 @@ async function handleReject(): Promise<void> {
     await libraryStore.rejectManualMatch(m.manualBookId);
     uiStore.pushToast(t('manualMatch.rejectedToast'), 'info');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     busy.value = false;
   }
@@ -127,7 +127,7 @@ async function handleMute(): Promise<void> {
     await libraryStore.muteManualMatch(m.manualBookId);
     uiStore.pushToast(t('manualMatch.mutedToast', { title: m.manualBook.title }), 'info');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     busy.value = false;
   }
@@ -148,7 +148,7 @@ async function handleLookupSelect(option: PhotoCandidateOption): Promise<void> {
     lookupOpen.value = false;
     uiStore.pushToast(t('manualMatch.mergedToast', { title: res.book.title }), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     busy.value = false;
   }

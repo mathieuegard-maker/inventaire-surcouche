@@ -1,17 +1,16 @@
 <!-- src/client/views/WishlistView.vue -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import BookCard from '../components/books/BookCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
+import BookBatchModals from '../components/books/BookBatchModals.vue';
 import ListControlBar from '../components/base/ListControlBar.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
-import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
-import BatchGenreModal, { type BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
+import { useBookBatchActions } from '../composables/useBookBatchActions';
+import { useClientPagination } from '../composables/useClientPagination';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
-import { useUiStore } from '../stores/ui.store';
-import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
 import { applyBookListFilters, extractFilterFacets } from '../../shared/bibliographic/list-filter.util';
 import { normalizeTextKey, stripLeadingArticles } from '../../shared/bibliographic/text-normalize.util';
 import type { BookView } from '../../shared/types/domain.types';
@@ -20,13 +19,9 @@ import { t } from '../../shared/locales';
 const router = useRouter();
 const libraryStore = useLibraryStore();
 const authStore = useAuthStore();
-const uiStore = useUiStore();
 
 const state = libraryStore.wishlistState;
 const selectedIds = computed(() => new Set(state.selectedBookIds));
-const deleteModalOpen = ref(false);
-const genreModalOpen = ref(false);
-const modalBusy = ref(false);
 
 const sortOptions = computed(() => [
   { value: 'alpha', label: t('collection.sortAlpha') },
@@ -52,32 +47,14 @@ const filteredWished = computed(() => {
   return list;
 });
 
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredWished.value.length / state.pageSize)));
-
-watch(
-  [() => state.filters, () => state.sortBy],
-  () => {
-    state.page = 1;
+const { totalPages, paginatedItems: paginatedWished } = useClientPagination({
+  items: filteredWished,
+  getPage: () => state.page,
+  setPage: (p) => {
+    state.page = p;
   },
-  { deep: true }
-);
-
-watch(
-  () => state.pageSize,
-  (nextSize, prevSize) => {
-    if (!prevSize || nextSize === prevSize) return;
-    const firstIndex = Math.max(0, (state.page - 1) * prevSize);
-    state.page = Math.max(1, Math.floor(firstIndex / nextSize) + 1);
-  }
-);
-
-watch(totalPages, (max) => {
-  if (state.page > max) state.page = max;
-});
-
-const paginatedWished = computed(() => {
-  const start = (state.page - 1) * state.pageSize;
-  return filteredWished.value.slice(start, start + state.pageSize);
+  getPageSize: () => state.pageSize,
+  resetOn: [() => state.filters, () => state.sortBy]
 });
 
 // Regroupement Séries puis Livres indépendants sur la page courante
@@ -133,56 +110,18 @@ function clearSelection(): void {
   state.selectedBookIds = [];
 }
 
-async function handleBatchAction(action: BatchActionType): Promise<void> {
-  const eligible = filterEligibleBooksForBatchAction(selectedBooks.value, action);
-  if (eligible.length === 0) return;
-
-  if (action === 'DELETE') {
-    deleteModalOpen.value = true;
-    return;
-  }
-  if (action === 'ADD_OWNED') {
-    const res = await libraryStore.applyBatchStatus({
-      bookIds: eligible.map((b) => b.id),
-      status: 'owned'
-    });
-    uiStore.pushToast(res.offlineQueued ? t('batch.offlineQueuedToast') : t('batch.statusUpdatedToast'), 'success');
-    clearSelection();
-  }
-}
-
-async function confirmDelete(payload: {
-  bookIds: string[];
-  lentDecisions: Record<string, 'keep' | 'return_and_delete'>;
-}): Promise<void> {
-  modalBusy.value = true;
-  try {
-    const res = await libraryStore.applyBatchStatus({
-      bookIds: payload.bookIds,
-      status: 'none',
-      lentDecisions: payload.lentDecisions
-    });
-    deleteModalOpen.value = false;
-    clearSelection();
-    uiStore.pushToast(res.offlineQueued ? t('batch.offlineQueuedToast') : t('batch.statusUpdatedToast'), 'success');
-  } finally {
-    modalBusy.value = false;
-  }
-}
-
-async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
-  const ids = selectedBooks.value.map((b) => b.id);
-  if (ids.length === 0) return;
-  modalBusy.value = true;
-  try {
-    const res = await libraryStore.applyBatchGenres({ bookIds: ids, ...payload });
-    genreModalOpen.value = false;
-    clearSelection();
-    uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
-  } finally {
-    modalBusy.value = false;
-  }
-}
+const {
+  deleteModalOpen,
+  genreModalOpen,
+  modalBusy,
+  handleBatchAction,
+  confirmDelete,
+  confirmGenres
+} = useBookBatchActions({
+  selectedBooks,
+  clearSelection,
+  allowLend: false
+});
 
 function openBook(bookId: string): void {
   const orderedIds = [
@@ -282,22 +221,16 @@ onBeforeUnmount(() => {
       @clear="clearSelection"
     />
 
-    <ConfirmDeleteModal
-      :open="deleteModalOpen"
-      :books="selectedBooks"
+    <BookBatchModals
+      :selected-books="selectedBooks"
+      :delete-open="deleteModalOpen"
+      :genre-open="genreModalOpen"
       :busy="modalBusy"
-      @close="deleteModalOpen = false"
-      @confirm="confirmDelete"
-    />
-
-    <BatchGenreModal
-      :open="genreModalOpen"
-      :book-count="selectedBooks.length"
-      :default-genres="authStore.profile?.defaultGenres ?? []"
-      :busy="modalBusy"
-      @close="genreModalOpen = false"
-      @confirm="confirmGenres"
-      @add-default-genre="(g) => authStore.updateDefaultGenres('add', g)"
+      :show-lend="false"
+      @close-delete="deleteModalOpen = false"
+      @confirm-delete="confirmDelete"
+      @close-genre="genreModalOpen = false"
+      @confirm-genre="confirmGenres"
     />
   </section>
 </template>

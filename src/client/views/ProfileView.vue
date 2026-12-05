@@ -2,9 +2,8 @@
 <!-- Mon Profil (V2.6 mobile-first) : Déconnexion en haut à côté du titre, onglets séparés
      (Identité & Sécurité, Apparence, Mes genres avec tri tactile SortableJS, Statistiques, Notifications). -->
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import Sortable from 'sortablejs';
 import {
   BarChart3,
   Bell,
@@ -29,7 +28,10 @@ import SupportConversationCard from '../components/contact/SupportConversationCa
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
 import { useAppUpdate } from '../composables/useAppUpdate';
-import { apiDownloadFile, apiRequest, ApiClientError } from '../api/client';
+import { useSortableGenres } from '../composables/useSortableGenres';
+import { subscribeBrowserWebPush } from '../utils/web-push.util';
+import { apiDownloadFile, apiRequest } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import { isExclusiveMainCategoryLabel } from '../../shared/bibliographic/category-classifier';
 import { t } from '../../shared/locales';
 import type {
@@ -118,7 +120,7 @@ async function handleSaveProfile(): Promise<void> {
     confirmNewPassword.value = '';
     uiStore.pushToast(t('profile.saved'), 'success');
   } catch (err) {
-    profileError.value = err instanceof ApiClientError ? err.message : t('app.retry');
+    profileError.value = getErrorMessage(err);
   } finally {
     savingProfile.value = false;
   }
@@ -150,7 +152,7 @@ async function handleSelectTheme(theme: ThemeId): Promise<void> {
     await authStore.updateProfile({ theme });
     uiStore.pushToast(t('profile.themeUpdated'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   }
 }
 
@@ -158,45 +160,6 @@ async function handleSelectTheme(theme: ThemeId): Promise<void> {
 const newGenreInput = ref('');
 const genresBusy = ref(false);
 const genresListRef = ref<HTMLElement | null>(null);
-let genresSortable: Sortable | null = null;
-
-function destroyGenresSortable(): void {
-  if (genresSortable) {
-    genresSortable.destroy();
-    genresSortable = null;
-  }
-}
-
-function initGenresSortable(): void {
-  destroyGenresSortable();
-  if (activeTab.value !== 'genres' || !genresListRef.value) return;
-
-  genresSortable = Sortable.create(genresListRef.value, {
-    animation: 180,
-    delay: 200,
-    delayOnTouchOnly: true,
-    touchStartThreshold: 6,
-    forceFallback: true,
-    fallbackOnBody: true,
-    fallbackTolerance: 4,
-    swapThreshold: 0.65,
-    ghostClass: 'genre-chip--ghost',
-    chosenClass: 'genre-chip--chosen',
-    fallbackClass: 'genre-chip--dragging',
-    filter: '.ds-chip__remove',
-    preventOnFilter: false,
-    onEnd: (evt) => {
-      const oldIdx = evt.oldIndex;
-      const newIdx = evt.newIndex;
-      if (oldIdx === undefined || newIdx === undefined || oldIdx === newIdx) return;
-      const current = [...(authStore.profile?.defaultGenres ?? [])];
-      if (oldIdx < 0 || oldIdx >= current.length || newIdx < 0 || newIdx >= current.length) return;
-      const [moved] = current.splice(oldIdx, 1);
-      current.splice(newIdx, 0, moved);
-      void persistGenresOrder(current);
-    }
-  });
-}
 
 async function persistGenresOrder(nextOrder: string[]): Promise<void> {
   if (authStore.profile) {
@@ -207,27 +170,21 @@ async function persistGenresOrder(nextOrder: string[]): Promise<void> {
     await authStore.reorderDefaultGenres(nextOrder);
     uiStore.pushToast(t('profile.genresReorderedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     genresBusy.value = false;
   }
 }
 
-watch(
-  [activeTab, genresListRef],
-  async ([tab]) => {
-    if (tab === 'genres') {
-      await nextTick();
-      initGenresSortable();
-    } else {
-      destroyGenresSortable();
-    }
-  },
-  { immediate: true }
-);
-
-onBeforeUnmount(() => {
-  destroyGenresSortable();
+useSortableGenres({
+  listRef: genresListRef,
+  isActive: () => activeTab.value === 'genres',
+  getItems: () => authStore.profile?.defaultGenres ?? [],
+  onReorder: persistGenresOrder,
+  delayMs: 200,
+  ghostClass: 'genre-chip--ghost',
+  chosenClass: 'genre-chip--chosen',
+  fallbackClass: 'genre-chip--dragging'
 });
 
 async function handleAddGenre(): Promise<void> {
@@ -243,7 +200,7 @@ async function handleAddGenre(): Promise<void> {
     newGenreInput.value = '';
     uiStore.pushToast(t('profile.genresUpdated'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     genresBusy.value = false;
   }
@@ -255,7 +212,7 @@ async function handleRemoveGenre(genre: string): Promise<void> {
     await authStore.updateDefaultGenres('remove', genre);
     uiStore.pushToast(t('profile.genresUpdated'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     genresBusy.value = false;
   }
@@ -267,7 +224,7 @@ async function handleResetGenres(): Promise<void> {
     await authStore.updateDefaultGenres('reset');
     uiStore.pushToast(t('profile.genresResetSuccess'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     genresBusy.value = false;
   }
@@ -300,7 +257,7 @@ async function confirmDeleteAccount(): Promise<void> {
     uiStore.pushToast(t('auth.accountDeleted'), 'info');
     await router.replace('/login');
   } catch (err) {
-    deleteError.value = err instanceof ApiClientError ? err.message : t('app.retry');
+    deleteError.value = getErrorMessage(err);
   } finally {
     deletingAccount.value = false;
   }
@@ -376,7 +333,7 @@ async function loadStats(): Promise<void> {
     const res = await apiRequest<{ ok: true; stats: LibraryStatsData }>(`/api/stats${query}`);
     statsData.value = res.stats;
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     statsLoading.value = false;
   }
@@ -391,7 +348,7 @@ async function triggerExport(format: 'csv' | 'json'): Promise<void> {
     const today = new Date().toISOString().slice(0, 10);
     await apiDownloadFile(`/api/me/export?format=${format}`, `biblio-export-${today}.${format}`);
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     exportingFormat.value = null;
   }
@@ -499,59 +456,24 @@ async function saveNotificationPrefs(): Promise<void> {
     });
     uiStore.pushToast(t('profile.notifSavedToast'), 'success');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     notifBusy.value = false;
   }
 }
 
-function urlBase64ToUint8Array(base64String: string): Uint8Array {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
-  const out = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; i++) out[i] = rawData.charCodeAt(i);
-  return out;
-}
-
 async function enableWebPush(): Promise<void> {
-  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !vapidPublicKey.value) {
-    uiStore.pushToast(t('profile.notifPushNotSupported'), 'warning');
-    return;
-  }
   notifBusy.value = true;
   try {
-    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
-      const perm = await Notification.requestPermission();
-      if (perm !== 'granted') {
-        uiStore.pushToast(t('scan.photoNotifyPermissionDenied'), 'warning');
-        return;
-      }
-    } else if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
-      uiStore.pushToast(t('scan.photoNotifyPermissionDenied'), 'warning');
-      return;
-    }
-
-    const reg = await navigator.serviceWorker.ready;
-    const keyBytes = urlBase64ToUint8Array(vapidPublicKey.value);
-    const sub = await reg.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: keyBytes.buffer as ArrayBuffer
-    });
-    const json = sub.toJSON();
-    if (json.endpoint && json.keys?.p256dh && json.keys?.auth) {
-      await apiRequest('/api/notifications/push', {
-        method: 'POST',
-        body: {
-          endpoint: json.endpoint,
-          keys: { p256dh: json.keys.p256dh, auth: json.keys.auth }
-        }
-      });
+    const outcome = await subscribeBrowserWebPush(vapidPublicKey.value);
+    if (outcome === 'subscribed') {
       hasPushSub.value = true;
       uiStore.pushToast(t('profile.notifPushEnabledToast'), 'success');
+    } else if (outcome === 'denied') {
+      uiStore.pushToast(t('scan.photoNotifyPermissionDenied'), 'warning');
+    } else {
+      uiStore.pushToast(t('profile.notifPushNotSupported'), 'warning');
     }
-  } catch {
-    uiStore.pushToast(t('profile.notifPushNotSupported'), 'warning');
   } finally {
     notifBusy.value = false;
   }

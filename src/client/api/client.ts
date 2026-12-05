@@ -1,6 +1,8 @@
 // src/client/api/client.ts
 // Client HTTP centralisé V2 : cookie HttpOnly automatique, gestion erreurs structurées et détection offline.
 
+import { t } from '../../shared/locales';
+
 export class ApiClientError extends Error {
   public readonly status: number;
   public readonly code: string;
@@ -44,8 +46,8 @@ export async function apiRequest<T>(
         Array.isArray(data?.error?.issues) ||
         (rawMsg.startsWith('[') && rawMsg.includes('"code"') && rawMsg.includes('"path"'));
       const cleanMessage = isZodPayload
-        ? 'Données invalides ou incomplètes. Vérifiez votre saisie puis réessayez.'
-        : rawMsg || `Erreur HTTP ${res.status}`;
+        ? t('app.validationError')
+        : rawMsg || t('app.httpError', { status: res.status });
       throw new ApiClientError(
         res.status,
         data?.error?.code || (isZodPayload ? 'VALIDATION_ERROR' : 'HTTP_ERROR'),
@@ -56,7 +58,7 @@ export async function apiRequest<T>(
     return data;
   } catch (err) {
     if (err instanceof ApiClientError) throw err;
-    throw new ApiClientError(0, 'NETWORK_ERROR', 'Serveur inaccessible ou connexion interrompue.');
+    throw new ApiClientError(0, 'NETWORK_ERROR', t('app.networkError'));
   } finally {
     clearTimeout(timeout);
   }
@@ -102,7 +104,7 @@ export async function apiDownloadFile(
       throw new ApiClientError(
         res.status,
         data?.error?.code || 'HTTP_ERROR',
-        data?.error?.message || `Erreur HTTP ${res.status}`
+        data?.error?.message || t('app.httpError', { status: res.status })
       );
     }
 
@@ -120,7 +122,7 @@ export async function apiDownloadFile(
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
   } catch (err) {
     if (err instanceof ApiClientError) throw err;
-    throw new ApiClientError(0, 'NETWORK_ERROR', 'Serveur inaccessible ou connexion interrompue.');
+    throw new ApiClientError(0, 'NETWORK_ERROR', t('app.networkError'));
   } finally {
     clearTimeout(timeout);
   }

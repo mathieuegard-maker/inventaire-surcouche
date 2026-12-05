@@ -6,17 +6,16 @@ import { GitMerge, Tags } from '@lucide/vue';
 import BookCard from '../components/books/BookCard.vue';
 import SeriesCard from '../components/books/SeriesCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
+import BookBatchModals from '../components/books/BookBatchModals.vue';
 import ListControlBar from '../components/base/ListControlBar.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
-import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
-import LendModal from '../components/modals/LendModal.vue';
-import BatchGenreModal, { type BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
+import type { BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
 import SeriesMergeModal from '../components/modals/SeriesMergeModal.vue';
 import MergeBooksModal from '../components/modals/MergeBooksModal.vue';
+import { useBookBatchActions } from '../composables/useBookBatchActions';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
-import { filterEligibleBooksForBatchAction, type BatchActionType } from '../../shared/bibliographic/batch-actions.util';
 import { isExclusiveMainCategoryLabel } from '../../shared/bibliographic/category-classifier';
 import {
   applyBookListFilters,
@@ -37,13 +36,9 @@ const uiStore = useUiStore();
 const state = libraryStore.collectionState;
 const selectedIds = computed(() => new Set(state.selectedBookIds));
 const selectedSeriesIds = computed(() => new Set(state.selectedSeriesIds));
-const deleteModalOpen = ref(false);
-const lendModalOpen = ref(false);
-const genreModalOpen = ref(false);
 const seriesGenreModalOpen = ref(false);
 const mergeSeriesModalOpen = ref(false);
 const mergeBooksModalOpen = ref(false);
-const modalBusy = ref(false);
 
 const sortOptions = computed(() => [
   { value: 'date', label: t('collection.sortDate') },
@@ -249,73 +244,20 @@ function clearSelection(): void {
   state.selectedBookIds = [];
 }
 
-async function handleBatchAction(action: BatchActionType): Promise<void> {
-  const eligible = filterEligibleBooksForBatchAction(selectedBooks.value, action);
-  if (eligible.length === 0) return;
-
-  if (action === 'DELETE') {
-    deleteModalOpen.value = true;
-    return;
-  }
-  if (action === 'LEND') {
-    lendModalOpen.value = true;
-    return;
-  }
-  if (action === 'RETURN') {
-    const res = await libraryStore.returnBooks(eligible.map((b) => b.id));
-    uiStore.pushToast(res.offlineQueued ? t('batch.offlineQueuedToast') : t('loans.returnedToast'), 'success');
-    clearSelection();
-    return;
-  }
-
-  const targetStatus = action === 'ADD_OWNED' ? 'owned' : 'wish';
-  const res = await libraryStore.applyBatchStatus({
-    bookIds: eligible.map((b) => b.id),
-    status: targetStatus
-  });
-  uiStore.pushToast(res.offlineQueued ? t('batch.offlineQueuedToast') : t('batch.statusUpdatedToast'), 'success');
-  clearSelection();
-}
-
-async function confirmDelete(payload: {
-  bookIds: string[];
-  lentDecisions: Record<string, 'keep' | 'return_and_delete'>;
-}): Promise<void> {
-  modalBusy.value = true;
-  try {
-    const res = await libraryStore.applyBatchStatus({
-      bookIds: payload.bookIds,
-      status: 'none',
-      lentDecisions: payload.lentDecisions
-    });
-    deleteModalOpen.value = false;
-    clearSelection();
-    uiStore.pushToast(res.offlineQueued ? t('batch.offlineQueuedToast') : t('batch.statusUpdatedToast'), 'success');
-  } finally {
-    modalBusy.value = false;
-  }
-}
-
-async function confirmLend(payload: { borrowerName: string; notes?: string }): Promise<void> {
-  const eligible = filterEligibleBooksForBatchAction(selectedBooks.value, 'LEND');
-  if (eligible.length === 0) return;
-  modalBusy.value = true;
-  try {
-    const res = await libraryStore.lendBooks({
-      bookIds: eligible.map((b) => b.id),
-      borrowerName: payload.borrowerName,
-      notes: payload.notes
-    });
-    lendModalOpen.value = false;
-    clearSelection();
-    uiStore.pushToast(
-      res.offlineQueued ? t('batch.offlineQueuedToast') : t('loans.lentToast', { name: payload.borrowerName }),
-      'success'
-    );
-  } finally {
-    modalBusy.value = false;
-  }
-}
+const {
+  deleteModalOpen,
+  lendModalOpen,
+  genreModalOpen,
+  modalBusy,
+  lendEligibleBooks,
+  handleBatchAction,
+  confirmDelete,
+  confirmLend,
+  confirmGenres: confirmBookGenres
+} = useBookBatchActions({
+  selectedBooks,
+  clearSelection
+});
 
 async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
   if (seriesGenreModalOpen.value) {
@@ -333,26 +275,12 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
     return;
   }
 
-  const ids = selectedBooks.value.map((b) => b.id);
-  if (ids.length === 0) return;
-  modalBusy.value = true;
-  try {
-    const res = await libraryStore.applyBatchGenres({ bookIds: ids, ...payload });
-    genreModalOpen.value = false;
-    clearSelection();
-    uiStore.pushToast(t('batch.genresAppliedToast', { count: res.updatedCount }), 'success');
-  } finally {
-    modalBusy.value = false;
-  }
+  await confirmBookGenres(payload);
 }
 
 function openBook(bookId: string): void {
   libraryStore.setNavigationList(filteredBooks.value.map((b) => b.id));
   void router.push(`/book/${encodeURIComponent(bookId)}`);
-}
-
-function handleAddDefaultGenre(genre: string): void {
-  void authStore.updateDefaultGenres('add', genre);
 }
 
 onMounted(() => {
@@ -522,36 +450,24 @@ onBeforeUnmount(() => {
       @merged="clearSeriesSelection"
     />
 
-    <ConfirmDeleteModal
-      :open="deleteModalOpen"
-      :books="selectedBooks"
-      :busy="modalBusy"
-      @close="deleteModalOpen = false"
-      @confirm="confirmDelete"
-    />
-
-    <LendModal
-      :open="lendModalOpen"
-      :book-count="filterEligibleBooksForBatchAction(selectedBooks, 'LEND').length"
-      :contacts="libraryStore.contacts"
-      :busy="modalBusy"
-      @close="lendModalOpen = false"
-      @confirm="confirmLend"
-    />
-
-    <BatchGenreModal
-      :open="genreModalOpen || seriesGenreModalOpen"
-      :book-count="selectedBooks.length"
-      :title-override="
+    <BookBatchModals
+      :selected-books="selectedBooks"
+      :lend-eligible-count="lendEligibleBooks.length"
+      :delete-open="deleteModalOpen"
+      :lend-open="lendModalOpen"
+      :genre-open="genreModalOpen || seriesGenreModalOpen"
+      :genre-title-override="
         seriesGenreModalOpen
           ? t('series.genresModalSelectedSeriesTitle', { count: selectedSeries.length })
           : undefined
       "
-      :default-genres="authStore.profile?.defaultGenres ?? []"
       :busy="modalBusy"
-      @close="genreModalOpen = false; seriesGenreModalOpen = false"
-      @confirm="confirmGenres"
-      @add-default-genre="handleAddDefaultGenre"
+      @close-delete="deleteModalOpen = false"
+      @confirm-delete="confirmDelete"
+      @close-lend="lendModalOpen = false"
+      @confirm-lend="confirmLend"
+      @close-genre="genreModalOpen = false; seriesGenreModalOpen = false"
+      @confirm-genre="confirmGenres"
     />
   </section>
 </template>

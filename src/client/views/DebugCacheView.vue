@@ -4,6 +4,7 @@ import { computed, ref } from 'vue';
 import BaseModal from '../components/base/BaseModal.vue';
 import { useLibraryStore } from '../stores/library.store';
 import { useUiStore } from '../stores/ui.store';
+import { formatDateTimeFr } from '../utils/date-format.util';
 import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import { t } from '../../shared/locales';
 
@@ -23,11 +24,7 @@ const filteredBooks = computed(() => {
 
 const lastSyncFormatted = computed(() => {
   if (!libraryStore.lastSyncAt) return t('debug.neverSynced');
-  try {
-    return new Date(libraryStore.lastSyncAt).toLocaleString('fr-FR');
-  } catch {
-    return libraryStore.lastSyncAt;
-  }
+  return formatDateTimeFr(libraryStore.lastSyncAt);
 });
 
 async function handleRefresh(): Promise<void> {

@@ -7,7 +7,7 @@ import { BookOpen, Check, GitMerge } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
 import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
-import { ApiClientError } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { normalizeTextKey } from '../../../shared/bibliographic/text-normalize.util';
 import type { BookView, LibraryBookOverrides } from '../../../shared/types/domain.types';
 import { t } from '../../../shared/locales';
@@ -322,7 +322,7 @@ async function handleMerge(): Promise<void> {
     emit('merged', outcome);
     emit('close');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     saving.value = false;
   }

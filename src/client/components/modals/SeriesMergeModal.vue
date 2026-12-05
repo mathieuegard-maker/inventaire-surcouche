@@ -6,7 +6,8 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import { BookOpen, GitMerge } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
-import { apiRequest, ApiClientError } from '../../api/client';
+import { apiRequest } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
 import type { SeriesView } from '../../../shared/types/domain.types';
@@ -104,7 +105,7 @@ async function handleSubmit(): Promise<void> {
     emit('merged', res.targetSeriesId);
     emit('close');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     submitting.value = false;
   }

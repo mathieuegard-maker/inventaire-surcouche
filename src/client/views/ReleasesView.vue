@@ -7,7 +7,9 @@ import BookCard from '../components/books/BookCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
 import ListControlBar from '../components/base/ListControlBar.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
-import { apiRequest, ApiClientError } from '../api/client';
+import { useClientPagination } from '../composables/useClientPagination';
+import { apiRequest } from '../api/client';
+import { getErrorMessage } from '../utils/error.util';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useJobsStore } from '../stores/jobs.store';
@@ -142,7 +144,7 @@ async function handleCheckNow(): Promise<void> {
       }
     }
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     submittingCheck.value = false;
   }
@@ -217,21 +219,14 @@ const filteredAlerts = computed(() => {
   });
 });
 
-const totalPages = computed(() => Math.max(1, Math.ceil(filteredAlerts.value.length / pageSize.value)));
-
-watch([filters, sortBy], () => {
-  page.value = 1;
-}, { deep: true });
-
-watch(pageSize, (nextSize, prevSize) => {
-  if (!prevSize || nextSize === prevSize) return;
-  const firstIndex = Math.max(0, (page.value - 1) * prevSize);
-  page.value = Math.max(1, Math.floor(firstIndex / nextSize) + 1);
-});
-
-const paginatedAlerts = computed(() => {
-  const start = (page.value - 1) * pageSize.value;
-  return filteredAlerts.value.slice(start, start + pageSize.value);
+const { totalPages, paginatedItems: paginatedAlerts } = useClientPagination({
+  items: filteredAlerts,
+  getPage: () => page.value,
+  setPage: (p) => {
+    page.value = p;
+  },
+  getPageSize: () => pageSize.value,
+  resetOn: [filters, sortBy]
 });
 
 const selectedBooks = computed(() =>

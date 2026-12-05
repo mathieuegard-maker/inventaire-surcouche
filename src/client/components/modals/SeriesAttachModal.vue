@@ -3,10 +3,10 @@
 import { computed, ref, watch } from 'vue';
 import BaseModal from '../base/BaseModal.vue';
 import { apiRequest } from '../../api/client';
+import { getErrorMessage } from '../../utils/error.util';
 import { useAuthStore } from '../../stores/auth.store';
 import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
-import { ApiClientError } from '../../api/client';
 import { extractFranchiseBaseName, normalizeTextKey } from '../../../shared/bibliographic/text-normalize.util';
 import { t } from '../../../shared/locales';
 
@@ -107,7 +107,7 @@ async function handleSubmit(): Promise<void> {
     emit('attached', res.targetSeriesId);
     emit('close');
   } catch (err) {
-    uiStore.pushToast(err instanceof ApiClientError ? err.message : t('app.retry'), 'danger');
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     submitting.value = false;
   }
