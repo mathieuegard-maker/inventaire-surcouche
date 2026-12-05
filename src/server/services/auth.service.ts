@@ -14,6 +14,7 @@ import {
 } from '../../shared/bibliographic/category-classifier';
 import { escapeHtml } from '../../shared/utils/sanitize.util';
 import type { FamilyDetachPolicy, LibraryMemberRole, LocaleId, ThemeId } from '../../shared/types/domain.types';
+import { generateId } from '../utils/server-helpers.util';
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 jours
 const RESET_CODE_TTL_MS = 1000 * 60 * 15; // 15 minutes
@@ -85,10 +86,6 @@ function verifyPassword(password: string, storedHash: string): boolean {
   const expected = Buffer.from(expectedHex, 'hex');
   if (derived.length !== expected.length) return false;
   return crypto.timingSafeEqual(derived, expected);
-}
-
-function generateId(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
 }
 
 function generateShareCode(prefix: 'FAM' | 'PUB'): string {

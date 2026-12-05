@@ -30,6 +30,7 @@ import type { BibliographicConnectors, GraphSeriesWork, SourceCandidateRecord } 
 import type { BookRow, CatalogRepository, SeriesRow } from '../../repositories/catalog.repo';
 import type { LibraryRepository } from '../../repositories/library.repo';
 import { assessSeriesCutCompatibility, computeMedianPageCount } from './series-graph.service';
+import { parseJsonStringArray } from '../../utils/server-helpers.util';
 
 export interface SeriesDiscoveryQuery {
   seriesName: string;
@@ -64,16 +65,6 @@ const CLUB_PUBLISHER_RE =
   /\b(?:france\s+loisirs|le\s+grand\s+livre\s+du\s+mois|s[ée]lection\s+du\s+reader|books\s+on\s+demand|bod\b)\b/i;
 
 const CYCLE_PREFIX_RE = /^(?:le\s+|la\s+|les\s+)?(?:cycle|s[ée]rie|saga|trilogie|chroniques?)\s+(?:de\s+la\s+|de\s+l['’]|des\s+|du\s+|d['’]|de\s+)/i;
-
-function parseJsonStringArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-}
 
 function classifyCategoryFamily(cat?: BookMainCategory | null): 'graphic' | 'prose' | 'neutral' {
   if (!cat || cat === 'Autre' || cat === 'Jeunesse') return 'neutral';

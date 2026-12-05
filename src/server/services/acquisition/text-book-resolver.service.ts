@@ -40,6 +40,7 @@ import type { BibliographicConnectors, SourceCandidateRecord } from '../../conne
 import type { BookRow, CatalogRepository } from '../../repositories/catalog.repo';
 import type { CoverService } from '../cover.service';
 import { BookIdentifierService } from './book-identifier.service';
+import { parseJsonStringArray } from '../../utils/server-helpers.util';
 
 export interface ResolvedBookCoverOption {
   coverKey: string | null;
@@ -125,16 +126,6 @@ function stripSeriesTokensFromTitle(title: string, series: string): string {
   const seriesTokens = new Set(normalizeTextKey(series).split(' ').filter((tok) => tok.length >= 2));
   const remaining = sig.split(' ').filter((tok) => tok.length >= 2 && !seriesTokens.has(tok));
   return remaining.length > 0 ? remaining.join(' ') : sig;
-}
-
-function parseJsonStringArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
 }
 
 export function getBookOptionMediaBucket(cat?: BookMainCategory): RequestedMediaHint | null {

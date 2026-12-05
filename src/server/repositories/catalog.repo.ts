@@ -11,6 +11,7 @@ import {
   normalizeTextKey,
   stripEditionCutSuffix
 } from '../../shared/bibliographic/text-normalize.util';
+import { parseJsonStringArray } from '../utils/server-helpers.util';
 
 export interface CoverRow {
   cover_key: string;
@@ -146,16 +147,6 @@ export interface UpsertBookAutomaticInput {
   sourceOrigin: BookSourceOrigin;
   privateLibraryId?: string | null;
   now: string;
-}
-
-function parseJsonStringArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
 }
 
 export class CatalogRepository {

@@ -5,10 +5,9 @@ import { Hono, type MiddlewareHandler } from 'hono';
 import { zValidator } from '@hono/zod-validator';
 import { catalogSearchSchema, commitSeriesVolumesSchema } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
-import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
+import { createUserRateLimitMiddleware } from '../middleware/rate-limit.middleware';
 import type { SearchService } from '../services/search.service';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
-import { extractClientIp } from '../utils/ssrf-guard.util';
 
 export function createSearchRoutes(deps: {
   searchService: SearchService;
@@ -17,24 +16,12 @@ export function createSearchRoutes(deps: {
   rateLimitEnabled?: boolean;
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
-  const searchLimiter = createRateLimitMiddleware({
+  const searchLimiter = createUserRateLimitMiddleware({
     scope: 'catalog_search',
     maxRequests: 90,
     windowMs: 15 * 60 * 1000,
     enabled: deps.rateLimitEnabled ?? false,
-    keyResolver: (c) => {
-      const auth = (c.get as (k: string) => { userId?: string } | undefined)('auth');
-      return auth?.userId ? `u:${auth.userId}` : extractClientIp((n) => c.req.header(n));
-    },
-    onBlocked: (info) => {
-      deps.securityMonitor?.recordEvent({
-        eventType: 'RESOURCE_RATE_LIMITED',
-        severity: 'medium',
-        clientIp: info.clientIp,
-        route: info.route,
-        details: { scope: info.scope, count: info.count }
-      });
-    }
+    securityMonitor: deps.securityMonitor
   });
   router.use('*', deps.requireAuth);
 

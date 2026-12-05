@@ -1,7 +1,6 @@
 // src/server/services/acquisition/series-graph.service.ts
 // Étage 3 : Modèle 2 étages Franchise -> Découpage Éditorial (fusion/séparation par contenu) + Expansion par le Graphe d'abord.
 
-import crypto from 'node:crypto';
 import {
   cleanTitle,
   extractFranchiseBaseName,
@@ -19,12 +18,9 @@ import type { BookMainCategory } from '../../../shared/types/domain.types';
 import type { BibliographicConnectors, GraphSeriesWork } from '../../connectors/types';
 import type { BookRow, CatalogRepository, FranchiseRow, SeriesRow } from '../../repositories/catalog.repo';
 import type { CoverService } from '../cover.service';
+import { generateId } from '../../utils/server-helpers.util';
 
 export { extractFranchiseBaseName, isGenericVolumeTitle };
-
-function generateId(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
-}
 
 export interface ContentComparisonResult {
   sameContent: boolean;

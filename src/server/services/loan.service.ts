@@ -1,21 +1,17 @@
 // src/server/services/loan.service.ts
 // Service métier Prêts & Contacts Emprunteurs (Espace Foyer + Amis suivis).
 
-import crypto from 'node:crypto';
 import type { ActiveLoanView } from '../../shared/types/domain.types';
 import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { LoanRepository, LoanRow } from '../repositories/loan.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
+import { generateId } from '../utils/server-helpers.util';
 
 export interface LoanContactSuggestion {
   name: string;
   isFriend: boolean;
   lastUsedAt: string | null;
-}
-
-function generateId(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
 }
 
 export function mapLoanRowToView(row: LoanRow): ActiveLoanView {

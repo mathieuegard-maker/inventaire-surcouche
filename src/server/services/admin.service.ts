@@ -69,6 +69,7 @@ import type { CoverService } from './cover.service';
 import type { CollectiveService } from './collective.service';
 import type { ManualBookMatchService } from './manual-book-match.service';
 import type { CronScheduler } from '../workers/cron-scheduler';
+import { parseJsonStringArray as parseJsonArray } from '../utils/server-helpers.util';
 
 const SAFE_JOB_ID_RE = /^[a-zA-Z0-9_-]{4,64}$/;
 const MAX_GROUND_TRUTH_BYTES = 10 * 1024 * 1024;
@@ -100,16 +101,6 @@ export interface AdminCatalogBookItem {
   householdsCount: number;
   createdAt: string;
   updatedAt: string;
-}
-
-function parseJsonArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
 }
 
 function extractSafeNumericJobCounts(rawResultJson: string | null | undefined): {

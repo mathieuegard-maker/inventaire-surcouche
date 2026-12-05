@@ -121,3 +121,49 @@ export function createRateLimitMiddleware(options: RateLimitRuleOptions): Middle
     await next();
   };
 }
+
+export interface UserRateLimitOptions {
+  scope: string;
+  maxRequests: number;
+  windowMs: number;
+  enabled?: boolean;
+  message?: string;
+  securityMonitor?: {
+    recordEvent: (event: {
+      eventType: 'RESOURCE_RATE_LIMITED';
+      severity: 'medium';
+      clientIp: string;
+      route: string;
+      details: { scope: string; count: number };
+    }) => void;
+  };
+}
+
+/**
+ * Fabrique mutualisée pour limiter le débit par utilisateur authentifié (`u:<userId>`, repli IP normalisée)
+ * avec journalisation optionnelle vers SecurityMonitorService.
+ */
+export function createUserRateLimitMiddleware(options: UserRateLimitOptions): MiddlewareHandler {
+  return createRateLimitMiddleware({
+    scope: options.scope,
+    maxRequests: options.maxRequests,
+    windowMs: options.windowMs,
+    enabled: options.enabled ?? false,
+    message: options.message,
+    keyResolver: (c) => {
+      const auth = (c.get as (k: string) => { userId?: string } | undefined)('auth');
+      return auth?.userId ? `u:${auth.userId}` : extractClientIp((n) => c.req.header(n));
+    },
+    onBlocked: options.securityMonitor
+      ? (info) => {
+          options.securityMonitor?.recordEvent({
+            eventType: 'RESOURCE_RATE_LIMITED',
+            severity: 'medium',
+            clientIp: info.clientIp,
+            route: info.route,
+            details: { scope: info.scope, count: info.count }
+          });
+        }
+      : undefined
+  });
+}

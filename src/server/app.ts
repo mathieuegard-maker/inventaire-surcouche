@@ -49,6 +49,7 @@ import { SyncService } from './services/sync.service';
 import { ReadingService } from './services/reading.service';
 import { PhotoAiService } from './services/photo-ai.service';
 import { VoiceAiService } from './services/voice-ai.service';
+import { AiQuotaService } from './services/ai-quota.service';
 import { SearchService } from './services/search.service';
 import { SeriesManagementService } from './services/series-management.service';
 import { SeriesCoverEditionService } from './services/series-cover-edition.service';
@@ -385,6 +386,12 @@ export function createApp(options: CreateAppOptions) {
     libraryService
   });
 
+  const aiQuotaService = new AiQuotaService({
+    config: options.config,
+    userRepo,
+    aiBudgetRepo
+  });
+
   const photoAiService = new PhotoAiService({
     db: options.db,
     config: options.config,
@@ -392,6 +399,7 @@ export function createApp(options: CreateAppOptions) {
     connectors,
     userRepo,
     aiBudgetRepo,
+    quotaService: aiQuotaService,
     catalogRepo,
     libraryRepo,
     jobRepo,
@@ -451,6 +459,7 @@ export function createApp(options: CreateAppOptions) {
     connectors,
     userRepo,
     aiBudgetRepo,
+    quotaService: aiQuotaService,
     catalogRepo,
     libraryRepo,
     jobRepo,
@@ -460,6 +469,7 @@ export function createApp(options: CreateAppOptions) {
     textBookResolver,
     seriesDiscovery,
     bookIdentifier,
+    seriesVolumeCommit,
     onJobChanged: (row) => worker.notifyJobRow(row),
     onNotifyUser: async ({ userId, title, body, url }) => {
       await notificationService.sendDirectPushToUser(userId, { title, body, url });

@@ -1,7 +1,6 @@
 // src/server/services/acquisition/ingestion.service.ts
 // Orchestrateur Pipeline 3 Étages : ISBN -> Tableau Comparatif -> Graphe & Couverture WebP -> Catalogue Central -> Liaison Foyer.
 
-import crypto from 'node:crypto';
 import { sanitizeSecondaryGenres } from '../../../shared/bibliographic/category-classifier';
 import { extractPartHint } from '../../../shared/bibliographic/candidate-match.util';
 import {
@@ -29,7 +28,7 @@ import {
   stripEditionCutSuffix,
   tokenOverlapRatio
 } from '../../../shared/bibliographic/text-normalize.util';
-import type { AcquisitionChannel, BookView, LibraryBookOverrides } from '../../../shared/types/domain.types';
+import type { AcquisitionChannel, BookView } from '../../../shared/types/domain.types';
 import type { BibliographicConnectors } from '../../connectors/types';
 import type { BookRow, CatalogRepository, SeriesRow } from '../../repositories/catalog.repo';
 import type { LibraryBookRow, LibraryRepository } from '../../repositories/library.repo';
@@ -41,6 +40,7 @@ import { mapLoanRowToView } from '../loan.service';
 import type { BookIdentifierService, DiscoveredEditionCandidate } from './book-identifier.service';
 import type { ComparisonTableService } from './comparison-table.service';
 import { compareSameVolumeContent, computeMedianPageCount, type SeriesGraphService } from './series-graph.service';
+import { generateId, parseJsonStringArray, parseOverrides } from '../../utils/server-helpers.util';
 
 export interface SeriesVolumeEnrichmentReport {
   seriesId: string;
@@ -58,30 +58,6 @@ export interface ResolveIsbnItemResult {
   book: BookView | null;
   enqueuedSeriesExpandJobId: string | null;
   error?: string;
-}
-
-function generateId(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
-}
-
-function parseJsonStringArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseOverrides(raw: string | null | undefined): LibraryBookOverrides {
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as LibraryBookOverrides) : {};
-  } catch {
-    return {};
-  }
 }
 
 export class IngestionService {

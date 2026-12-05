@@ -2,7 +2,6 @@
 // Service d'import utilisateur CSV / JSON / Excel (.xlsx) 100 % serveur.
 // Règle stricte : l'ISBN-13 est le pivot unique de toute ingestion (zéro création sans ISBN).
 
-import crypto from 'node:crypto';
 import { readSheet } from 'read-excel-file/node';
 import {
   describeImportInputProfile,
@@ -75,6 +74,7 @@ import type { IngestionService } from './acquisition/ingestion.service';
 import type { TextBookResolverService } from './acquisition/text-book-resolver.service';
 import type { LibraryService } from './library.service';
 import type { ReadingService } from './reading.service';
+import { generateId } from '../utils/server-helpers.util';
 
 const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_XLSX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024;
@@ -196,10 +196,6 @@ interface CollectionImportJobPayload {
   defaultStatus: 'owned' | 'wish';
   skippedNoneCount: number;
   rows: ImportedBookRow[];
-}
-
-function generateId(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
 }
 
 function excelCellToString(cell: unknown): string {

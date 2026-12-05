@@ -39,6 +39,7 @@ import type {
   SeriesVolumeCommitService
 } from './acquisition/series-volume-commit.service';
 import { TextBookResolverService } from './acquisition/text-book-resolver.service';
+import { parseJsonStringArray as parseJsonArray } from '../utils/server-helpers.util';
 
 export interface ExternalSearchHit {
   isbn13: string;
@@ -83,16 +84,6 @@ export interface CommitSeriesVolumesResponse {
   targetCount: number;
   unresolvedLabels: string[];
   commitJob?: BackgroundJobView;
-}
-
-function parseJsonArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
 }
 
 function computePreselectedSearchVolumes(

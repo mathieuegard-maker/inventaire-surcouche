@@ -34,6 +34,7 @@ import type { CollectiveService } from './collective.service';
 import { mapLoanRowToView } from './loan.service';
 import { AppError } from '../middleware/error.middleware';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
+import { parseJsonStringArray as parseJsonArray, parseOverrides } from '../utils/server-helpers.util';
 
 export interface SeriesDetailPayload {
   series: SeriesView;
@@ -68,26 +69,6 @@ export interface AuthorDetailPayload {
   books: BookView[];
   externalSeries: AuthorExternalSeriesHit[];
   externalBooks: AuthorExternalBookHit[];
-}
-
-function parseJsonArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseOverrides(raw: string | null | undefined): LibraryBookOverrides {
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as LibraryBookOverrides) : {};
-  } catch {
-    return {};
-  }
 }
 
 export class SeriesManagementService {

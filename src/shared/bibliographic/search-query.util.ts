@@ -2,7 +2,11 @@
 // Pré-nettoyage pur d'intention de recherche textuelle (média entre parenthèses, numéro de tome collé/romain,
 // intégrales/coffrets, qualificatifs d'édition relâchables en passe de secours) — zéro dépendance Node/Vue/SQL.
 
-import { extractIncludedVolumesFromTitle, parseIncludedVolumeNumbers } from './integral.util';
+import {
+  extractIncludedVolumesFromTitle,
+  parseIncludedVolumeNumbers,
+  parseRomanNumeral
+} from './integral.util';
 import { normalizeSeriesNumber, normalizeTextKey } from './text-normalize.util';
 
 export type RequestedMediaHint = 'BD' | 'Manga' | 'Comics' | 'Roman';
@@ -54,29 +58,6 @@ export interface OmniboxSplitCandidate {
   volumeNumber: string | null;
 }
 
-const ROMAN_MAP: Record<string, number> = {
-  i: 1,
-  ii: 2,
-  iii: 3,
-  iv: 4,
-  v: 5,
-  vi: 6,
-  vii: 7,
-  viii: 8,
-  ix: 9,
-  x: 10,
-  xi: 11,
-  xii: 12,
-  xiii: 13,
-  xiv: 14,
-  xv: 15,
-  xvi: 16,
-  xvii: 17,
-  xviii: 18,
-  xix: 19,
-  xx: 20
-};
-
 export function parseVolumeToken(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -85,8 +66,8 @@ export function parseVolumeToken(raw: string | null | undefined): string | null 
     const n = parseFloat(trimmed);
     return n > 0 ? String(n) : null;
   }
-  const roman = ROMAN_MAP[trimmed.toLowerCase()];
-  if (roman) return String(roman);
+  const roman = parseRomanNumeral(trimmed);
+  if (roman && roman <= 20) return String(roman);
   const norm = normalizeSeriesNumber(trimmed);
   if (norm && /^\d{1,3}(?:\.\d)?$/.test(norm)) {
     const n = parseFloat(norm);

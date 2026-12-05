@@ -1,7 +1,6 @@
 // src/server/services/photo-ai.service.ts
 // Service Photo IA 100 % Serveur : quota mensuel, OCR Gemini, résolution BnF, arbitrage persisté, relance BnF serveur & validation lot.
 
-import crypto from 'node:crypto';
 import { hammingDistanceHex } from '../../shared/bibliographic/cover-dhash.util';
 import { parseIncludedVolumeNumbers } from '../../shared/bibliographic/integral.util';
 import { isbnUtil } from '../../shared/bibliographic/isbn.util';
@@ -35,7 +34,9 @@ import {
   type TextBookQuery
 } from './acquisition/text-book-resolver.service';
 import { assertSafePublicUrl, type DnsLookupFn } from '../utils/ssrf-guard.util';
+import { AiQuotaService } from './ai-quota.service';
 import type { CoverService } from './cover.service';
+import { generateId } from '../utils/server-helpers.util';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { LibraryService } from './library.service';
 import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
@@ -99,14 +100,6 @@ export interface PhotoJobResultPayload {
   items: PhotoJobItem[];
 }
 
-function currentMonthKey(): string {
-  return new Date().toISOString().slice(0, 7);
-}
-
-function generateId(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
-}
-
 function isTiltedSpineHint(hint: GeminiExtractedBookHint | undefined): boolean {
   if (!hint) return false;
   if (hint.tilt === 'lean_left' || hint.tilt === 'lean_right') return true;
@@ -118,10 +111,8 @@ function isTiltedSpineHint(hint: GeminiExtractedBookHint | undefined): boolean {
 
 export class PhotoAiService {
   private readonly db?: DatabaseAdapter;
-  private readonly config: ServerConfig;
   private readonly gemini: GeminiConnector;
-  private readonly userRepo: UserRepository;
-  private readonly aiBudgetRepo?: AiBudgetRepository;
+  private readonly quotaService: AiQuotaService;
   private readonly catalogRepo: CatalogRepository;
   private readonly libraryRepo: LibraryRepository;
   private readonly jobRepo: JobRepository;
@@ -161,6 +152,7 @@ export class PhotoAiService {
     connectors: BibliographicConnectors;
     userRepo: UserRepository;
     aiBudgetRepo?: AiBudgetRepository;
+    quotaService?: AiQuotaService;
     catalogRepo: CatalogRepository;
     libraryRepo: LibraryRepository;
     jobRepo: JobRepository;
@@ -194,10 +186,14 @@ export class PhotoAiService {
     }) => void;
   }) {
     this.db = deps.db;
-    this.config = deps.config;
     this.gemini = deps.gemini;
-    this.userRepo = deps.userRepo;
-    this.aiBudgetRepo = deps.aiBudgetRepo;
+    this.quotaService =
+      deps.quotaService ??
+      new AiQuotaService({
+        config: deps.config,
+        userRepo: deps.userRepo,
+        aiBudgetRepo: deps.aiBudgetRepo
+      });
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
     this.jobRepo = deps.jobRepo;
@@ -460,39 +456,14 @@ export class PhotoAiService {
       throw new AppError(503, 'GEMINI_NOT_CONFIGURED', 'Le service Photo IA n’est pas configuré sur le serveur.');
     }
 
-    const monthKey = currentMonthKey();
-    const limit = this.config.dailyAiQuota ?? this.config.monthlyAiQuota ?? 5;
     const now = new Date().toISOString();
 
-    // SEC-03 : réservation atomique du crédit quota JOURNALIER AVANT l'écriture disque (anti-TOCTOU)
-    const reservation = this.userRepo.consumeAiUsageIfAvailable(
-      input.userId,
-      monthKey,
-      limit,
-      input.isAdmin,
-      now
-    );
-    if (!reservation.allowed) {
-      throw new AppError(
-        429,
-        'AI_QUOTA_EXCEEDED',
-        `Quota journalier IA atteint (${limit}/${limit} aujourd’hui). Revenez demain.`
-      );
-    }
-
-    // Coupe-circuit budgétaire mensuel global serveur (protège la facture même pour les comptes admin)
-    if (this.aiBudgetRepo) {
-      const globalCap = this.config.monthlyGlobalAiCap ?? 1500;
-      const globalRes = this.aiBudgetRepo.consumeGlobalAiCallIfAvailable(monthKey, globalCap, now);
-      if (!globalRes.allowed) {
-        this.userRepo.refundAiUsage(input.userId, monthKey, now);
-        throw new AppError(
-          429,
-          'AI_GLOBAL_BUDGET_EXCEEDED',
-          `Plafond mensuel global IA atteint (${globalCap}/${globalCap} ce mois). Réessayez le mois prochain.`
-        );
-      }
-    }
+    // SEC-03 : réservation atomique du crédit quota JOURNALIER + plafond global AVANT l'écriture disque (anti-TOCTOU)
+    const { monthKey, quota: updatedQuota } = this.quotaService.reserveCredit({
+      userId: input.userId,
+      isAdmin: input.isAdmin,
+      nowIso: now
+    });
 
     // SEC-04 : compresse la photo privée Photo IA hors du dossier public /data/covers/ -> /data/photo-previews/
     let previewCoverKey: string;
@@ -500,13 +471,9 @@ export class PhotoAiService {
       const storedPreview = await this.coverService.storePrivatePhotoPreview(input.imageDataUrl);
       previewCoverKey = storedPreview.previewKey;
     } catch (err) {
-      const refundIso = new Date().toISOString();
-      this.userRepo.refundAiUsage(input.userId, monthKey, refundIso);
-      this.aiBudgetRepo?.refundGlobalAiCall(monthKey, refundIso);
+      this.quotaService.refundCredit(input.userId, monthKey);
       throw err;
     }
-
-    const updatedQuota = this.userRepo.getDailyAiQuotaSnapshot(input.userId, limit, now);
 
     const row = this.jobRepo.createJob({
       id: generateId('pjob'),

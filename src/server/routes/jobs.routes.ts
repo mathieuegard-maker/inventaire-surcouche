@@ -16,7 +16,7 @@ import {
 } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
 import { AppError } from '../middleware/error.middleware';
-import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
+import { createUserRateLimitMiddleware } from '../middleware/rate-limit.middleware';
 import type { JobRepository } from '../repositories/job.repo';
 import type { PhotoAiService } from '../services/photo-ai.service';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
@@ -39,24 +39,12 @@ export function createJobsRoutes(deps: {
   const router = new Hono<{ Variables: AppVariables }>();
   const activeSseByUser = new Map<string, Set<() => void>>();
 
-  const voiceRateLimit = createRateLimitMiddleware({
+  const voiceRateLimit = createUserRateLimitMiddleware({
     scope: 'voice_ai',
-    enabled: deps.rateLimitEnabled,
+    enabled: deps.rateLimitEnabled ?? true,
     windowMs: 15 * 60 * 1000,
     maxRequests: 30,
-    keyResolver: (c) => {
-      const auth = (c.get as (k: string) => { userId?: string } | undefined)('auth');
-      return auth?.userId ? `u:${auth.userId}` : extractClientIp((n) => c.req.header(n));
-    },
-    onBlocked: (info) => {
-      deps.securityMonitor?.recordEvent({
-        eventType: 'RESOURCE_RATE_LIMITED',
-        severity: 'medium',
-        clientIp: info.clientIp,
-        route: info.route,
-        details: { scope: info.scope, count: info.count }
-      });
-    }
+    securityMonitor: deps.securityMonitor
   });
 
   // BB-07 : permet de couper immédiatement les flux SSE ouverts lors d'un bannissement ou révocation de sessions

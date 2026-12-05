@@ -41,6 +41,7 @@ import type { CoverService } from './cover.service';
 import type { CollectiveService } from './collective.service';
 import { mapLoanRowToView, type LoanContactSuggestion, type LoanService } from './loan.service';
 import { AppError } from '../middleware/error.middleware';
+import { parseJsonStringArray, parseOverrides } from '../utils/server-helpers.util';
 
 export interface BookSeriesContext {
   seriesId: string;
@@ -75,26 +76,6 @@ export interface BatchStatusResult {
   deletedIds: string[];
   keptLentIds: string[];
   returnedAndDeletedIds: string[];
-}
-
-function parseJsonStringArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseOverrides(raw: string | null | undefined): LibraryBookOverrides {
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as LibraryBookOverrides) : {};
-  } catch {
-    return {};
-  }
 }
 
 export class LibraryService {

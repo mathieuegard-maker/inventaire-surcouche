@@ -5,8 +5,6 @@
 //             et livres isolés (moteur PhotoAiService/BnF) — zéro ISBN halluciné par l'IA
 // - Étape 3 : arbitrage persisté (pastilles de tomes, manquants simplement décochés) -> validation lot asynchrone (`voice_commit`).
 
-import crypto from 'node:crypto';
-import { buildEditionLineage } from '../../shared/bibliographic/edition-lineage.util';
 import {
   cleanTitle,
   extractFranchiseBaseName,
@@ -43,12 +41,15 @@ import type { UserRepository } from '../repositories/user.repo';
 import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
 import { BookIdentifierService } from './acquisition/book-identifier.service';
 import type { IngestionService } from './acquisition/ingestion.service';
+import { SeriesDiscoveryService } from './acquisition/series-discovery.service';
 import {
-  matchesSeriesEditionConstraint,
-  SeriesDiscoveryService
-} from './acquisition/series-discovery.service';
+  seriesOptionToCommitContext,
+  SeriesVolumeCommitService
+} from './acquisition/series-volume-commit.service';
 import type { TextBookResolverService } from './acquisition/text-book-resolver.service';
+import { AiQuotaService, type AiQuotaSnapshot } from './ai-quota.service';
 import type { LibraryService } from './library.service';
+import { generateId } from '../utils/server-helpers.util';
 
 const VOICE_SESSION_TTL_MS = 30 * 60 * 1000;
 const MAX_TRANSCRIBE_SEGMENTS_PER_SESSION = 4;
@@ -65,14 +66,6 @@ interface VoiceSessionState {
   analyzeCount: number;
   createdAt: number;
   expiresAt: number;
-}
-
-function currentMonthKey(): string {
-  return new Date().toISOString().slice(0, 7);
-}
-
-function generateId(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
 }
 
 export function mapMediaHintToFamily(hint?: VoiceIntentMediaHint): 'graphic' | 'prose' | 'neutral' {
@@ -163,11 +156,8 @@ export function computeSelectedVolumesForOption(
 }
 
 export class VoiceAiService {
-  private readonly config: ServerConfig;
   private readonly gemini: GeminiConnector;
-  private readonly connectors: BibliographicConnectors;
-  private readonly userRepo: UserRepository;
-  private readonly aiBudgetRepo?: AiBudgetRepository;
+  private readonly quotaService: AiQuotaService;
   private readonly catalogRepo: CatalogRepository;
   private readonly libraryRepo: LibraryRepository;
   private readonly jobRepo: JobRepository;
@@ -177,6 +167,7 @@ export class VoiceAiService {
   private readonly textBookResolver: TextBookResolverService;
   private readonly seriesDiscovery: SeriesDiscoveryService;
   private readonly bookIdentifier: BookIdentifierService;
+  private readonly seriesVolumeCommit: SeriesVolumeCommitService;
   private readonly onJobChanged?: (job: BackgroundJobRow) => void;
   private readonly onNotifyUser?: (payload: {
     userId: string;
@@ -192,6 +183,7 @@ export class VoiceAiService {
     connectors: BibliographicConnectors;
     userRepo: UserRepository;
     aiBudgetRepo?: AiBudgetRepository;
+    quotaService?: AiQuotaService;
     catalogRepo: CatalogRepository;
     libraryRepo: LibraryRepository;
     jobRepo: JobRepository;
@@ -201,14 +193,18 @@ export class VoiceAiService {
     textBookResolver: TextBookResolverService;
     seriesDiscovery?: SeriesDiscoveryService;
     bookIdentifier?: BookIdentifierService;
+    seriesVolumeCommit?: SeriesVolumeCommitService;
     onJobChanged?: (job: BackgroundJobRow) => void;
     onNotifyUser?: (payload: { userId: string; title: string; body: string; url: string }) => Promise<void> | void;
   }) {
-    this.config = deps.config;
     this.gemini = deps.gemini;
-    this.connectors = deps.connectors;
-    this.userRepo = deps.userRepo;
-    this.aiBudgetRepo = deps.aiBudgetRepo;
+    this.quotaService =
+      deps.quotaService ??
+      new AiQuotaService({
+        config: deps.config,
+        userRepo: deps.userRepo,
+        aiBudgetRepo: deps.aiBudgetRepo
+      });
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
     this.jobRepo = deps.jobRepo;
@@ -224,6 +220,15 @@ export class VoiceAiService {
         libraryRepo: deps.libraryRepo
       });
     this.bookIdentifier = deps.bookIdentifier ?? new BookIdentifierService({ connectors: deps.connectors });
+    this.seriesVolumeCommit =
+      deps.seriesVolumeCommit ??
+      new SeriesVolumeCommitService({
+        connectors: deps.connectors,
+        bookIdentifier: this.bookIdentifier,
+        textBookResolver: deps.textBookResolver,
+        ingestionService: deps.ingestionService,
+        libraryService: deps.libraryService
+      });
     this.onJobChanged = deps.onJobChanged;
     this.onNotifyUser = deps.onNotifyUser;
   }
@@ -315,12 +320,8 @@ export class VoiceAiService {
     return { transcript: '', items: [], committedAt: null };
   }
 
-  private currentQuotaSnapshot(
-    userId: string,
-    nowIso = new Date().toISOString()
-  ): { dayKey: string; monthKey: string; used: number; limit: number; remaining: number; monthUsed: number } {
-    const limit = this.config.dailyAiQuota ?? this.config.monthlyAiQuota ?? 5;
-    return this.userRepo.getDailyAiQuotaSnapshot(userId, limit, nowIso);
+  private currentQuotaSnapshot(userId: string, nowIso = new Date().toISOString()): AiQuotaSnapshot {
+    return this.quotaService.getSnapshot(userId, nowIso);
   }
 
   // ==================== ÉTAPE 1 : TRANSCRIPTION AUDIO (STREAMING) ====================
@@ -336,16 +337,14 @@ export class VoiceAiService {
   }): Promise<{
     transcript: string;
     sessionToken: string;
-    quota: { dayKey: string; monthKey: string; used: number; limit: number; remaining: number; monthUsed: number };
+    quota: AiQuotaSnapshot;
   }> {
     if (!this.gemini.isConfigured() || !this.gemini.transcribeVoiceAudio) {
       throw new AppError(503, 'GEMINI_NOT_CONFIGURED', 'Le service de dictée vocale IA n’est pas configuré sur le serveur.');
     }
 
-    const monthKey = currentMonthKey();
-    const limit = this.config.dailyAiQuota ?? this.config.monthlyAiQuota ?? 5;
     const nowIso = new Date().toISOString();
-
+    let reservedMonthKey = '';
     let existingSession = this.getValidSession(input.sessionToken, input.userId, input.libraryId);
     let consumedCredit = false;
     let updatedQuota = this.currentQuotaSnapshot(input.userId, nowIso);
@@ -355,34 +354,14 @@ export class VoiceAiService {
       existingSession.transcribeCount += 1;
       existingSession.expiresAt = Date.now() + VOICE_SESSION_TTL_MS;
     } else {
-      const reservation = this.userRepo.consumeAiUsageIfAvailable(
-        input.userId,
-        monthKey,
-        limit,
-        input.isAdmin,
+      const reserved = this.quotaService.reserveCredit({
+        userId: input.userId,
+        isAdmin: input.isAdmin,
         nowIso
-      );
-      if (!reservation.allowed) {
-        throw new AppError(
-          429,
-          'AI_QUOTA_EXCEEDED',
-          `Quota journalier IA atteint (${limit}/${limit} aujourd’hui). Revenez demain.`
-        );
-      }
-      if (this.aiBudgetRepo) {
-        const globalCap = this.config.monthlyGlobalAiCap ?? 1500;
-        const globalRes = this.aiBudgetRepo.consumeGlobalAiCallIfAvailable(monthKey, globalCap, nowIso);
-        if (!globalRes.allowed) {
-          this.userRepo.refundAiUsage(input.userId, monthKey, nowIso);
-          throw new AppError(
-            429,
-            'AI_GLOBAL_BUDGET_EXCEEDED',
-            `Plafond mensuel global IA atteint (${globalCap}/${globalCap} ce mois). Réessayez le mois prochain.`
-          );
-        }
-      }
+      });
+      reservedMonthKey = reserved.monthKey;
       consumedCredit = true;
-      updatedQuota = this.currentQuotaSnapshot(input.userId, nowIso);
+      updatedQuota = reserved.quota;
       existingSession = {
         token: generateId('vsess'),
         userId: input.userId,
@@ -435,9 +414,7 @@ export class VoiceAiService {
       };
     } catch (err) {
       if (consumedCredit) {
-        const refundIso = new Date().toISOString();
-        this.userRepo.refundAiUsage(input.userId, monthKey, refundIso);
-        this.aiBudgetRepo?.refundGlobalAiCall(monthKey, refundIso);
+        this.quotaService.refundCredit(input.userId, reservedMonthKey);
         this.sessions.delete(existingSession.token);
       } else if (existingSession) {
         existingSession.transcribeCount = Math.max(0, existingSession.transcribeCount - 1);
@@ -476,7 +453,7 @@ export class VoiceAiService {
   }): {
     job: BackgroundJobView;
     sessionToken: string;
-    quota: { dayKey: string; monthKey: string; used: number; limit: number; remaining: number; monthUsed: number };
+    quota: AiQuotaSnapshot;
   } {
     if (!this.gemini.isConfigured() || !this.gemini.extractVoiceIntentsFromText) {
       throw new AppError(503, 'GEMINI_NOT_CONFIGURED', 'Le service d’analyse vocale IA n’est pas configuré sur le serveur.');
@@ -487,8 +464,6 @@ export class VoiceAiService {
       throw new AppError(400, 'EMPTY_TRANSCRIPT', 'Le texte à analyser est vide.');
     }
 
-    const monthKey = currentMonthKey();
-    const limit = this.config.dailyAiQuota ?? this.config.monthlyAiQuota ?? 5;
     const now = new Date().toISOString();
 
     let session = this.getValidSession(input.sessionToken, input.userId, input.libraryId);
@@ -499,34 +474,13 @@ export class VoiceAiService {
       session.analyzeCount += 1;
       session.expiresAt = Date.now() + VOICE_SESSION_TTL_MS;
     } else {
-      const reservation = this.userRepo.consumeAiUsageIfAvailable(
-        input.userId,
-        monthKey,
-        limit,
-        input.isAdmin,
-        now
-      );
-      if (!reservation.allowed) {
-        throw new AppError(
-          429,
-          'AI_QUOTA_EXCEEDED',
-          `Quota journalier IA atteint (${limit}/${limit} aujourd’hui). Revenez demain.`
-        );
-      }
-      if (this.aiBudgetRepo) {
-        const globalCap = this.config.monthlyGlobalAiCap ?? 1500;
-        const globalRes = this.aiBudgetRepo.consumeGlobalAiCallIfAvailable(monthKey, globalCap, now);
-        if (!globalRes.allowed) {
-          this.userRepo.refundAiUsage(input.userId, monthKey, now);
-          throw new AppError(
-            429,
-            'AI_GLOBAL_BUDGET_EXCEEDED',
-            `Plafond mensuel global IA atteint (${globalCap}/${globalCap} ce mois). Réessayez le mois prochain.`
-          );
-        }
-      }
+      const reserved = this.quotaService.reserveCredit({
+        userId: input.userId,
+        isAdmin: input.isAdmin,
+        nowIso: now
+      });
       consumedNewCredit = true;
-      quota = this.currentQuotaSnapshot(input.userId, now);
+      quota = reserved.quota;
       session = {
         token: generateId('vsess'),
         userId: input.userId,
@@ -1233,90 +1187,6 @@ export class VoiceAiService {
     };
   }
 
-  private async resolveVolumeIsbnForCommit(
-    seriesOpt: VoiceSeriesOption,
-    vol: VoiceSeriesVolumeOption,
-    intent?: VoiceSeriesRangeIntent
-  ): Promise<string | null> {
-    if (vol.isbn13) return vol.isbn13;
-
-    const preferredPub = seriesOpt.publisher || intent?.publisher || null;
-    const preferredCol = seriesOpt.collectionName || seriesOpt.editionSignature || intent?.collection || null;
-    const preferredEdition =
-      preferredPub || preferredCol
-        ? buildEditionLineage({ publisher: preferredPub, collectionName: preferredCol })
-        : null;
-
-    // 1. BookIdentifierService natif (Étage 1 : BnF + SUDOC + Wikidata + Inventaire) avec lignée éditoriale privilégiée
-    if (vol.volumeNumber !== null) {
-      try {
-        const isbns = await this.bookIdentifier.findRankedIsbnsForSeriesVolume(
-          {
-            seriesName: seriesOpt.canonicalName,
-            title: vol.title,
-            volumeNumber: vol.volumeNumber,
-            authors: seriesOpt.authors,
-            mediaFamily: seriesOpt.mediaFamily,
-            isIntegral: false,
-            preferredEdition,
-            deepEditionSearch: Boolean(preferredEdition)
-          },
-          3
-        );
-        if (isbns.length > 0) return isbns[0];
-      } catch {
-        // continue
-      }
-
-      // 2. Repli direct BnF par série + numéro
-      if (this.connectors.bnf.searchSeriesVolume) {
-        try {
-          const hits = await this.connectors.bnf.searchSeriesVolume(
-            seriesOpt.canonicalName,
-            vol.volumeNumber,
-            seriesOpt.authors[0]
-          );
-          const preferredHit =
-            preferredEdition
-              ? hits.find(
-                  (h) =>
-                    !h.isIntegral &&
-                    h.isbn13s.length > 0 &&
-                    matchesSeriesEditionConstraint(
-                      { publisher: h.publisher, collectionName: h.collectionName },
-                      preferredPub ?? undefined,
-                      preferredCol ?? undefined
-                    )
-                )
-              : null;
-          const valid = preferredHit ?? hits.find((h) => !h.isIntegral && h.isbn13s.length > 0);
-          if (valid) return valid.isbn13s[0];
-        } catch {
-          // continue
-        }
-      }
-    }
-
-    // 3. Repli recherche texte candidats (avec éditeur privilégié)
-    try {
-      const candidates = await this.textBookResolver.searchCandidates({
-        title: vol.title,
-        series: seriesOpt.canonicalName,
-        volumeNumber: vol.volumeNumber !== null ? String(vol.volumeNumber) : vol.volumeLabel,
-        author: seriesOpt.authors[0],
-        publisher: preferredPub ?? undefined,
-        collection: preferredCol ?? undefined,
-        mode: 'fast',
-        skipCoverHydration: true
-      });
-      if (candidates[0]?.isbn13) return candidates[0].isbn13;
-    } catch {
-      // aucun ISBN trouvé
-    }
-
-    return null;
-  }
-
   async executeVoiceCommitJob(
     ctx: JobHandlerContext
   ): Promise<{
@@ -1419,7 +1289,11 @@ export class VoiceAiService {
           try {
             let isbn = task.isbn13 ?? null;
             if (!isbn && task.seriesOpt && task.vol) {
-              isbn = await this.resolveVolumeIsbnForCommit(task.seriesOpt, task.vol, task.seriesItem?.rawIntent);
+              isbn = await this.seriesVolumeCommit.resolveVolumeIsbn(
+                seriesOptionToCommitContext(task.seriesOpt),
+                task.vol,
+                task.seriesItem?.rawIntent
+              );
             }
             if (!isbn) {
               unresolvedLabels.push(task.label);

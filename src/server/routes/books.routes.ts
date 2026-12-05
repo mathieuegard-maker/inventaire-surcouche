@@ -12,13 +12,12 @@ import {
   retryPhotoItemBnfSchema
 } from '../../shared/schemas';
 import type { AppVariables } from '../middleware/auth.middleware';
-import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
+import { createUserRateLimitMiddleware } from '../middleware/rate-limit.middleware';
 import type { LogRepository } from '../repositories/log.repo';
 import type { IngestionService } from '../services/acquisition/ingestion.service';
 import type { TextBookResolverService } from '../services/acquisition/text-book-resolver.service';
 import type { LibraryService } from '../services/library.service';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
-import { extractClientIp } from '../utils/ssrf-guard.util';
 
 export function createBooksRoutes(deps: {
   ingestionService: IngestionService;
@@ -31,34 +30,19 @@ export function createBooksRoutes(deps: {
 }) {
   const router = new Hono<{ Variables: AppVariables }>();
   const rlEnabled = deps.rateLimitEnabled ?? false;
-  const userKey = (c: Parameters<NonNullable<Parameters<typeof createRateLimitMiddleware>[0]['keyResolver']>>[0]) => {
-    const auth = (c.get as (k: string) => { userId?: string } | undefined)('auth');
-    return auth?.userId ? `u:${auth.userId}` : extractClientIp((n) => c.req.header(n));
-  };
-  const onBlocked = (info: { clientIp: string; route: string; scope: string; count: number }) => {
-    deps.securityMonitor?.recordEvent({
-      eventType: 'RESOURCE_RATE_LIMITED',
-      severity: 'medium',
-      clientIp: info.clientIp,
-      route: info.route,
-      details: { scope: info.scope, count: info.count }
-    });
-  };
-  const resolveLimiter = createRateLimitMiddleware({
+  const resolveLimiter = createUserRateLimitMiddleware({
     scope: 'books_resolve',
     maxRequests: 120,
     windowMs: 15 * 60 * 1000,
     enabled: rlEnabled,
-    keyResolver: userKey,
-    onBlocked
+    securityMonitor: deps.securityMonitor
   });
-  const lookupLimiter = createRateLimitMiddleware({
+  const lookupLimiter = createUserRateLimitMiddleware({
     scope: 'books_lookup',
     maxRequests: 90,
     windowMs: 15 * 60 * 1000,
     enabled: rlEnabled,
-    keyResolver: userKey,
-    onBlocked
+    securityMonitor: deps.securityMonitor
   });
 
   router.use('*', deps.requireAuth);

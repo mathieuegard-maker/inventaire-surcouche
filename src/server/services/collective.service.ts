@@ -23,8 +23,7 @@ import type {
   CollectiveProposalStatus,
   CollectiveProposalView,
   CollectiveStatusView,
-  CollectiveSweepReport,
-  LibraryBookOverrides
+  CollectiveSweepReport
 } from '../../shared/types/domain.types';
 import type { ServerConfig } from '../config';
 import type { MailSender } from '../connectors/resend.connector';
@@ -39,6 +38,7 @@ import type {
 import type { JobRepository } from '../repositories/job.repo';
 import type { LogRepository } from '../repositories/log.repo';
 import type { UserRepository } from '../repositories/user.repo';
+import { parseJsonStringArray as parseJsonArray, parseOverrides } from '../utils/server-helpers.util';
 
 const FIELD_LABELS_FR: Record<string, string> = {
   integral: 'Intégrale & tomes inclus',
@@ -55,26 +55,6 @@ const FIELD_LABELS_FR: Record<string, string> = {
   merge_books: 'Fusion de livres doublons',
   merge_series: 'Fusion de séries doublons'
 };
-
-function parseJsonArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function parseOverrides(raw: string | null | undefined): LibraryBookOverrides {
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as LibraryBookOverrides) : {};
-  } catch {
-    return {};
-  }
-}
 
 function safeJsonParse(raw: string | null | undefined): unknown {
   if (!raw) return null;

@@ -22,6 +22,7 @@ import type { IngestionService } from './acquisition/ingestion.service';
 import type { ResolvedBookCandidate, TextBookResolverService } from './acquisition/text-book-resolver.service';
 import type { CoverService } from './cover.service';
 import type { LibraryService } from './library.service';
+import { parseJsonStringArray } from '../utils/server-helpers.util';
 
 export const MANUAL_MATCH_WINDOW_DAYS = 60;
 export const MANUAL_MATCH_COOLDOWN_DAYS = 7;
@@ -31,16 +32,6 @@ export interface ManualBookMatchSweepReport {
   checkedCount: number;
   foundCount: number;
   skippedCount: number;
-}
-
-function parseJsonStringArray(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
 }
 
 function parseVolumeInt(raw: string | number | null | undefined): number | null {

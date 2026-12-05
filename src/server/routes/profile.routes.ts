@@ -19,9 +19,8 @@ import {
   createRequireAuthMiddleware,
   type AppVariables
 } from '../middleware/auth.middleware';
-import { createRateLimitMiddleware } from '../middleware/rate-limit.middleware';
+import { createUserRateLimitMiddleware } from '../middleware/rate-limit.middleware';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
-import { extractClientIp } from '../utils/ssrf-guard.util';
 
 export function createProfileRoutes(
   authService: AuthService,
@@ -31,24 +30,12 @@ export function createProfileRoutes(
 ) {
   const router = new Hono<{ Variables: AppVariables }>();
   const requireAuth = createRequireAuthMiddleware(authService);
-  const importLimiter = createRateLimitMiddleware({
+  const importLimiter = createUserRateLimitMiddleware({
     scope: 'collection_import',
     maxRequests: 20,
     windowMs: 15 * 60 * 1000,
     enabled: securityOpts?.rateLimitEnabled ?? false,
-    keyResolver: (c) => {
-      const auth = (c.get as (k: string) => { userId?: string } | undefined)('auth');
-      return auth?.userId ? `u:${auth.userId}` : extractClientIp((n) => c.req.header(n));
-    },
-    onBlocked: (info) => {
-      securityOpts?.securityMonitor?.recordEvent({
-        eventType: 'RESOURCE_RATE_LIMITED',
-        severity: 'medium',
-        clientIp: info.clientIp,
-        route: info.route,
-        details: { scope: info.scope, count: info.count }
-      });
-    }
+    securityMonitor: securityOpts?.securityMonitor
   });
 
   router.use('*', requireAuth);
