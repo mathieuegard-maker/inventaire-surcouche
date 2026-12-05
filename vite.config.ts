@@ -20,6 +20,7 @@ export default defineConfig({
         type: 'module'
       },
       workbox: {
+        inlineWorkboxRuntime: true,
         globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
         navigateFallbackDenylist: [/^\/api\//],
         importScripts: ['/sw-push.js'],

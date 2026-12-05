@@ -3,10 +3,13 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRegisterSW } from 'virtual:pwa-register/vue';
 import BaseModal from './BaseModal.vue';
+import { activateServiceWorkerUpdateAndReload } from '../../composables/useAppUpdate';
+import { useJobsStore } from '../../stores/jobs.store';
 import { t } from '../../../shared/locales';
 
 let swRegistration: ServiceWorkerRegistration | undefined;
 const isUpdating = ref(false);
+const jobsStore = useJobsStore();
 
 const { offlineReady, needRefresh, updateServiceWorker } = useRegisterSW({
   immediate: true,
@@ -40,27 +43,12 @@ async function applyUpdate(): Promise<void> {
   if (isUpdating.value) return;
   isUpdating.value = true;
 
-  let reloaded = false;
-  const doReload = () => {
-    if (reloaded) return;
-    reloaded = true;
-    window.location.reload();
-  };
-
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.addEventListener('controllerchange', doReload, { once: true });
-    if (swRegistration?.waiting) {
-      swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
-    }
-  }
-
-  const fallbackTimer = window.setTimeout(doReload, 1500);
-  try {
-    await updateServiceWorker(true);
-  } catch {
-    window.clearTimeout(fallbackTimer);
-    doReload();
-  }
+  await activateServiceWorkerUpdateAndReload({
+    registration: swRegistration,
+    updateServiceWorker,
+    onBeforeActivate: () => jobsStore.disconnectStream(),
+    forceResetIfStuck: true
+  });
 }
 
 onMounted(() => {

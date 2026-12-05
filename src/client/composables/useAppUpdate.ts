@@ -1,10 +1,11 @@
 // src/client/composables/useAppUpdate.ts
-// Composable DRY partagé (Mon Profil & Administration) pour vérifier l'état de version
-// côté serveur / Service Worker et déclencher manuellement la mise à jour de la PWA.
+// Composable DRY partagé (PwaReloadPrompt, Mon Profil & Administration) pour vérifier l'état de version
+// côté serveur / Service Worker, activer proprement un SW en attente et auto-réparer tout SW bloqué.
 
 import { computed, ref } from 'vue';
 import { APP_VERSION, APP_VERSION_LABEL } from '../../shared/version';
 import { t } from '../../shared/locales';
+import { useJobsStore } from '../stores/jobs.store';
 import { useUiStore } from '../stores/ui.store';
 
 export interface MinimalServiceWorkerLike {
@@ -18,6 +19,18 @@ export interface MinimalRegistrationLike {
   waiting?: MinimalServiceWorkerLike | null;
   installing?: MinimalServiceWorkerLike | null;
   update: () => Promise<unknown>;
+  unregister?: () => Promise<boolean>;
+}
+
+export interface MinimalServiceWorkerContainerLike {
+  getRegistration: () => Promise<MinimalRegistrationLike | undefined>;
+  addEventListener: (type: string, listener: () => void, options?: { once?: boolean }) => void;
+  removeEventListener: (type: string, listener: () => void) => void;
+}
+
+export interface MinimalCacheStorageLike {
+  keys: () => Promise<string[]>;
+  delete: (cacheName: string) => Promise<boolean>;
 }
 
 /**
@@ -54,8 +67,152 @@ export function waitForServiceWorkerInstalled(
   });
 }
 
+/**
+ * Purge uniquement les caches de précaching Workbox (jamais le cache des couvertures `biblio-covers-v2`
+ * ni IndexedDB) et désenregistre le Service Worker bloqué afin de garantir un rechargement propre depuis le réseau.
+ */
+export async function purgeWorkboxPrecachesAndUnregister(
+  registration: MinimalRegistrationLike | null | undefined,
+  cacheStorage?: MinimalCacheStorageLike | null
+): Promise<void> {
+  const storage =
+    cacheStorage !== undefined
+      ? cacheStorage
+      : typeof caches !== 'undefined'
+        ? caches
+        : null;
+
+  if (storage) {
+    try {
+      const names = await storage.keys();
+      await Promise.all(
+        names
+          .filter((name) => name.startsWith('workbox-precache'))
+          .map((name) => storage.delete(name).catch(() => false))
+      );
+    } catch {
+      // ignore si Cache API indisponible
+    }
+  }
+
+  if (registration?.unregister) {
+    await registration.unregister().catch(() => false);
+  }
+}
+
+export interface ActivateUpdateOptions {
+  registration?: MinimalRegistrationLike | null;
+  updateServiceWorker?: (reloadPage?: boolean) => Promise<void>;
+  onBeforeActivate?: () => void;
+  forceResetIfStuck?: boolean;
+  controllerChangeTimeoutMs?: number;
+  swContainer?: MinimalServiceWorkerContainerLike | null;
+  cacheStorage?: MinimalCacheStorageLike | null;
+  reload?: () => void;
+}
+
+export type ActivateUpdateOutcome = 'activated' | 'recovered' | 'reloaded';
+
+/**
+ * Active proprement le Service Worker en attente (`SKIP_WAITING` + `controllerchange`) puis recharge.
+ * Si le SW en attente refuse de s'activer dans le délai imparti (ou si aucun SW en attente n'existe
+ * malgré un écart de version), purge les précaches Workbox et désenregistre le SW bloqué avant reload
+ * pour casser toute boucle infinie de mise à jour.
+ */
+export async function activateServiceWorkerUpdateAndReload(
+  options: ActivateUpdateOptions = {}
+): Promise<ActivateUpdateOutcome> {
+  const forceResetIfStuck = options.forceResetIfStuck !== false;
+  const controllerChangeTimeoutMs = options.controllerChangeTimeoutMs ?? 2500;
+  const swContainer =
+    options.swContainer !== undefined
+      ? options.swContainer
+      : typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+        ? navigator.serviceWorker
+        : null;
+
+  let reloaded = false;
+  const doReload = () => {
+    if (reloaded) return;
+    reloaded = true;
+    if (options.reload) {
+      options.reload();
+    } else if (typeof window !== 'undefined') {
+      window.location.reload();
+    }
+  };
+
+  try {
+    options.onBeforeActivate?.();
+  } catch {
+    // ne jamais bloquer la mise à jour
+  }
+
+  let reg: MinimalRegistrationLike | null = options.registration ?? null;
+  if (!reg && swContainer) {
+    reg = (await swContainer.getRegistration().catch(() => undefined)) ?? null;
+  }
+
+  if (reg) {
+    await reg.update().catch(() => {});
+    if (reg.installing) {
+      await waitForServiceWorkerInstalled(reg.installing, 4000);
+    }
+  }
+
+  const waiting = reg?.waiting ?? null;
+  if (waiting && swContainer) {
+    const activated = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        globalThis.clearTimeout(timer);
+        swContainer.removeEventListener('controllerchange', onControllerChange);
+        resolve(ok);
+      };
+      const onControllerChange = () => finish(true);
+      const timer = globalThis.setTimeout(() => finish(false), controllerChangeTimeoutMs);
+
+      swContainer.addEventListener('controllerchange', onControllerChange, { once: true });
+      try {
+        waiting.postMessage({ type: 'SKIP_WAITING' });
+      } catch {
+        // fallback via updateServiceWorker ou auto-réparation
+      }
+      if (options.updateServiceWorker) {
+        void options.updateServiceWorker(true).catch(() => {});
+      }
+    });
+
+    if (activated) {
+      doReload();
+      return 'activated';
+    }
+
+    if (forceResetIfStuck) {
+      await purgeWorkboxPrecachesAndUnregister(reg, options.cacheStorage);
+      doReload();
+      return 'recovered';
+    }
+
+    doReload();
+    return 'reloaded';
+  }
+
+  if (forceResetIfStuck && reg) {
+    await purgeWorkboxPrecachesAndUnregister(reg, options.cacheStorage);
+    doReload();
+    return 'recovered';
+  }
+
+  doReload();
+  return 'reloaded';
+}
+
 export function useAppUpdate() {
   const uiStore = useUiStore();
+  const jobsStore = useJobsStore();
 
   const serverVersion = ref<string | null>(null);
   const hasWaitingServiceWorker = ref(false);
@@ -97,36 +254,28 @@ export function useAppUpdate() {
     }
   }
 
-  function triggerReloadOnce(): () => void {
-    let reloaded = false;
-    return () => {
-      if (reloaded) return;
-      reloaded = true;
-      window.location.reload();
-    };
-  }
-
   async function checkOrForceUpdate(): Promise<void> {
     if (checkingUpdate.value) return;
     checkingUpdate.value = true;
     try {
       await loadServerHealth();
 
+      let reg: ServiceWorkerRegistration | null = null;
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-        const reg = await inspectWaitingServiceWorker();
+        reg = await inspectWaitingServiceWorker();
         if (reg) {
           await reg.update().catch(() => {});
           if (!reg.waiting && reg.installing) {
             await waitForServiceWorkerInstalled(reg.installing, 4000);
           }
-          const waiting = reg.waiting;
-          if (waiting) {
+          if (reg.waiting) {
             hasWaitingServiceWorker.value = true;
             uiStore.pushToast(t('pwa.updatingAppToast'), 'info');
-            const doReload = triggerReloadOnce();
-            navigator.serviceWorker.addEventListener('controllerchange', doReload, { once: true });
-            waiting.postMessage({ type: 'SKIP_WAITING' });
-            window.setTimeout(doReload, 1500);
+            await activateServiceWorkerUpdateAndReload({
+              registration: reg,
+              onBeforeActivate: () => jobsStore.disconnectStream(),
+              forceResetIfStuck: true
+            });
             return;
           }
         }
@@ -134,7 +283,11 @@ export function useAppUpdate() {
 
       if (hasVersionMismatch.value) {
         uiStore.pushToast(t('pwa.updatingAppToast'), 'info');
-        window.location.reload();
+        await activateServiceWorkerUpdateAndReload({
+          registration: reg,
+          onBeforeActivate: () => jobsStore.disconnectStream(),
+          forceResetIfStuck: true
+        });
         return;
       }
 
