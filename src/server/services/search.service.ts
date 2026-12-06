@@ -39,7 +39,7 @@ import type {
   SeriesVolumeCommitService
 } from './acquisition/series-volume-commit.service';
 import { TextBookResolverService } from './acquisition/text-book-resolver.service';
-import type { HouseholdActivityService } from './household-activity.service';
+import { buildActivityItems, type HouseholdActivityService } from './household-activity.service';
 import { parseJsonStringArray as parseJsonArray } from '../utils/server-helpers.util';
 
 export interface ExternalSearchHit {
@@ -742,17 +742,28 @@ export class SearchService {
     });
 
     if (outcome.committedCount > 0) {
+      const items = buildActivityItems(
+        outcome.committedBookIds.slice(0, 16).map((bookId) => {
+          const br = this.catalogRepo.findAccessibleBookById(bookId, input.libraryId);
+          return { id: bookId, title: br?.title ?? null, kind: 'book' as const };
+        })
+      );
+      const firstBook = outcome.committedBookIds[0]
+        ? this.catalogRepo.findAccessibleBookById(outcome.committedBookIds[0], input.libraryId)
+        : null;
       this.activityService?.record({
         libraryId: input.libraryId,
         actorUserId: input.userId,
         actionType: 'series_batch_committed',
         category: 'books',
-        targetType: 'batch',
+        targetType: firstBook?.series_id ? 'series' : 'batch',
+        targetId: firstBook?.series_id ?? null,
         targetLabel: input.seriesName,
         details: {
           count: outcome.committedCount,
           status: input.targetStatus,
-          channel: input.channel
+          channel: input.channel,
+          items
         }
       });
     }
@@ -804,17 +815,28 @@ export class SearchService {
     });
 
     if (outcome.committedCount > 0) {
+      const items = buildActivityItems(
+        outcome.committedBookIds.slice(0, 16).map((bookId) => {
+          const br = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
+          return { id: bookId, title: br?.title ?? null, kind: 'book' as const };
+        })
+      );
+      const firstBook = outcome.committedBookIds[0]
+        ? this.catalogRepo.findAccessibleBookById(outcome.committedBookIds[0], libraryId)
+        : null;
       this.activityService?.record({
         libraryId,
         actorUserId: userId,
         actionType: 'series_batch_committed',
         category: 'books',
-        targetType: 'batch',
+        targetType: firstBook?.series_id ? 'series' : 'batch',
+        targetId: firstBook?.series_id ?? null,
         targetLabel: series.canonicalName,
         details: {
           count: outcome.committedCount,
           status: targetStatus,
-          channel
+          channel,
+          items
         }
       });
     }

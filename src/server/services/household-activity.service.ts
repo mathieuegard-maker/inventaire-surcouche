@@ -6,11 +6,39 @@ import crypto from 'node:crypto';
 import type {
   HouseholdActivityActionType,
   HouseholdActivityCategory,
+  HouseholdActivityDetailItem,
   HouseholdActivityEventView,
   HouseholdActivityMemberFilter,
   HouseholdActivityResponse,
   HouseholdActivityTargetType
 } from '../../shared/types/domain.types';
+
+/**
+ * Construit une liste bornée, nettoyée et dédupliquée d'éléments (`items`) stockés dans `details_json`
+ * pour afficher le détail précis des ouvrages/séries concernés par une action de foyer sans alourdir SQLite.
+ */
+export function buildActivityItems(
+  rawItems: Array<{ id?: string | null; title?: string | null; kind?: 'book' | 'series' }>,
+  maxItems = 12
+): HouseholdActivityDetailItem[] {
+  const out: HouseholdActivityDetailItem[] = [];
+  const seen = new Set<string>();
+  for (const item of rawItems) {
+    const cleanTitle = item.title?.trim();
+    if (!cleanTitle) continue;
+    const cleanId = item.id?.trim() || null;
+    const key = cleanId ? `id:${cleanId}` : `t:${cleanTitle.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      ...(cleanId ? { id: cleanId } : {}),
+      title: cleanTitle.length > 90 ? `${cleanTitle.slice(0, 87)}…` : cleanTitle,
+      ...(item.kind ? { kind: item.kind } : {})
+    });
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
 import type { HouseholdActivityRepository, HouseholdActivityRow } from '../repositories/household-activity.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import type { UserRepository } from '../repositories/user.repo';

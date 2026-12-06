@@ -36,7 +36,7 @@ import type { LoanRepository } from '../../repositories/loan.repo';
 import type { BackgroundJobRow, JobRepository } from '../../repositories/job.repo';
 import type { LogRepository } from '../../repositories/log.repo';
 import type { CoverService } from '../cover.service';
-import type { HouseholdActivityService } from '../household-activity.service';
+import { buildActivityItems, type HouseholdActivityService } from '../household-activity.service';
 import { mapLoanRowToView } from '../loan.service';
 import type { BookIdentifierService, DiscoveredEditionCandidate } from './book-identifier.service';
 import type { ComparisonTableService } from './comparison-table.service';
@@ -1147,6 +1147,9 @@ export class IngestionService {
           details: { channel: input.channel }
         });
       } else if (addedBooks.length > 1) {
+        const items = buildActivityItems(
+          addedBooks.map((b) => ({ id: b.id, title: b.title, kind: 'book' }))
+        );
         this.activityService?.record({
           libraryId: input.libraryId,
           actorUserId: input.userId,
@@ -1158,7 +1161,8 @@ export class IngestionService {
           details: {
             count: addedBooks.length,
             status: input.action,
-            channel: input.channel
+            channel: input.channel,
+            items
           }
         });
       }

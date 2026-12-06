@@ -147,11 +147,18 @@ describe('Household Activity Log (/api/me/activity)', () => {
       ['member_joined', 'Bob']
     ]);
 
-    // Vérifie la consolidation du lot (count = 2) et la cible cliquable pour le livre unique
+    // Vérifie la consolidation du lot (count = 2) avec le détail des livres ajoutés (details.items) et la cible cliquable pour le livre unique
     const batchEvent = feed.events.find((e) => e.actionType === 'books_batch_status')!;
     expect(batchEvent.targetType).toBe('batch');
     expect(batchEvent.details.count).toBe(2);
     expect(batchEvent.details.status).toBe('wish');
+    expect(batchEvent.details.items).toEqual([
+      { id: 'bk_t2', title: 'Les Bijoux de la Castafiore', kind: 'book' },
+      { id: 'bk_t3', title: 'Vol 714 pour Sydney', kind: 'book' }
+    ]);
+
+    const editEvent = feed.events.find((e) => e.actionType === 'book_edited')!;
+    expect(editEvent.details.fields).toEqual(['publisher']);
 
     const singleAdd = feed.events.find((e) => e.actionType === 'book_added_owned')!;
     expect(singleAdd.targetType).toBe('book');
@@ -281,5 +288,81 @@ describe('Household Activity Log (/api/me/activity)', () => {
     const remaining = activityService.listActivity(user.libraryId, { limit: 20 });
     expect(remaining.total).toBe(3);
     expect(remaining.events.every((e) => e.targetId !== 'old_1')).toBe(true);
+  });
+
+  it('enrichit les événements en lot (prêts/retours multi-livres, genres en lot) avec details.items cliquables', async () => {
+    const ctx = createTestAppContext();
+    cleanups.push(ctx.cleanup);
+    const { app } = ctx.appCtx;
+
+    const owner = await registerTestUser(app, { username: 'Nadia', email: 'nadia@example.com' });
+    seedCatalogBook(ctx, 'bk_m1', 'Astérix le Gaulois', '9782012101333');
+    seedCatalogBook(ctx, 'bk_m2', 'La Serpe d’or', '9782012101340');
+
+    // Ajout en lot (2 livres) en collection
+    const addRes = await app.request('/api/library/books/batch-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ bookIds: ['bk_m1', 'bk_m2'], status: 'owned' })
+    });
+    expect(addRes.status).toBe(200);
+
+    // Mise à jour des genres en lot sur les 2 ouvrages
+    const genresRes = await app.request('/api/library/books/batch-genres', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({
+        bookIds: ['bk_m1', 'bk_m2'],
+        mainCategory: 'BD',
+        genres: ['Humour', 'Aventure'],
+        genresMode: 'replace'
+      })
+    });
+    expect(genresRes.status).toBe(200);
+
+    // Prêt multi-livres puis retour multi-livres
+    const lendRes = await app.request('/api/loans', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ bookIds: ['bk_m1', 'bk_m2'], borrowerName: 'Marc' })
+    });
+    expect(lendRes.status).toBe(201);
+
+    const returnRes = await app.request('/api/loans/return', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: owner.cookie },
+      body: JSON.stringify({ bookIds: ['bk_m1', 'bk_m2'] })
+    });
+    expect(returnRes.status).toBe(200);
+
+    const feedRes = await app.request('/api/me/activity?limit=10', {
+      headers: { Cookie: owner.cookie }
+    });
+    expect(feedRes.status).toBe(200);
+    const feed = (await feedRes.json()) as HouseholdActivityResponse;
+
+    const expectedItems = [
+      { id: 'bk_m1', title: 'Astérix le Gaulois', kind: 'book' },
+      { id: 'bk_m2', title: 'La Serpe d’or', kind: 'book' }
+    ];
+
+    const ownedBatch = feed.events.find((e) => e.actionType === 'books_batch_status')!;
+    expect(ownedBatch.details.status).toBe('owned');
+    expect(ownedBatch.details.count).toBe(2);
+    expect(ownedBatch.details.items).toEqual(expectedItems);
+
+    const genresEvent = feed.events.find((e) => e.actionType === 'books_batch_genres')!;
+    expect(genresEvent.details.mainCategory).toBe('BD');
+    expect(genresEvent.details.genres).toEqual(['Humour', 'Aventure']);
+    expect(genresEvent.details.items).toEqual(expectedItems);
+
+    const lendEvent = feed.events.find((e) => e.actionType === 'loan_created')!;
+    expect(lendEvent.details.count).toBe(2);
+    expect(lendEvent.details.borrowerName).toBe('Marc');
+    expect(lendEvent.details.items).toEqual(expectedItems);
+
+    const returnEvent = feed.events.find((e) => e.actionType === 'loan_returned')!;
+    expect(returnEvent.details.count).toBe(2);
+    expect(returnEvent.details.items).toEqual(expectedItems);
   });
 });

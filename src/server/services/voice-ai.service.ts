@@ -48,7 +48,7 @@ import {
 } from './acquisition/series-volume-commit.service';
 import type { TextBookResolverService } from './acquisition/text-book-resolver.service';
 import { AiQuotaService, type AiQuotaSnapshot } from './ai-quota.service';
-import type { HouseholdActivityService } from './household-activity.service';
+import { buildActivityItems, type HouseholdActivityService } from './household-activity.service';
 import type { LibraryService } from './library.service';
 import { generateId } from '../utils/server-helpers.util';
 
@@ -1254,6 +1254,7 @@ export class VoiceAiService {
     let done = 0;
     let committedCount = 0;
     const unresolvedLabels: string[] = [];
+    const committedItems: Array<{ id: string; title: string; kind: 'book' }> = [];
 
     // 1. Voie ultra-rapide : les ouvrages déjà présents dans le Catalogue Central local (bookId connu)
     const localBookTasks = tasks.filter((t) => Boolean(t.bookId));
@@ -1271,6 +1272,10 @@ export class VoiceAiService {
         done += 1;
         if (task.bookId && updatedSet.has(task.bookId)) {
           committedCount += 1;
+          if (committedItems.length < 16) {
+            const bookRow = this.catalogRepo.findAccessibleBookById(task.bookId, libraryId);
+            committedItems.push({ id: task.bookId, title: bookRow?.title || task.label, kind: 'book' });
+          }
           if (task.vol) task.vol.alreadyStatus = targetStatus;
           if (task.bookItem) {
             task.bookItem.alreadyStatus = targetStatus;
@@ -1316,6 +1321,9 @@ export class VoiceAiService {
             const book = res.results[0]?.book;
             if (book) {
               committedCount += 1;
+              if (committedItems.length < 16) {
+                committedItems.push({ id: book.id, title: book.title || task.label, kind: 'book' });
+              }
               if (task.vol) {
                 task.vol.bookId = book.id;
                 task.vol.isbn13 = isbn;
@@ -1354,15 +1362,19 @@ export class VoiceAiService {
     if (updatedVoice) this.onJobChanged?.(updatedVoice);
 
     if (committedCount > 0) {
+      const items = buildActivityItems(committedItems);
       this.activityService?.record({
         libraryId,
         actorUserId: userId,
         actionType: 'voice_committed',
         category: 'books',
-        targetType: 'batch',
+        targetType: committedCount === 1 && items[0]?.id ? 'book' : 'batch',
+        targetId: committedCount === 1 ? (items[0]?.id ?? null) : null,
+        targetLabel: items[0]?.title ?? null,
         details: {
           count: committedCount,
-          status: targetStatus
+          status: targetStatus,
+          items
         },
         now
       });

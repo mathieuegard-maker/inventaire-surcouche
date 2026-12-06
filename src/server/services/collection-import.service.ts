@@ -74,7 +74,7 @@ import type { IngestionService } from './acquisition/ingestion.service';
 import type { TextBookResolverService } from './acquisition/text-book-resolver.service';
 import type { LibraryService } from './library.service';
 import type { ReadingService } from './reading.service';
-import type { HouseholdActivityService } from './household-activity.service';
+import { buildActivityItems, type HouseholdActivityService } from './household-activity.service';
 import { generateId } from '../utils/server-helpers.util';
 
 const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
@@ -1265,6 +1265,16 @@ export class CollectionImportService {
     delete result.stagedEntries;
 
     if (result.importedCount > 0) {
+      const items = buildActivityItems(
+        (result.items ?? [])
+          .filter((it) => it.status === 'matched')
+          .slice(0, 16)
+          .map((it) => ({
+            id: it.resolvedBookId,
+            title: it.snapshot?.title || it.input.title || it.input.series || null,
+            kind: 'book' as const
+          }))
+      );
       this.activityService?.record({
         libraryId: payload.libraryId,
         actorUserId: payload.userId,
@@ -1274,7 +1284,8 @@ export class CollectionImportService {
         targetLabel: result.filename,
         details: {
           count: result.importedCount,
-          status: payload.defaultStatus
+          status: payload.defaultStatus,
+          items
         }
       });
     }

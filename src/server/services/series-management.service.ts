@@ -31,7 +31,7 @@ import type { ComparisonTableService } from './acquisition/comparison-table.serv
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { SeriesExpansionReport, SeriesGraphService } from './acquisition/series-graph.service';
 import type { CollectiveService } from './collective.service';
-import type { HouseholdActivityService } from './household-activity.service';
+import { buildActivityItems, type HouseholdActivityService } from './household-activity.service';
 import { mapLoanRowToView } from './loan.service';
 import { AppError } from '../middleware/error.middleware';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
@@ -769,6 +769,15 @@ export class SeriesManagementService {
     }
 
     if (updatedCount > 0) {
+      const items = buildActivityItems(
+        Array.from(bookIdSet)
+          .slice(0, 16)
+          .map((bid) => ({
+            id: bid,
+            title: this.catalogRepo.findAccessibleBookById(bid, input.libraryId)?.title ?? null,
+            kind: 'book' as const
+          }))
+      );
       this.activityService?.record({
         libraryId: input.libraryId,
         actorUserId: input.userId,
@@ -777,7 +786,7 @@ export class SeriesManagementService {
         targetType: 'series',
         targetId,
         targetLabel: targetSeries.canonical_name,
-        details: { count: updatedCount },
+        details: { count: updatedCount, items },
         now
       });
     }
@@ -1098,6 +1107,16 @@ export class SeriesManagementService {
     }
 
     if (uniqueSourceIds.length > 0 || movedBooksCount > 0) {
+      const mergedSeriesItems = buildActivityItems(
+        uniqueSourceIds
+          .filter((sid) => sid !== targetId)
+          .slice(0, 12)
+          .map((sid) => ({
+            id: sid,
+            title: this.catalogRepo.findSeriesById(sid)?.canonical_name ?? null,
+            kind: 'series' as const
+          }))
+      );
       this.activityService?.record({
         libraryId: input.libraryId,
         actorUserId: input.userId,
@@ -1108,7 +1127,8 @@ export class SeriesManagementService {
         targetLabel: targetName,
         details: {
           mergedSeriesCount: uniqueSourceIds.length,
-          movedBooksCount
+          movedBooksCount,
+          items: mergedSeriesItems
         },
         now
       });
@@ -1154,6 +1174,13 @@ export class SeriesManagementService {
 
     if (excludedCount > 0) {
       const seriesRow = this.catalogRepo.findSeriesById(seriesId);
+      const items = buildActivityItems(
+        bookIds.slice(0, 16).map((bid) => ({
+          id: bid,
+          title: this.catalogRepo.findAccessibleBookById(bid, libraryId)?.title ?? null,
+          kind: 'book' as const
+        }))
+      );
       this.activityService?.record({
         libraryId,
         actorUserId: userId ?? null,
@@ -1162,7 +1189,7 @@ export class SeriesManagementService {
         targetType: 'series',
         targetId: seriesId,
         targetLabel: seriesRow?.canonical_name ?? null,
-        details: { count: excludedCount },
+        details: { count: excludedCount, items },
         now
       });
     }

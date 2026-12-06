@@ -1192,6 +1192,12 @@ export type HouseholdActivityActionType =
   | 'invite_code_regenerated'
   | 'detach_policy_updated';
 
+export interface HouseholdActivityDetailItem {
+  id?: string | null;
+  title: string;
+  kind?: 'book' | 'series';
+}
+
 export interface HouseholdActivityEventView {
   id: string;
   actorUserId: string | null;

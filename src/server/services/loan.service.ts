@@ -5,7 +5,7 @@ import type { ActiveLoanView } from '../../shared/types/domain.types';
 import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { LoanRepository, LoanRow } from '../repositories/loan.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
-import type { HouseholdActivityService } from './household-activity.service';
+import { buildActivityItems, type HouseholdActivityService } from './household-activity.service';
 import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import { generateId } from '../utils/server-helpers.util';
 
@@ -93,15 +93,15 @@ export class LoanService {
   }): { loans: ActiveLoanView[] } {
     const now = input.now ?? new Date().toISOString();
     const created: ActiveLoanView[] = [];
-    let firstTitle: string | null = null;
+    const lentItems: Array<{ id: string; title: string; kind: 'book' }> = [];
 
     for (const bookId of input.bookIds) {
       const bookRow = this.catalogRepo?.findAccessibleBookById(bookId, input.libraryId);
       if (this.catalogRepo && !bookRow) {
         continue;
       }
-      if (!firstTitle && bookRow?.title) {
-        firstTitle = bookRow.title;
+      if (bookRow?.title && lentItems.length < 16) {
+        lentItems.push({ id: bookId, title: bookRow.title, kind: 'book' });
       }
       const row = this.loanRepo.createLoan({
         id: generateId('ln'),
@@ -115,6 +115,7 @@ export class LoanService {
     }
 
     if (created.length > 0) {
+      const items = buildActivityItems(lentItems);
       this.activityService?.record({
         libraryId: input.libraryId,
         actorUserId: input.userId ?? null,
@@ -122,10 +123,11 @@ export class LoanService {
         category: 'loans',
         targetType: created.length === 1 ? 'book' : 'batch',
         targetId: created.length === 1 ? created[0].bookId : null,
-        targetLabel: firstTitle,
+        targetLabel: items[0]?.title ?? null,
         details: {
           count: created.length,
-          borrowerName: input.borrowerName
+          borrowerName: input.borrowerName,
+          ...(created.length > 1 ? { items } : {})
         },
         now
       });
@@ -137,7 +139,7 @@ export class LoanService {
   returnBooks(input: { libraryId: string; userId?: string; bookIds: string[]; now?: string }): { returnedBookIds: string[] } {
     const now = input.now ?? new Date().toISOString();
     const returnedBookIds: string[] = [];
-    let firstTitle: string | null = null;
+    const returnedItems: Array<{ id: string; title: string; kind: 'book' }> = [];
     const borrowerNames = new Set<string>();
 
     for (const bookId of input.bookIds) {
@@ -147,14 +149,16 @@ export class LoanService {
         if (activeLoan?.borrower_name) {
           borrowerNames.add(activeLoan.borrower_name);
         }
-        if (!firstTitle) {
-          firstTitle = this.catalogRepo?.findAccessibleBookById(bookId, input.libraryId)?.title ?? null;
+        if (returnedItems.length < 16) {
+          const title = this.catalogRepo?.findAccessibleBookById(bookId, input.libraryId)?.title;
+          if (title) returnedItems.push({ id: bookId, title, kind: 'book' });
         }
       }
     }
 
     if (returnedBookIds.length > 0) {
       const borrowerName = borrowerNames.size === 1 ? Array.from(borrowerNames)[0] : null;
+      const items = buildActivityItems(returnedItems);
       this.activityService?.record({
         libraryId: input.libraryId,
         actorUserId: input.userId ?? null,
@@ -162,10 +166,11 @@ export class LoanService {
         category: 'loans',
         targetType: returnedBookIds.length === 1 ? 'book' : 'batch',
         targetId: returnedBookIds.length === 1 ? returnedBookIds[0] : null,
-        targetLabel: firstTitle,
+        targetLabel: items[0]?.title ?? null,
         details: {
           count: returnedBookIds.length,
-          ...(borrowerName ? { borrowerName } : {})
+          ...(borrowerName ? { borrowerName } : {}),
+          ...(returnedBookIds.length > 1 ? { items } : {})
         },
         now
       });

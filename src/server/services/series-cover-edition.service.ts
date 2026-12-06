@@ -29,7 +29,7 @@ import type { LibraryBookRow, LibraryRepository } from '../repositories/library.
 import type { BookIdentifierService } from './acquisition/book-identifier.service';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { CoverService } from './cover.service';
-import type { HouseholdActivityService } from './household-activity.service';
+import { buildActivityItems, type HouseholdActivityService } from './household-activity.service';
 import { parseJsonStringArray, parseOverrides } from '../utils/server-helpers.util';
 
 export interface SeriesApplyEditionJobReport {
@@ -438,6 +438,13 @@ export class SeriesCoverEditionService {
     }
 
     if (appliedBookIds.length > 0) {
+      const items = buildActivityItems(
+        appliedBookIds.slice(0, 16).map((bid) => ({
+          id: bid,
+          title: this.catalogRepo.findAccessibleBookById(bid, input.libraryId)?.title ?? null,
+          kind: 'book' as const
+        }))
+      );
       this.activityService?.record({
         libraryId: input.libraryId,
         actorUserId: input.userId,
@@ -448,7 +455,8 @@ export class SeriesCoverEditionService {
         targetLabel: series.canonical_name,
         details: {
           count: appliedBookIds.length,
-          ...(targetLineage?.label ? { editionLabel: targetLineage.label } : {})
+          ...(targetLineage?.label ? { editionLabel: targetLineage.label } : {}),
+          items
         },
         now
       });

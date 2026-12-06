@@ -38,7 +38,7 @@ import { AiQuotaService } from './ai-quota.service';
 import type { CoverService } from './cover.service';
 import { generateId } from '../utils/server-helpers.util';
 import type { IngestionService } from './acquisition/ingestion.service';
-import type { HouseholdActivityService } from './household-activity.service';
+import { buildActivityItems, type HouseholdActivityService } from './household-activity.service';
 import type { LibraryService } from './library.service';
 import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
 import { AppError } from '../middleware/error.middleware';
@@ -1666,6 +1666,7 @@ export class PhotoAiService {
 
     // Phase 2 : Publication atomique unique (tout le lot ou uniquement les N déjà préparés si `keep_processed`)
     let committedCount = 0;
+    const committedItems: Array<{ id: string; title: string; kind: 'book' }> = [];
 
     // 2a. Intégrales séparées (opérations async)
     for (const entry of staged) {
@@ -1703,6 +1704,13 @@ export class PhotoAiService {
       entry.item.alreadyStatus = params.targetStatus;
       entry.item.selected = false;
       committedCount++;
+      if (committedItems.length < 16) {
+        const sepTitle =
+          sepOverrides.title ||
+          this.catalogRepo.findAccessibleBookById(separate.book.id, params.libraryId)?.title ||
+          entry.item.hint.title;
+        if (sepTitle) committedItems.push({ id: separate.book.id, title: sepTitle, kind: 'book' });
+      }
     }
 
     // 2b. Livres standards dans 1 unique transaction SQLite
@@ -1728,6 +1736,13 @@ export class PhotoAiService {
           entry.item.alreadyStatus = params.targetStatus;
           entry.item.selected = false;
           committedCount++;
+          if (committedItems.length < 16) {
+            const bookTitle =
+              entry.overridePatch.title ||
+              this.catalogRepo.findAccessibleBookById(entry.bookId, params.libraryId)?.title ||
+              entry.item.hint.title;
+            if (bookTitle) committedItems.push({ id: entry.bookId, title: bookTitle, kind: 'book' });
+          }
         }
       };
 
@@ -1761,15 +1776,19 @@ export class PhotoAiService {
     this.onJobChanged?.(updated);
 
     if (committedCount > 0) {
+      const items = buildActivityItems(committedItems);
       this.activityService?.record({
         libraryId: params.libraryId,
         actorUserId: params.userId,
         actionType: 'photo_committed',
         category: 'books',
-        targetType: 'batch',
+        targetType: committedCount === 1 && items[0]?.id ? 'book' : 'batch',
+        targetId: committedCount === 1 ? (items[0]?.id ?? null) : null,
+        targetLabel: items[0]?.title ?? null,
         details: {
           count: committedCount,
-          status: params.targetStatus
+          status: params.targetStatus,
+          items
         },
         now
       });

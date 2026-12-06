@@ -39,7 +39,7 @@ import type { ComparisonTableService } from './acquisition/comparison-table.serv
 import type { SeriesGraphService } from './acquisition/series-graph.service';
 import type { CoverService } from './cover.service';
 import type { CollectiveService } from './collective.service';
-import type { HouseholdActivityService } from './household-activity.service';
+import { buildActivityItems, type HouseholdActivityService } from './household-activity.service';
 import { mapLoanRowToView, type LoanContactSuggestion, type LoanService } from './loan.service';
 import { AppError } from '../middleware/error.middleware';
 import { parseJsonStringArray, parseOverrides } from '../utils/server-helpers.util';
@@ -474,8 +474,15 @@ export class LibraryService {
 
     if (!input.skipActivityLog) {
       const affectedIds = input.status === 'none' ? deletedIds : updatedIds;
+      const resolveDisplayTitle = (bookId: string): string | null => {
+        const bookRow = this.catalogRepo.findAccessibleBookById(bookId, input.libraryId);
+        if (!bookRow) return null;
+        const lr = this.libraryRepo.findLibraryBook(input.libraryId, bookId);
+        const ov = parseOverrides(lr?.overrides_json);
+        return (ov.title?.trim() || bookRow.title || '').trim() || null;
+      };
       if (affectedIds.length === 1) {
-        const bookRow = this.catalogRepo.findAccessibleBookById(affectedIds[0], input.libraryId);
+        const title = resolveDisplayTitle(affectedIds[0]);
         this.activityService?.record({
           libraryId: input.libraryId,
           actorUserId: input.userId,
@@ -488,12 +495,14 @@ export class LibraryService {
           category: 'books',
           targetType: 'book',
           targetId: affectedIds[0],
-          targetLabel: bookRow?.title ?? null,
+          targetLabel: title,
           details: returnedAndDeletedIds.length > 0 ? { returnedLoan: true } : {},
           now
         });
       } else if (affectedIds.length > 1) {
-        const firstBook = this.catalogRepo.findAccessibleBookById(affectedIds[0], input.libraryId);
+        const items = buildActivityItems(
+          affectedIds.slice(0, 16).map((id) => ({ id, title: resolveDisplayTitle(id), kind: 'book' }))
+        );
         this.activityService?.record({
           libraryId: input.libraryId,
           actorUserId: input.userId,
@@ -501,10 +510,11 @@ export class LibraryService {
           category: 'books',
           targetType: 'batch',
           targetId: null,
-          targetLabel: firstBook?.title ?? null,
+          targetLabel: items[0]?.title ?? null,
           details: {
             count: affectedIds.length,
             status: input.status,
+            items,
             ...(returnedAndDeletedIds.length > 0 ? { returnedLoansCount: returnedAndDeletedIds.length } : {})
           },
           now
@@ -572,8 +582,7 @@ export class LibraryService {
     }
 
     let updatedCount = 0;
-    let firstBookId: string | null = null;
-    let firstBookTitle: string | null = null;
+    const updatedGenreItems: Array<{ id: string; title: string; kind: 'book' }> = [];
 
     this.db.transaction(() => {
       for (const bookId of targetBookIds) {
@@ -612,27 +621,28 @@ export class LibraryService {
         };
 
         this.libraryRepo.setLibraryBookOverrides(input.libraryId, bookId, nextOverrides, now);
-        if (!firstBookId) {
-          firstBookId = bookRow.id;
-          firstBookTitle = overrides.title ?? bookRow.title;
+        if (updatedGenreItems.length < 16) {
+          updatedGenreItems.push({ id: bookRow.id, title: overrides.title ?? bookRow.title, kind: 'book' });
         }
         updatedCount++;
       }
     });
 
     if (updatedCount > 0) {
+      const items = buildActivityItems(updatedGenreItems);
       this.activityService?.record({
         libraryId: input.libraryId,
         actorUserId: input.userId ?? null,
         actionType: 'books_batch_genres',
         category: 'books',
         targetType: updatedCount === 1 ? 'book' : 'batch',
-        targetId: updatedCount === 1 ? firstBookId : null,
-        targetLabel: firstBookTitle,
+        targetId: updatedCount === 1 ? (items[0]?.id ?? null) : null,
+        targetLabel: items[0]?.title ?? null,
         details: {
           count: updatedCount,
+          ...(updatedCount > 1 ? { items } : {}),
           ...(input.mainCategory ? { mainCategory: input.mainCategory } : {}),
-          ...(rawIncoming.length > 0 ? { genresCount: rawIncoming.length } : {})
+          ...(rawIncoming.length > 0 ? { genres: rawIncoming.slice(0, 8), genresMode: mode } : {})
         },
         now
       });

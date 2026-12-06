@@ -23,10 +23,11 @@ import {
 import { apiRequest } from '../../api/client';
 import { formatShortDateTimeFr } from '../../utils/date-format.util';
 import { getErrorMessage } from '../../utils/error.util';
-import { t } from '../../../shared/locales';
+import { t, type TranslationKey } from '../../../shared/locales';
 import type {
   HouseholdActivityActionType,
   HouseholdActivityCategory,
+  HouseholdActivityDetailItem,
   HouseholdActivityEventView,
   HouseholdActivityMemberFilter,
   HouseholdActivityResponse
@@ -111,6 +112,158 @@ function getNumberDetail(ev: HouseholdActivityEventView, key: string, fallback =
 function getStringDetail(ev: HouseholdActivityEventView, key: string): string {
   const val = ev.details?.[key];
   return typeof val === 'string' ? val : '';
+}
+
+function getStringArrayDetail(ev: HouseholdActivityEventView, key: string): string[] {
+  const val = ev.details?.[key];
+  if (!Array.isArray(val)) return [];
+  return val.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+}
+
+function getDetailItems(ev: HouseholdActivityEventView): HouseholdActivityDetailItem[] {
+  const raw = ev.details?.items;
+  if (!Array.isArray(raw)) return [];
+  const items: HouseholdActivityDetailItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const title = typeof obj.title === 'string' ? obj.title.trim() : '';
+    if (!title) continue;
+    const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : null;
+    const kind = obj.kind === 'series' ? 'series' : 'book';
+    items.push({ id, title, kind });
+  }
+  return items;
+}
+
+function getDetailItemRoute(item: HouseholdActivityDetailItem): string | null {
+  if (!item.id) return null;
+  if (item.kind === 'series') return `/series/${encodeURIComponent(item.id)}`;
+  return `/book/${encodeURIComponent(item.id)}`;
+}
+
+function getRemainingItemsCount(ev: HouseholdActivityEventView, shownCount: number): number {
+  const totalCount =
+    ev.actionType === 'series_merged'
+      ? Math.max(0, getNumberDetail(ev, 'mergedSeriesCount', shownCount) - 1)
+      : getNumberDetail(ev, 'count', shownCount);
+  return Math.max(0, totalCount - shownCount);
+}
+
+const KNOWN_FIELD_LABELS: Record<string, TranslationKey> = {
+  title: 'householdActivity.fields.title',
+  authors: 'householdActivity.fields.authors',
+  scriptwriters: 'householdActivity.fields.scriptwriters',
+  illustrators: 'householdActivity.fields.illustrators',
+  colorists: 'householdActivity.fields.colorists',
+  seriesId: 'householdActivity.fields.seriesId',
+  seriesName: 'householdActivity.fields.seriesName',
+  volumeNumber: 'householdActivity.fields.volumeNumber',
+  volumeLabel: 'householdActivity.fields.volumeLabel',
+  sortOrder: 'householdActivity.fields.sortOrder',
+  isHorsSerie: 'householdActivity.fields.isHorsSerie',
+  isIntegral: 'householdActivity.fields.isIntegral',
+  includedVolumes: 'householdActivity.fields.includedVolumes',
+  publisher: 'householdActivity.fields.publisher',
+  publishYear: 'householdActivity.fields.publishYear',
+  pageCount: 'householdActivity.fields.pageCount',
+  mainCategory: 'householdActivity.fields.mainCategory',
+  genres: 'householdActivity.fields.genres',
+  coverKey: 'householdActivity.fields.coverKey',
+  oneShotForced: 'householdActivity.fields.oneShotForced',
+  hiddenSeriesIds: 'householdActivity.fields.hiddenSeriesIds'
+};
+
+const KNOWN_CHANNEL_LABELS: Record<string, TranslationKey> = {
+  barcode_simple: 'householdActivity.channels.barcode_simple',
+  barcode_burst: 'householdActivity.channels.barcode_burst',
+  manual_isbn: 'householdActivity.channels.manual_isbn',
+  text_search: 'householdActivity.channels.text_search',
+  photo_ai: 'householdActivity.channels.photo_ai',
+  voice_ai: 'householdActivity.channels.voice_ai',
+  import: 'householdActivity.channels.import'
+};
+
+function getChannelBadge(ev: HouseholdActivityEventView): string | null {
+  if (ev.actionType === 'photo_committed' || ev.actionType === 'voice_committed' || ev.actionType === 'collection_imported') {
+    return null;
+  }
+  const ch = getStringDetail(ev, 'channel');
+  const key = KNOWN_CHANNEL_LABELS[ch];
+  return key ? t(key) : null;
+}
+
+function getSubdetails(ev: HouseholdActivityEventView): string[] {
+  const notes: string[] = [];
+
+  if (ev.actionType === 'book_edited') {
+    const rawFields = getStringArrayDetail(ev, 'fields');
+    const labels = Array.from(
+      new Set(
+        rawFields
+          .map((f) => (KNOWN_FIELD_LABELS[f] ? t(KNOWN_FIELD_LABELS[f]) : ''))
+          .filter(Boolean)
+      )
+    );
+    if (labels.length > 0) {
+      notes.push(t('householdActivity.detailFieldsChanged', { fields: labels.join(', ') }));
+    }
+  }
+
+  if (ev.actionType === 'books_batch_genres') {
+    const mainCategory = getStringDetail(ev, 'mainCategory');
+    const genres = getStringArrayDetail(ev, 'genres');
+    if (mainCategory) notes.push(t('householdActivity.detailCategory', { category: mainCategory }));
+    if (genres.length > 0) notes.push(t('householdActivity.detailGenres', { genres: genres.join(', ') }));
+  }
+
+  if (ev.actionType === 'book_replaced') {
+    const prev = getStringDetail(ev, 'previousTitle');
+    if (prev) notes.push(t('householdActivity.detailPreviousTitle', { title: prev }));
+  }
+
+  if (ev.actionType === 'book_merged') {
+    const dropped = getStringDetail(ev, 'droppedTitle');
+    if (dropped) notes.push(t('householdActivity.detailDroppedTitle', { title: dropped }));
+  }
+
+  if (ev.actionType === 'integral_created') {
+    const vols = getStringArrayDetail(ev, 'includedVolumes');
+    if (vols.length > 0) {
+      notes.push(t('householdActivity.detailIncludedVolumes', { volumes: vols.join(', ') }));
+    }
+  }
+
+  if (ev.actionType === 'series_covers_applied') {
+    const edition = getStringDetail(ev, 'editionLabel');
+    if (edition) notes.push(t('householdActivity.detailEdition', { edition }));
+  }
+
+  if (ev.actionType === 'books_batch_status') {
+    const returnedLoans = getNumberDetail(ev, 'returnedLoansCount', 0);
+    if (returnedLoans > 0) {
+      notes.push(t('householdActivity.detailReturnedLoans', { count: returnedLoans }));
+    }
+  }
+
+  if (ev.actionType === 'member_detached') {
+    const transferred = getNumberDetail(ev, 'transferredCount', 0);
+    if (transferred > 0) {
+      notes.push(t('householdActivity.detailTransferredBooks', { count: transferred }));
+    }
+  }
+
+  // Rétrocompatibilité : anciens événements batch antérieurs à v1.11.0-dev.3 sans `details.items`
+  if (
+    getDetailItems(ev).length === 0 &&
+    ev.targetType === 'batch' &&
+    ev.targetLabel &&
+    !shouldShowTargetLabel(ev)
+  ) {
+    notes.push(t('householdActivity.includingTarget', { target: ev.targetLabel }));
+  }
+
+  return notes;
 }
 
 function getActionLabel(ev: HouseholdActivityEventView): string {
@@ -212,6 +365,12 @@ function shouldShowTargetLabel(ev: HouseholdActivityEventView): boolean {
   if (ev.targetType === 'batch' && ev.actionType === 'books_batch_status') return false;
   if (ev.targetType === 'batch' && ev.actionType === 'books_batch_genres') return false;
   if (ev.targetType === 'batch' && (ev.actionType === 'loan_created' || ev.actionType === 'loan_returned')) return false;
+  if (
+    (ev.actionType === 'photo_committed' || ev.actionType === 'voice_committed') &&
+    (ev.targetType === 'batch' || getDetailItems(ev).length > 0)
+  ) {
+    return false;
+  }
   return true;
 }
 
@@ -393,10 +552,40 @@ onMounted(() => {
               </template>
             </p>
 
+            <div v-if="getDetailItems(ev).length > 0" class="activity-item__chips">
+              <template v-for="(item, idx) in getDetailItems(ev)" :key="`${ev.id}_${item.id ?? idx}`">
+                <router-link
+                  v-if="getDetailItemRoute(item)"
+                  :to="getDetailItemRoute(item)!"
+                  class="activity-detail-chip activity-detail-chip--link"
+                >
+                  {{ item.title }}
+                </router-link>
+                <span v-else class="activity-detail-chip">{{ item.title }}</span>
+              </template>
+              <span
+                v-if="getRemainingItemsCount(ev, getDetailItems(ev).length) > 0"
+                class="activity-detail-chip activity-detail-chip--more"
+              >
+                {{
+                  t('householdActivity.moreItemsCount', {
+                    count: getRemainingItemsCount(ev, getDetailItems(ev).length)
+                  })
+                }}
+              </span>
+            </div>
+
+            <p v-if="getSubdetails(ev).length > 0" class="activity-item__subdetail ds-text-muted">
+              {{ getSubdetails(ev).join(' · ') }}
+            </p>
+
             <div class="activity-item__meta">
               <time :datetime="ev.createdAt" class="ds-text-muted">
                 {{ formatShortDateTimeFr(ev.createdAt) }}
               </time>
+              <span v-if="getChannelBadge(ev)" class="ds-badge activity-offline-badge">
+                {{ getChannelBadge(ev) }}
+              </span>
               <span v-if="ev.details?.offlineSync === true" class="ds-badge activity-offline-badge">
                 {{ t('householdActivity.offlineBadge') }}
               </span>
@@ -606,6 +795,50 @@ onMounted(() => {
 .activity-item__target {
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.activity-item__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-top: 2px;
+}
+
+.activity-detail-chip {
+  display: inline-flex;
+  align-items: center;
+  max-inline-size: 100%;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  font-weight: 500;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.activity-detail-chip--link {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  text-decoration: none;
+}
+
+.activity-detail-chip--link:hover {
+  text-decoration: underline;
+}
+
+.activity-detail-chip--more {
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+}
+
+.activity-item__subdetail {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.35;
 }
 
 .activity-item__meta {
