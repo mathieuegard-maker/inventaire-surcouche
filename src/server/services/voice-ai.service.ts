@@ -48,6 +48,7 @@ import {
 } from './acquisition/series-volume-commit.service';
 import type { TextBookResolverService } from './acquisition/text-book-resolver.service';
 import { AiQuotaService, type AiQuotaSnapshot } from './ai-quota.service';
+import type { HouseholdActivityService } from './household-activity.service';
 import type { LibraryService } from './library.service';
 import { generateId } from '../utils/server-helpers.util';
 
@@ -168,6 +169,7 @@ export class VoiceAiService {
   private readonly seriesDiscovery: SeriesDiscoveryService;
   private readonly bookIdentifier: BookIdentifierService;
   private readonly seriesVolumeCommit: SeriesVolumeCommitService;
+  private readonly activityService?: HouseholdActivityService;
   private readonly onJobChanged?: (job: BackgroundJobRow) => void;
   private readonly onNotifyUser?: (payload: {
     userId: string;
@@ -194,6 +196,7 @@ export class VoiceAiService {
     seriesDiscovery?: SeriesDiscoveryService;
     bookIdentifier?: BookIdentifierService;
     seriesVolumeCommit?: SeriesVolumeCommitService;
+    activityService?: HouseholdActivityService;
     onJobChanged?: (job: BackgroundJobRow) => void;
     onNotifyUser?: (payload: { userId: string; title: string; body: string; url: string }) => Promise<void> | void;
   }) {
@@ -229,6 +232,7 @@ export class VoiceAiService {
         ingestionService: deps.ingestionService,
         libraryService: deps.libraryService
       });
+    this.activityService = deps.activityService;
     this.onJobChanged = deps.onJobChanged;
     this.onNotifyUser = deps.onNotifyUser;
   }
@@ -1258,7 +1262,8 @@ export class VoiceAiService {
         libraryId,
         userId,
         bookIds: localIds,
-        status: targetStatus
+        status: targetStatus,
+        skipActivityLog: true
       });
       const updatedSet = new Set(batch.updatedIds);
       for (const task of localBookTasks) {
@@ -1304,7 +1309,8 @@ export class VoiceAiService {
               channel: 'voice_ai',
               action: targetStatus,
               userId,
-              libraryId
+              libraryId,
+              skipActivityLog: true
             });
             const book = res.results[0]?.book;
             if (book) {
@@ -1345,6 +1351,21 @@ export class VoiceAiService {
     }
     const updatedVoice = this.jobRepo.findJobById(voiceRow.id);
     if (updatedVoice) this.onJobChanged?.(updatedVoice);
+
+    if (committedCount > 0) {
+      this.activityService?.record({
+        libraryId,
+        actorUserId: userId,
+        actionType: 'voice_committed',
+        category: 'books',
+        targetType: 'batch',
+        details: {
+          count: committedCount,
+          status: targetStatus
+        },
+        now
+      });
+    }
 
     return {
       result: { voiceJobId, committedCount, unresolvedLabels },

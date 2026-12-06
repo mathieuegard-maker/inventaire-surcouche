@@ -14,6 +14,7 @@ import type { ManualBookMatchService } from '../services/manual-book-match.servi
 import type { NotificationService } from '../services/notification.service';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
 import type { SecurityRepository } from '../repositories/security.repo';
+import type { HouseholdActivityService } from '../services/household-activity.service';
 
 export interface HourlyCronReport {
   skipped: boolean;
@@ -36,6 +37,7 @@ export interface NightlyCronReport {
   manualMatchesFound?: number;
   collectiveAutoApplied?: number;
   collectivePending?: number;
+  activityEventsPurged?: number;
 }
 
 export class CronScheduler {
@@ -50,6 +52,7 @@ export class CronScheduler {
   private readonly collectiveService?: CollectiveService;
   private readonly securityMonitor?: SecurityMonitorService;
   private readonly securityRepo?: SecurityRepository;
+  private readonly householdActivityService?: HouseholdActivityService;
   private readonly onJobEnqueued?: () => void;
   private timer: ReturnType<typeof setInterval> | null = null;
 
@@ -65,6 +68,7 @@ export class CronScheduler {
     collectiveService?: CollectiveService;
     securityMonitor?: SecurityMonitorService;
     securityRepo?: SecurityRepository;
+    householdActivityService?: HouseholdActivityService;
     onJobEnqueued?: () => void;
   }) {
     this.config = deps.config;
@@ -78,6 +82,7 @@ export class CronScheduler {
     this.collectiveService = deps.collectiveService;
     this.securityMonitor = deps.securityMonitor;
     this.securityRepo = deps.securityRepo;
+    this.householdActivityService = deps.householdActivityService;
     this.onJobEnqueued = deps.onJobEnqueued;
   }
 
@@ -236,6 +241,15 @@ export class CronScheduler {
       }
     }
 
+    let activityEventsPurged = 0;
+    if (this.householdActivityService) {
+      try {
+        activityEventsPurged = this.householdActivityService.runRetentionCleanup(nowDate).totalDeleted;
+      } catch {
+        // non bloquant pour la passe nocturne
+      }
+    }
+
     const summary = {
       librariesChecked: libraryIds.length,
       newAlertsCount,
@@ -245,7 +259,8 @@ export class CronScheduler {
       manualMatchesChecked,
       manualMatchesFound,
       collectiveAutoApplied,
-      collectivePending
+      collectivePending,
+      activityEventsPurged
     };
 
     this.jobRepo.upsertCronRun({

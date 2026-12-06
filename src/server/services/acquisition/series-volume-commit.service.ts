@@ -169,7 +169,8 @@ export class SeriesVolumeCommitService {
         libraryId: input.libraryId,
         userId: input.userId,
         bookIds: localIds,
-        status: input.targetStatus
+        status: input.targetStatus,
+        skipActivityLog: true
       });
       const updatedSet = new Set(batch.updatedIds);
       for (const vol of localTargets) {
@@ -207,7 +208,8 @@ export class SeriesVolumeCommitService {
               channel: input.channel,
               action: input.targetStatus,
               userId: input.userId,
-              libraryId: input.libraryId
+              libraryId: input.libraryId,
+              skipActivityLog: true
             });
             const book = res.results[0]?.book;
             if (book) {

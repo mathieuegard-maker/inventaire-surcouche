@@ -39,6 +39,7 @@ import type {
   SeriesVolumeCommitService
 } from './acquisition/series-volume-commit.service';
 import { TextBookResolverService } from './acquisition/text-book-resolver.service';
+import type { HouseholdActivityService } from './household-activity.service';
 import { parseJsonStringArray as parseJsonArray } from '../utils/server-helpers.util';
 
 export interface ExternalSearchHit {
@@ -169,6 +170,7 @@ export class SearchService {
   private readonly seriesVolumeCommit?: SeriesVolumeCommitService;
   private readonly jobRepo?: JobRepository;
   private readonly logRepo?: LogRepository;
+  private readonly activityService?: HouseholdActivityService;
   private readonly onJobChanged?: (job: BackgroundJobRow) => void;
   private readonly onJobEnqueued?: () => void;
 
@@ -183,6 +185,7 @@ export class SearchService {
     seriesVolumeCommit?: SeriesVolumeCommitService;
     jobRepo?: JobRepository;
     logRepo?: LogRepository;
+    activityService?: HouseholdActivityService;
     onJobChanged?: (job: BackgroundJobRow) => void;
     onJobEnqueued?: () => void;
   }) {
@@ -201,6 +204,7 @@ export class SearchService {
     this.seriesVolumeCommit = deps.seriesVolumeCommit;
     this.jobRepo = deps.jobRepo;
     this.logRepo = deps.logRepo;
+    this.activityService = deps.activityService;
     this.onJobChanged = deps.onJobChanged;
     this.onJobEnqueued = deps.onJobEnqueued;
   }
@@ -737,6 +741,22 @@ export class SearchService {
       }
     });
 
+    if (outcome.committedCount > 0) {
+      this.activityService?.record({
+        libraryId: input.libraryId,
+        actorUserId: input.userId,
+        actionType: 'series_batch_committed',
+        category: 'books',
+        targetType: 'batch',
+        targetLabel: input.seriesName,
+        details: {
+          count: outcome.committedCount,
+          status: input.targetStatus,
+          channel: input.channel
+        }
+      });
+    }
+
     return {
       queued: false,
       committedCount: outcome.committedCount,
@@ -782,6 +802,22 @@ export class SearchService {
         ctx.reportProgress(done, tot, { seriesName: series.canonicalName, committedCount: committed });
       }
     });
+
+    if (outcome.committedCount > 0) {
+      this.activityService?.record({
+        libraryId,
+        actorUserId: userId,
+        actionType: 'series_batch_committed',
+        category: 'books',
+        targetType: 'batch',
+        targetLabel: series.canonicalName,
+        details: {
+          count: outcome.committedCount,
+          status: targetStatus,
+          channel
+        }
+      });
+    }
 
     return {
       result: {

@@ -38,6 +38,7 @@ import { AiQuotaService } from './ai-quota.service';
 import type { CoverService } from './cover.service';
 import { generateId } from '../utils/server-helpers.util';
 import type { IngestionService } from './acquisition/ingestion.service';
+import type { HouseholdActivityService } from './household-activity.service';
 import type { LibraryService } from './library.service';
 import { mapJobRowToView, type JobHandlerContext } from '../workers/background-worker';
 import { AppError } from '../middleware/error.middleware';
@@ -121,6 +122,7 @@ export class PhotoAiService {
   private readonly libraryService: LibraryService;
   private readonly bookIdentifier: BookIdentifierService;
   private readonly textBookResolver: TextBookResolverService;
+  private readonly activityService?: HouseholdActivityService;
   private readonly onJobChanged?: (job: BackgroundJobRow) => void;
   private readonly onNotifyUser?: (params: { userId: string; title: string; body: string; url?: string }) => Promise<void> | void;
   private readonly onCreateSeparateIntegral?: (input: {
@@ -161,6 +163,7 @@ export class PhotoAiService {
     libraryService: LibraryService;
     bookIdentifier?: BookIdentifierService;
     textBookResolver?: TextBookResolverService;
+    activityService?: HouseholdActivityService;
     onJobChanged?: (job: BackgroundJobRow) => void;
     onNotifyUser?: (params: { userId: string; title: string; body: string; url?: string }) => Promise<void> | void;
     onCreateSeparateIntegral?: (input: {
@@ -209,6 +212,7 @@ export class PhotoAiService {
         coverService: deps.coverService,
         bookIdentifier: this.bookIdentifier
       });
+    this.activityService = deps.activityService;
     this.onJobChanged = deps.onJobChanged;
     this.onNotifyUser = deps.onNotifyUser;
     this.onCreateSeparateIntegral = deps.onCreateSeparateIntegral;
@@ -1690,7 +1694,9 @@ export class PhotoAiService {
         if (ef.genres !== undefined) sepOverrides.genres = ef.genres;
       }
       if (Object.keys(sepOverrides).length > 0) {
-        this.libraryService.updateBookOverrides(params.libraryId, params.userId, separate.book.id, sepOverrides);
+        this.libraryService.updateBookOverrides(params.libraryId, params.userId, separate.book.id, sepOverrides, {
+          skipActivityLog: true
+        });
       }
       entry.item.committedBookId = separate.book.id;
       entry.item.committedAction = params.targetStatus;
@@ -1713,7 +1719,9 @@ export class PhotoAiService {
             now: nowTx
           });
           if (Object.keys(entry.overridePatch).length > 0) {
-            this.libraryService.updateBookOverrides(params.libraryId, params.userId, entry.bookId, entry.overridePatch);
+            this.libraryService.updateBookOverrides(params.libraryId, params.userId, entry.bookId, entry.overridePatch, {
+              skipActivityLog: true
+            });
           }
           entry.item.committedBookId = entry.bookId;
           entry.item.committedAction = params.targetStatus;
@@ -1751,6 +1759,21 @@ export class PhotoAiService {
     }
     const updated = this.jobRepo.findJobById(params.row.id)!;
     this.onJobChanged?.(updated);
+
+    if (committedCount > 0) {
+      this.activityService?.record({
+        libraryId: params.libraryId,
+        actorUserId: params.userId,
+        actionType: 'photo_committed',
+        category: 'books',
+        targetType: 'batch',
+        details: {
+          count: committedCount,
+          status: params.targetStatus
+        },
+        now
+      });
+    }
 
     return {
       committedCount,

@@ -38,6 +38,7 @@ const EXPECTED_TABLES = [
   'contact_messages',
   'collective_proposals',
   'collective_signals',
+  'library_activity_events',
   'schema_migrations'
 ];
 
@@ -64,6 +65,7 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(firstRun.applied).toContain('0014_user_tutorial_seen.sql');
       expect(firstRun.applied).toContain('0015_collective_intelligence.sql');
       expect(firstRun.applied).toContain('0016_indexes_and_integrity.sql');
+      expect(firstRun.applied).toContain('0017_household_activity.sql');
       expect(firstRun.skipped).toBe(0);
 
       const indexes = db
@@ -73,6 +75,8 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(indexes).toContain('idx_library_books_book_id');
       expect(indexes).toContain('idx_books_cover_key');
       expect(indexes).toContain('idx_book_editions_cover_key');
+      expect(indexes).toContain('idx_library_activity_lib_created');
+      expect(indexes).toContain('idx_library_activity_lib_actor');
 
       // Vérifie les colonnes ajoutées par les migrations 0002 à 0011
       const contactThreadCols = db.all<{ name: string }>('PRAGMA table_info(contact_threads)').map((c) => c.name);

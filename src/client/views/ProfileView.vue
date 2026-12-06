@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   GripVertical,
+  History,
   LogOut,
   Mail,
   Palette,
@@ -25,6 +26,7 @@ import {
 import BaseModal from '../components/base/BaseModal.vue';
 import ContactModal from '../components/contact/ContactModal.vue';
 import SupportConversationCard from '../components/contact/SupportConversationCard.vue';
+import HouseholdActivityPanel from '../components/profile/HouseholdActivityPanel.vue';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
 import { useAppUpdate } from '../composables/useAppUpdate';
@@ -43,7 +45,7 @@ import type {
   ThemeId
 } from '../../shared/types/domain.types';
 
-type ProfileTab = 'account' | 'appearance' | 'genres' | 'stats' | 'notifications' | 'help';
+type ProfileTab = 'account' | 'appearance' | 'genres' | 'stats' | 'activity' | 'notifications' | 'help';
 
 const route = useRoute();
 const router = useRouter();
@@ -59,7 +61,7 @@ const {
   checkOrForceUpdate
 } = useAppUpdate();
 
-const validTabs: ProfileTab[] = ['account', 'appearance', 'genres', 'stats', 'notifications', 'help'];
+const validTabs: ProfileTab[] = ['account', 'appearance', 'genres', 'stats', 'activity', 'notifications', 'help'];
 
 function resolveInitialTab(): ProfileTab {
   const raw = typeof route.query.tab === 'string' ? route.query.tab : 'account';
@@ -645,6 +647,18 @@ onMounted(() => {
       >
         <BarChart3 :size="16" aria-hidden="true" />
         <span>{{ t('profile.tabStats') }}</span>
+      </button>
+
+      <button
+        type="button"
+        role="tab"
+        class="profile-tab-btn"
+        :class="{ 'profile-tab-btn--active': activeTab === 'activity' }"
+        :aria-selected="activeTab === 'activity'"
+        @click="selectTab('activity')"
+      >
+        <History :size="16" aria-hidden="true" />
+        <span>{{ t('profile.tabActivity') }}</span>
       </button>
 
       <button
@@ -1280,6 +1294,9 @@ onMounted(() => {
         </div>
       </div>
     </div>
+
+    <!-- ==================== ONGLET 7 : ACTIVITÉ DU FOYER ==================== -->
+    <HouseholdActivityPanel v-else-if="activeTab === 'activity'" />
 
     <!-- Modale de confirmation de suppression définitive -->
     <BaseModal

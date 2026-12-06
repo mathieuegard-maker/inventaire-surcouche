@@ -25,6 +25,7 @@ export function createLoansRoutes(deps: {
     const body = c.req.valid('json');
     const res = deps.loanService.lendBooks({
       libraryId: auth.libraryId,
+      userId: auth.userId,
       bookIds: body.bookIds,
       borrowerName: body.borrowerName,
       notes: body.notes
@@ -37,6 +38,7 @@ export function createLoansRoutes(deps: {
     const body = c.req.valid('json');
     const res = deps.loanService.returnBooks({
       libraryId: auth.libraryId,
+      userId: auth.userId,
       bookIds: body.bookIds
     });
     return c.json({ ok: true, ...res });

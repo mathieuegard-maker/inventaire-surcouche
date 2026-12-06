@@ -5,6 +5,7 @@ import {
   collectionImportPreviewRequestSchema,
   collectionImportRequestSchema,
   deleteAccountSchema,
+  householdActivityQuerySchema,
   importAiRescueSchema,
   importReportActionSchema,
   reorderDefaultGenresSchema,
@@ -12,6 +13,7 @@ import {
   updateProfileSchema
 } from '../../shared/schemas/auth.schema';
 import type { AuthService } from '../services/auth.service';
+import type { HouseholdActivityService } from '../services/household-activity.service';
 import type { StatsExportService } from '../services/stats-export.service';
 import type { CollectionImportService } from '../services/collection-import.service';
 import {
@@ -26,7 +28,11 @@ export function createProfileRoutes(
   authService: AuthService,
   statsExportService?: StatsExportService,
   collectionImportService?: CollectionImportService,
-  securityOpts?: { rateLimitEnabled?: boolean; securityMonitor?: SecurityMonitorService }
+  securityOpts?: {
+    rateLimitEnabled?: boolean;
+    securityMonitor?: SecurityMonitorService;
+    householdActivityService?: HouseholdActivityService;
+  }
 ) {
   const router = new Hono<{ Variables: AppVariables }>();
   const requireAuth = createRequireAuthMiddleware(authService);
@@ -43,6 +49,22 @@ export function createProfileRoutes(
   router.get('/', (c) => {
     const auth = c.get('auth')!;
     return c.json({ ok: true, profile: authService.buildProfilePayload(auth.userId) });
+  });
+
+  router.get('/activity', zValidator('query', householdActivityQuerySchema), (c) => {
+    const auth = c.get('auth')!;
+    if (!securityOpts?.householdActivityService) {
+      return c.json({ error: { code: 'ACTIVITY_UNAVAILABLE', message: 'Journal d’activité non disponible.' } }, 503);
+    }
+    const query = c.req.valid('query');
+    const payload = securityOpts.householdActivityService.listActivity(auth.libraryId, {
+      limit: query.limit,
+      offset: query.offset,
+      actorUserId: query.actorUserId,
+      category: query.category
+    });
+    c.header('Cache-Control', 'no-store');
+    return c.json(payload);
   });
 
   router.patch('/', zValidator('json', updateProfileSchema), (c) => {

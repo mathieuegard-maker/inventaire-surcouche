@@ -5,6 +5,7 @@ import type { ActiveLoanView } from '../../shared/types/domain.types';
 import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { LoanRepository, LoanRow } from '../repositories/loan.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
+import type { HouseholdActivityService } from './household-activity.service';
 import { normalizeTextKey } from '../../shared/bibliographic/text-normalize.util';
 import { generateId } from '../utils/server-helpers.util';
 
@@ -28,11 +29,18 @@ export class LoanService {
   private readonly loanRepo: LoanRepository;
   private readonly libraryRepo: LibraryRepository;
   private readonly catalogRepo?: CatalogRepository;
+  private readonly activityService?: HouseholdActivityService;
 
-  constructor(deps: { loanRepo: LoanRepository; libraryRepo: LibraryRepository; catalogRepo?: CatalogRepository }) {
+  constructor(deps: {
+    loanRepo: LoanRepository;
+    libraryRepo: LibraryRepository;
+    catalogRepo?: CatalogRepository;
+    activityService?: HouseholdActivityService;
+  }) {
     this.loanRepo = deps.loanRepo;
     this.libraryRepo = deps.libraryRepo;
     this.catalogRepo = deps.catalogRepo;
+    this.activityService = deps.activityService;
   }
 
   listLoansAndContacts(libraryId: string, userId: string): {
@@ -77,6 +85,7 @@ export class LoanService {
 
   lendBooks(input: {
     libraryId: string;
+    userId?: string;
     bookIds: string[];
     borrowerName: string;
     notes?: string;
@@ -84,10 +93,15 @@ export class LoanService {
   }): { loans: ActiveLoanView[] } {
     const now = input.now ?? new Date().toISOString();
     const created: ActiveLoanView[] = [];
+    let firstTitle: string | null = null;
 
     for (const bookId of input.bookIds) {
-      if (this.catalogRepo && !this.catalogRepo.findAccessibleBookById(bookId, input.libraryId)) {
+      const bookRow = this.catalogRepo?.findAccessibleBookById(bookId, input.libraryId);
+      if (this.catalogRepo && !bookRow) {
         continue;
+      }
+      if (!firstTitle && bookRow?.title) {
+        firstTitle = bookRow.title;
       }
       const row = this.loanRepo.createLoan({
         id: generateId('ln'),
@@ -100,17 +114,61 @@ export class LoanService {
       created.push(mapLoanRowToView(row));
     }
 
+    if (created.length > 0) {
+      this.activityService?.record({
+        libraryId: input.libraryId,
+        actorUserId: input.userId ?? null,
+        actionType: 'loan_created',
+        category: 'loans',
+        targetType: created.length === 1 ? 'book' : 'batch',
+        targetId: created.length === 1 ? created[0].bookId : null,
+        targetLabel: firstTitle,
+        details: {
+          count: created.length,
+          borrowerName: input.borrowerName
+        },
+        now
+      });
+    }
+
     return { loans: created };
   }
 
-  returnBooks(input: { libraryId: string; bookIds: string[]; now?: string }): { returnedBookIds: string[] } {
+  returnBooks(input: { libraryId: string; userId?: string; bookIds: string[]; now?: string }): { returnedBookIds: string[] } {
     const now = input.now ?? new Date().toISOString();
     const returnedBookIds: string[] = [];
+    let firstTitle: string | null = null;
+    const borrowerNames = new Set<string>();
 
     for (const bookId of input.bookIds) {
+      const activeLoan = this.loanRepo.findActiveLoanByBook(input.libraryId, bookId);
       if (this.loanRepo.markReturnedByBook(input.libraryId, bookId, now)) {
         returnedBookIds.push(bookId);
+        if (activeLoan?.borrower_name) {
+          borrowerNames.add(activeLoan.borrower_name);
+        }
+        if (!firstTitle) {
+          firstTitle = this.catalogRepo?.findAccessibleBookById(bookId, input.libraryId)?.title ?? null;
+        }
       }
+    }
+
+    if (returnedBookIds.length > 0) {
+      const borrowerName = borrowerNames.size === 1 ? Array.from(borrowerNames)[0] : null;
+      this.activityService?.record({
+        libraryId: input.libraryId,
+        actorUserId: input.userId ?? null,
+        actionType: 'loan_returned',
+        category: 'loans',
+        targetType: returnedBookIds.length === 1 ? 'book' : 'batch',
+        targetId: returnedBookIds.length === 1 ? returnedBookIds[0] : null,
+        targetLabel: firstTitle,
+        details: {
+          count: returnedBookIds.length,
+          ...(borrowerName ? { borrowerName } : {})
+        },
+        now
+      });
     }
 
     return { returnedBookIds };

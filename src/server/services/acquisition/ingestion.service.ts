@@ -36,6 +36,7 @@ import type { LoanRepository } from '../../repositories/loan.repo';
 import type { BackgroundJobRow, JobRepository } from '../../repositories/job.repo';
 import type { LogRepository } from '../../repositories/log.repo';
 import type { CoverService } from '../cover.service';
+import type { HouseholdActivityService } from '../household-activity.service';
 import { mapLoanRowToView } from '../loan.service';
 import type { BookIdentifierService, DiscoveredEditionCandidate } from './book-identifier.service';
 import type { ComparisonTableService } from './comparison-table.service';
@@ -71,6 +72,7 @@ export class IngestionService {
   private readonly coverService: CoverService;
   private readonly bookIdentifier?: BookIdentifierService;
   private readonly connectors?: BibliographicConnectors;
+  private readonly activityService?: HouseholdActivityService;
   private readonly onJobEnqueued?: () => void;
   private readonly onJobChanged?: (row: BackgroundJobRow | null) => void;
   /** Mémoire bornée des ISBN d'intégrales vides déjà rafraîchis dans cette session serveur (évite tout appel réseau répétitif). */
@@ -87,6 +89,7 @@ export class IngestionService {
     coverService: CoverService;
     bookIdentifier?: BookIdentifierService;
     connectors?: BibliographicConnectors;
+    activityService?: HouseholdActivityService;
     onJobEnqueued?: () => void;
     onJobChanged?: (row: BackgroundJobRow | null) => void;
   }) {
@@ -100,6 +103,7 @@ export class IngestionService {
     this.coverService = deps.coverService;
     this.bookIdentifier = deps.bookIdentifier;
     this.connectors = deps.connectors;
+    this.activityService = deps.activityService;
     this.onJobEnqueued = deps.onJobEnqueued;
     this.onJobChanged = deps.onJobChanged;
   }
@@ -595,6 +599,7 @@ export class IngestionService {
     userId: string;
     libraryId: string;
     forceRefresh?: boolean;
+    skipActivityLog?: boolean;
   }): Promise<{ traceId: string; results: ResolveIsbnItemResult[] }> {
     const traceId = generateId('trc');
     const results: ResolveIsbnItemResult[] = [];
@@ -1124,6 +1129,39 @@ export class IngestionService {
         book: mergedView,
         enqueuedSeriesExpandJobId
       });
+    }
+
+    if (!input.skipActivityLog && (input.action === 'owned' || input.action === 'wish')) {
+      const addedBooks = results
+        .filter((r): r is ResolveIsbnItemResult & { book: BookView } => r.found && Boolean(r.book))
+        .map((r) => r.book);
+      if (addedBooks.length === 1) {
+        this.activityService?.record({
+          libraryId: input.libraryId,
+          actorUserId: input.userId,
+          actionType: input.action === 'owned' ? 'book_added_owned' : 'book_added_wish',
+          category: 'books',
+          targetType: 'book',
+          targetId: addedBooks[0].id,
+          targetLabel: addedBooks[0].title,
+          details: { channel: input.channel }
+        });
+      } else if (addedBooks.length > 1) {
+        this.activityService?.record({
+          libraryId: input.libraryId,
+          actorUserId: input.userId,
+          actionType: 'books_batch_status',
+          category: 'books',
+          targetType: 'batch',
+          targetId: null,
+          targetLabel: addedBooks[0].title,
+          details: {
+            count: addedBooks.length,
+            status: input.action,
+            channel: input.channel
+          }
+        });
+      }
     }
 
     return { traceId, results };

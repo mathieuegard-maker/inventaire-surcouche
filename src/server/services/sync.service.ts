@@ -8,6 +8,7 @@ import type { LibraryRepository } from '../repositories/library.repo';
 import type { LoanRepository } from '../repositories/loan.repo';
 import type { ReadingRepository } from '../repositories/reading.repo';
 import type { IngestionService } from './acquisition/ingestion.service';
+import type { HouseholdActivityService } from './household-activity.service';
 import type { LibraryService, SyncPullPayload } from './library.service';
 
 export interface SyncPushOpOutcome {
@@ -28,6 +29,7 @@ export class SyncService {
   private readonly readingRepo: ReadingRepository;
   private readonly ingestionService: IngestionService;
   private readonly libraryService: LibraryService;
+  private readonly activityService?: HouseholdActivityService;
 
   constructor(deps: {
     catalogRepo: CatalogRepository;
@@ -36,6 +38,7 @@ export class SyncService {
     readingRepo: ReadingRepository;
     ingestionService: IngestionService;
     libraryService: LibraryService;
+    activityService?: HouseholdActivityService;
   }) {
     this.catalogRepo = deps.catalogRepo;
     this.libraryRepo = deps.libraryRepo;
@@ -43,6 +46,7 @@ export class SyncService {
     this.readingRepo = deps.readingRepo;
     this.ingestionService = deps.ingestionService;
     this.libraryService = deps.libraryService;
+    this.activityService = deps.activityService;
   }
 
   /**
@@ -61,7 +65,8 @@ export class SyncService {
     for (const op of ordered) {
       try {
         if (op.op === 'SET_STATUS') {
-          if (!this.catalogRepo.findAccessibleBookById(op.bookId, input.libraryId)) {
+          const bookRow = this.catalogRepo.findAccessibleBookById(op.bookId, input.libraryId);
+          if (!bookRow) {
             results.push({ id: op.id, applied: false, reason: 'book_not_found' });
             continue;
           }
@@ -72,13 +77,32 @@ export class SyncService {
             wishedByUserId: op.status === 'wish' ? input.userId : null,
             timestamp: op.timestamp
           });
+          if (res.applied) {
+            this.activityService?.record({
+              libraryId: input.libraryId,
+              actorUserId: input.userId,
+              actionType:
+                op.status === 'owned'
+                  ? 'book_added_owned'
+                  : op.status === 'wish'
+                    ? 'book_added_wish'
+                    : 'book_removed',
+              category: 'books',
+              targetType: 'book',
+              targetId: bookRow.id,
+              targetLabel: bookRow.title,
+              details: { offlineSync: true },
+              now: op.timestamp
+            });
+          }
           results.push({
             id: op.id,
             applied: res.applied,
             reason: res.applied ? undefined : 'stale_timestamp_lww'
           });
         } else if (op.op === 'LEND') {
-          if (!this.catalogRepo.findAccessibleBookById(op.bookId, input.libraryId)) {
+          const bookRow = this.catalogRepo.findAccessibleBookById(op.bookId, input.libraryId);
+          if (!bookRow) {
             results.push({ id: op.id, applied: false, reason: 'book_not_found' });
             continue;
           }
@@ -93,10 +117,22 @@ export class SyncService {
               borrowerName: op.borrowerName,
               now: op.timestamp
             });
+            this.activityService?.record({
+              libraryId: input.libraryId,
+              actorUserId: input.userId,
+              actionType: 'loan_created',
+              category: 'loans',
+              targetType: 'book',
+              targetId: bookRow.id,
+              targetLabel: bookRow.title,
+              details: { count: 1, borrowerName: op.borrowerName, offlineSync: true },
+              now: op.timestamp
+            });
             results.push({ id: op.id, applied: true });
           }
         } else if (op.op === 'RETURN') {
-          if (!this.catalogRepo.findAccessibleBookById(op.bookId, input.libraryId)) {
+          const bookRow = this.catalogRepo.findAccessibleBookById(op.bookId, input.libraryId);
+          if (!bookRow) {
             results.push({ id: op.id, applied: false, reason: 'book_not_found' });
             continue;
           }
@@ -104,7 +140,25 @@ export class SyncService {
           if (latest && latest.updated_at > op.timestamp) {
             results.push({ id: op.id, applied: false, reason: 'stale_timestamp_lww' });
           } else {
+            const activeLoan = this.loanRepo.findActiveLoanByBook(input.libraryId, op.bookId);
             const changed = this.loanRepo.markReturnedByBook(input.libraryId, op.bookId, op.timestamp);
+            if (changed) {
+              this.activityService?.record({
+                libraryId: input.libraryId,
+                actorUserId: input.userId,
+                actionType: 'loan_returned',
+                category: 'loans',
+                targetType: 'book',
+                targetId: bookRow.id,
+                targetLabel: bookRow.title,
+                details: {
+                  count: 1,
+                  ...(activeLoan?.borrower_name ? { borrowerName: activeLoan.borrower_name } : {}),
+                  offlineSync: true
+                },
+                now: op.timestamp
+              });
+            }
             results.push({
               id: op.id,
               applied: changed,

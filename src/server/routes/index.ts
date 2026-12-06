@@ -28,6 +28,7 @@ import type { StatsExportService } from '../services/stats-export.service';
 import type { CollectionImportService } from '../services/collection-import.service';
 import type { AdminService } from '../services/admin.service';
 import type { CollectiveService } from '../services/collective.service';
+import type { HouseholdActivityService } from '../services/household-activity.service';
 import type { ContactService } from '../services/contact.service';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
 import {
@@ -77,6 +78,7 @@ export interface ApiRouterDeps {
   collectionImportService: CollectionImportService;
   adminService: AdminService;
   collectiveService?: CollectiveService;
+  householdActivityService?: HouseholdActivityService;
   contactService: ContactService;
   securityMonitor?: SecurityMonitorService;
   rateLimitEnabled?: boolean;
@@ -124,7 +126,8 @@ export function createApiRouter(deps: ApiRouterDeps) {
     '/me',
     createProfileRoutes(deps.authService, deps.statsExportService, deps.collectionImportService, {
       rateLimitEnabled: deps.rateLimitEnabled,
-      securityMonitor: deps.securityMonitor
+      securityMonitor: deps.securityMonitor,
+      householdActivityService: deps.householdActivityService
     })
   );
   api.route(

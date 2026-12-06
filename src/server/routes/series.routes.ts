@@ -77,7 +77,7 @@ export function createSeriesRoutes(deps: {
     const auth = c.get('auth')!;
     const seriesId = c.req.param('seriesId');
     const { bookIds } = c.req.valid('json');
-    const result = deps.seriesManagementService.excludeBooksFromSeries(auth.libraryId, seriesId, bookIds);
+    const result = deps.seriesManagementService.excludeBooksFromSeries(auth.libraryId, seriesId, bookIds, auth.userId);
     return c.json({ ok: true, ...result });
   });
 

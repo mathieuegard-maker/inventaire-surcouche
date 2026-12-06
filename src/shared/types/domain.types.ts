@@ -1158,3 +1158,62 @@ export interface AdminPromoteOverridesReport {
   skippedNoFactualDiffCount: number;
   samples: AdminPromoteOverrideItemPreview[];
 }
+
+// ==================== JOURNAL D'ACTIVITÉ DU FOYER ====================
+
+export type HouseholdActivityCategory = 'books' | 'loans' | 'series' | 'household';
+
+export type HouseholdActivityTargetType = 'book' | 'series' | 'library' | 'member' | 'batch';
+
+export type HouseholdActivityActionType =
+  | 'book_added_owned'
+  | 'book_added_wish'
+  | 'book_removed'
+  | 'book_created_manual'
+  | 'book_edited'
+  | 'book_overrides_reset'
+  | 'book_replaced'
+  | 'book_merged'
+  | 'books_batch_status'
+  | 'books_batch_genres'
+  | 'photo_committed'
+  | 'voice_committed'
+  | 'series_batch_committed'
+  | 'collection_imported'
+  | 'loan_created'
+  | 'loan_returned'
+  | 'series_attached'
+  | 'series_excluded'
+  | 'series_merged'
+  | 'integral_created'
+  | 'series_covers_applied'
+  | 'member_joined'
+  | 'member_detached'
+  | 'invite_code_regenerated'
+  | 'detach_policy_updated';
+
+export interface HouseholdActivityEventView {
+  id: string;
+  actorUserId: string | null;
+  actorUsername: string;
+  actionType: HouseholdActivityActionType;
+  category: HouseholdActivityCategory;
+  targetType: HouseholdActivityTargetType;
+  targetId: string | null;
+  targetLabel: string | null;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface HouseholdActivityMemberFilter {
+  userId: string;
+  username: string;
+}
+
+export interface HouseholdActivityResponse {
+  ok: true;
+  events: HouseholdActivityEventView[];
+  total: number;
+  hasMore: boolean;
+  members: HouseholdActivityMemberFilter[];
+}

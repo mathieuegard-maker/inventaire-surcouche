@@ -85,13 +85,17 @@ export async function registerTestUser(
     })
   });
   const body = (await res.json()) as {
+    profile?: {
+      user?: { id: string };
+      library?: { id: string };
+    };
     user?: { id: string };
     library?: { id: string };
   };
   return {
     status: res.status,
     cookie: extractSessionCookie(res),
-    userId: body.user?.id ?? '',
-    libraryId: body.library?.id ?? ''
+    userId: body.profile?.user?.id ?? body.user?.id ?? '',
+    libraryId: body.profile?.library?.id ?? body.library?.id ?? ''
   };
 }

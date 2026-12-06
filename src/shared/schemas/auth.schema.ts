@@ -111,3 +111,12 @@ export const importAiRescueSchema = z.object({
   retryAlreadyTried: z.boolean().optional().default(false),
   maxItems: z.number().int().min(1).max(150).optional()
 });
+
+export const householdActivityCategorySchema = z.enum(['books', 'loans', 'series', 'household']);
+
+export const householdActivityQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).optional().default(40),
+  offset: z.coerce.number().int().min(0).max(1000).optional().default(0),
+  actorUserId: z.string().trim().min(1).max(80).optional(),
+  category: householdActivityCategorySchema.optional()
+});

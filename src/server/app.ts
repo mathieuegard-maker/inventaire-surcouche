@@ -32,6 +32,7 @@ import { ContactRepository } from './repositories/contact.repo';
 import { SecurityRepository } from './repositories/security.repo';
 import { ManualBookMatchRepository } from './repositories/manual-match.repo';
 import { CollectiveRepository } from './repositories/collective.repo';
+import { HouseholdActivityRepository } from './repositories/household-activity.repo';
 import { AuthService } from './services/auth.service';
 import { CoverService } from './services/cover.service';
 import { CollectionGuardService } from './services/acquisition/collection-guard.service';
@@ -59,6 +60,7 @@ import { StatsExportService } from './services/stats-export.service';
 import { CollectionImportService } from './services/collection-import.service';
 import { AdminService } from './services/admin.service';
 import { CollectiveService } from './services/collective.service';
+import { HouseholdActivityService } from './services/household-activity.service';
 import { ContactService } from './services/contact.service';
 import { SecurityMonitorService } from './services/security-monitor.service';
 import { BackgroundWorker } from './workers/background-worker';
@@ -143,6 +145,7 @@ export function createApp(options: CreateAppOptions) {
   const securityRepo = new SecurityRepository(options.db);
   const manualMatchRepo = new ManualBookMatchRepository(options.db);
   const collectiveRepo = new CollectiveRepository(options.db);
+  const householdActivityRepo = new HouseholdActivityRepository(options.db);
 
   // Référence différée vers securityMonitor (instancié après notificationService) et déconnexion SSE au ban (BB-07)
   let securityMonitorRef: SecurityMonitorService | null = null;
@@ -272,6 +275,11 @@ export function createApp(options: CreateAppOptions) {
   const seriesGraphService = new SeriesGraphService({ catalogRepo, connectors, coverService });
 
   const worker = new BackgroundWorker({ jobRepo, logRepo });
+  const householdActivityService = new HouseholdActivityService({
+    activityRepo: householdActivityRepo,
+    userRepo,
+    libraryRepo
+  });
 
   const ingestionService = new IngestionService({
     catalogRepo,
@@ -284,11 +292,17 @@ export function createApp(options: CreateAppOptions) {
     coverService,
     bookIdentifier,
     connectors,
+    activityService: householdActivityService,
     onJobEnqueued: () => worker.nudge(),
     onJobChanged: (row) => worker.notifyJobRow(row)
   });
 
-  const loanService = new LoanService({ loanRepo, libraryRepo, catalogRepo });
+  const loanService = new LoanService({
+    loanRepo,
+    libraryRepo,
+    catalogRepo,
+    activityService: householdActivityService
+  });
   const readingService = new ReadingService({ readingRepo, catalogRepo });
   const collectiveService = new CollectiveService({
     db: options.db,
@@ -314,6 +328,7 @@ export function createApp(options: CreateAppOptions) {
     coverService,
     loanService,
     collectiveService,
+    activityService: householdActivityService,
     connectors,
     onJobEnqueued: () => worker.nudge()
   });
@@ -323,7 +338,8 @@ export function createApp(options: CreateAppOptions) {
     loanRepo,
     readingRepo,
     ingestionService,
-    libraryService
+    libraryService,
+    activityService: householdActivityService
   });
 
   const notificationService = new NotificationService({
@@ -374,6 +390,7 @@ export function createApp(options: CreateAppOptions) {
     connectors,
     jobRepo,
     collectiveService,
+    activityService: householdActivityService,
     onJobEnqueued: () => worker.nudge(),
     onJobChanged: (row) => worker.notifyJobRow(row)
   });
@@ -408,12 +425,13 @@ export function createApp(options: CreateAppOptions) {
     libraryService,
     bookIdentifier,
     textBookResolver,
+    activityService: householdActivityService,
     onJobChanged: (row) => worker.notifyJobRow(row),
     onNotifyUser: async ({ userId, title, body, url }) => {
       await notificationService.sendDirectPushToUser(userId, { title, body, url });
     },
     onCreateSeparateIntegral: async (input) => {
-      return seriesManagementService.createOrLinkIntegralForSeries(input);
+      return seriesManagementService.createOrLinkIntegralForSeries({ ...input, skipActivityLog: true });
     },
     onQuotaBypassAttempt: (info) => {
       securityMonitor.recordEvent({
@@ -449,6 +467,7 @@ export function createApp(options: CreateAppOptions) {
     seriesVolumeCommit,
     jobRepo,
     logRepo,
+    activityService: householdActivityService,
     onJobChanged: (row) => worker.notifyJobRow(row),
     onJobEnqueued: () => worker.nudge()
   });
@@ -470,6 +489,7 @@ export function createApp(options: CreateAppOptions) {
     seriesDiscovery,
     bookIdentifier,
     seriesVolumeCommit,
+    activityService: householdActivityService,
     onJobChanged: (row) => worker.notifyJobRow(row),
     onNotifyUser: async ({ userId, title, body, url }) => {
       await notificationService.sendDirectPushToUser(userId, { title, body, url });
@@ -485,6 +505,7 @@ export function createApp(options: CreateAppOptions) {
     ingestionService,
     bookIdentifier,
     connectors,
+    activityService: householdActivityService,
     onJobEnqueued: () => worker.nudge(),
     onJobChanged: (row) => worker.notifyJobRow(row)
   });
@@ -512,6 +533,7 @@ export function createApp(options: CreateAppOptions) {
     collectiveService,
     securityMonitor,
     securityRepo,
+    householdActivityService,
     onJobEnqueued: () => worker.nudge()
   });
 
@@ -521,7 +543,8 @@ export function createApp(options: CreateAppOptions) {
     libraryRepo,
     catalogRepo,
     loanRepo,
-    ingestionService
+    ingestionService,
+    activityService: householdActivityService
   });
 
   const statsExportService = new StatsExportService({ libraryService });
@@ -540,6 +563,7 @@ export function createApp(options: CreateAppOptions) {
     textBookResolver,
     libraryService,
     readingService,
+    activityService: householdActivityService,
     onJobEnqueued: () => worker.nudge(),
     onJobChanged: (row) => worker.notifyJobRow(row),
     onImportCompleted: async ({ userId, filename, certainCount, doubtCount, failedCount }) => {
@@ -778,6 +802,7 @@ export function createApp(options: CreateAppOptions) {
     collectionImportService,
     adminService,
     collectiveService,
+    householdActivityService,
     contactService,
     securityMonitor,
     rateLimitEnabled: options.rateLimitEnabled ?? options.config.nodeEnv !== 'test',
@@ -805,7 +830,7 @@ export function createApp(options: CreateAppOptions) {
 
   return {
     app,
-    repos: { userRepo, libraryRepo, catalogRepo, jobRepo, logRepo, loanRepo, readingRepo, notifRepo, socialRepo, adminRepo, contactRepo, securityRepo, collectiveRepo },
+    repos: { userRepo, libraryRepo, catalogRepo, jobRepo, logRepo, loanRepo, readingRepo, notifRepo, socialRepo, adminRepo, contactRepo, securityRepo, collectiveRepo, householdActivityRepo },
     services: {
       authService,
       coverService,
@@ -828,6 +853,7 @@ export function createApp(options: CreateAppOptions) {
       collectionImportService,
       adminService,
       collectiveService,
+      householdActivityService,
       contactService,
       securityMonitor
     },

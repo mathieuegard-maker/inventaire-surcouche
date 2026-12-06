@@ -74,6 +74,7 @@ import type { IngestionService } from './acquisition/ingestion.service';
 import type { TextBookResolverService } from './acquisition/text-book-resolver.service';
 import type { LibraryService } from './library.service';
 import type { ReadingService } from './reading.service';
+import type { HouseholdActivityService } from './household-activity.service';
 import { generateId } from '../utils/server-helpers.util';
 
 const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
@@ -262,6 +263,7 @@ export class CollectionImportService {
   private readonly textBookResolver: TextBookResolverService;
   private readonly libraryService: LibraryService;
   private readonly readingService: ReadingService;
+  private readonly activityService?: HouseholdActivityService;
   private readonly onJobEnqueued?: () => void;
   private readonly onJobChanged?: (job: BackgroundJobRow) => void;
   private readonly onImportCompleted?: (info: {
@@ -288,6 +290,7 @@ export class CollectionImportService {
     textBookResolver: TextBookResolverService;
     libraryService: LibraryService;
     readingService: ReadingService;
+    activityService?: HouseholdActivityService;
     onJobEnqueued?: () => void;
     onJobChanged?: (job: BackgroundJobRow) => void;
     onImportCompleted?: (info: {
@@ -313,6 +316,7 @@ export class CollectionImportService {
     this.textBookResolver = deps.textBookResolver;
     this.libraryService = deps.libraryService;
     this.readingService = deps.readingService;
+    this.activityService = deps.activityService;
     this.onJobEnqueued = deps.onJobEnqueued;
     this.onJobChanged = deps.onJobChanged;
     this.onImportCompleted = deps.onImportCompleted;
@@ -877,7 +881,8 @@ export class CollectionImportService {
               libraryId: payload.libraryId,
               userId: payload.userId,
               bookIds: [entry.bookId],
-              status: entry.targetStatus
+              status: entry.targetStatus,
+              skipActivityLog: true
             });
           }
           if (Object.keys(entry.overridesPatch).length > 0) {
@@ -1258,6 +1263,21 @@ export class CollectionImportService {
     // Publication atomique unique dans la bibliothèque du foyer (tout le lot ou les N déjà traités si `keep_processed`)
     publishStagedEntriesAtomically(result.stagedEntries ?? []);
     delete result.stagedEntries;
+
+    if (result.importedCount > 0) {
+      this.activityService?.record({
+        libraryId: payload.libraryId,
+        actorUserId: payload.userId,
+        actionType: 'collection_imported',
+        category: 'books',
+        targetType: 'batch',
+        targetLabel: result.filename,
+        details: {
+          count: result.importedCount,
+          status: payload.defaultStatus
+        }
+      });
+    }
 
     if (postCatchupCancel === 'keep_processed') {
       result.stoppedEarly = true;
@@ -2170,7 +2190,8 @@ export class CollectionImportService {
           libraryId: payload.libraryId,
           userId: payload.userId,
           bookIds: [resolvedBook.id],
-          status: targetStatus
+          status: targetStatus,
+          skipActivityLog: true
         });
       }
 

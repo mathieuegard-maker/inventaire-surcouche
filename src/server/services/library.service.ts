@@ -39,6 +39,7 @@ import type { ComparisonTableService } from './acquisition/comparison-table.serv
 import type { SeriesGraphService } from './acquisition/series-graph.service';
 import type { CoverService } from './cover.service';
 import type { CollectiveService } from './collective.service';
+import type { HouseholdActivityService } from './household-activity.service';
 import { mapLoanRowToView, type LoanContactSuggestion, type LoanService } from './loan.service';
 import { AppError } from '../middleware/error.middleware';
 import { parseJsonStringArray, parseOverrides } from '../utils/server-helpers.util';
@@ -92,6 +93,7 @@ export class LibraryService {
   private readonly coverService: CoverService;
   private readonly loanService: LoanService;
   private readonly collectiveService?: CollectiveService;
+  private readonly activityService?: HouseholdActivityService;
   private readonly connectors?: BibliographicConnectors;
   private readonly onJobEnqueued?: () => void;
 
@@ -109,6 +111,7 @@ export class LibraryService {
     coverService: CoverService;
     loanService: LoanService;
     collectiveService?: CollectiveService;
+    activityService?: HouseholdActivityService;
     connectors?: BibliographicConnectors;
     onJobEnqueued?: () => void;
   }) {
@@ -125,6 +128,7 @@ export class LibraryService {
     this.coverService = deps.coverService;
     this.loanService = deps.loanService;
     this.collectiveService = deps.collectiveService;
+    this.activityService = deps.activityService;
     this.connectors = deps.connectors;
     this.onJobEnqueued = deps.onJobEnqueued;
   }
@@ -416,6 +420,7 @@ export class LibraryService {
     status: OwnershipStatus;
     lentDecisions?: Record<string, 'keep' | 'return_and_delete'>;
     now?: string;
+    skipActivityLog?: boolean;
   }): BatchStatusResult {
     const now = input.now ?? new Date().toISOString();
     const updatedIds: string[] = [];
@@ -467,6 +472,46 @@ export class LibraryService {
       }
     });
 
+    if (!input.skipActivityLog) {
+      const affectedIds = input.status === 'none' ? deletedIds : updatedIds;
+      if (affectedIds.length === 1) {
+        const bookRow = this.catalogRepo.findAccessibleBookById(affectedIds[0], input.libraryId);
+        this.activityService?.record({
+          libraryId: input.libraryId,
+          actorUserId: input.userId,
+          actionType:
+            input.status === 'owned'
+              ? 'book_added_owned'
+              : input.status === 'wish'
+                ? 'book_added_wish'
+                : 'book_removed',
+          category: 'books',
+          targetType: 'book',
+          targetId: affectedIds[0],
+          targetLabel: bookRow?.title ?? null,
+          details: returnedAndDeletedIds.length > 0 ? { returnedLoan: true } : {},
+          now
+        });
+      } else if (affectedIds.length > 1) {
+        const firstBook = this.catalogRepo.findAccessibleBookById(affectedIds[0], input.libraryId);
+        this.activityService?.record({
+          libraryId: input.libraryId,
+          actorUserId: input.userId,
+          actionType: 'books_batch_status',
+          category: 'books',
+          targetType: 'batch',
+          targetId: null,
+          targetLabel: firstBook?.title ?? null,
+          details: {
+            count: affectedIds.length,
+            status: input.status,
+            ...(returnedAndDeletedIds.length > 0 ? { returnedLoansCount: returnedAndDeletedIds.length } : {})
+          },
+          now
+        });
+      }
+    }
+
     return { updatedIds, deletedIds, keptLentIds, returnedAndDeletedIds };
   }
 
@@ -477,6 +522,7 @@ export class LibraryService {
    */
   applyBatchGenres(input: {
     libraryId: string;
+    userId?: string;
     bookIds?: string[];
     seriesIds?: string[];
     mainCategory?: BookMainCategory;
@@ -526,6 +572,8 @@ export class LibraryService {
     }
 
     let updatedCount = 0;
+    let firstBookId: string | null = null;
+    let firstBookTitle: string | null = null;
 
     this.db.transaction(() => {
       for (const bookId of targetBookIds) {
@@ -564,9 +612,31 @@ export class LibraryService {
         };
 
         this.libraryRepo.setLibraryBookOverrides(input.libraryId, bookId, nextOverrides, now);
+        if (!firstBookId) {
+          firstBookId = bookRow.id;
+          firstBookTitle = overrides.title ?? bookRow.title;
+        }
         updatedCount++;
       }
     });
+
+    if (updatedCount > 0) {
+      this.activityService?.record({
+        libraryId: input.libraryId,
+        actorUserId: input.userId ?? null,
+        actionType: 'books_batch_genres',
+        category: 'books',
+        targetType: updatedCount === 1 ? 'book' : 'batch',
+        targetId: updatedCount === 1 ? firstBookId : null,
+        targetLabel: firstBookTitle,
+        details: {
+          count: updatedCount,
+          ...(input.mainCategory ? { mainCategory: input.mainCategory } : {}),
+          ...(rawIncoming.length > 0 ? { genresCount: rawIncoming.length } : {})
+        },
+        now
+      });
+    }
 
     return { updatedCount };
   }
@@ -844,7 +914,7 @@ export class LibraryService {
     userId: string,
     bookId: string,
     patch: LibraryBookOverrides & { propagateGenresToSeries?: boolean; propagateToCentral?: boolean },
-    options?: { skipIntegralCoverage?: boolean; isAdmin?: boolean }
+    options?: { skipIntegralCoverage?: boolean; isAdmin?: boolean; skipActivityLog?: boolean }
   ): BookView {
     const bookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
     if (!bookRow) {
@@ -944,7 +1014,26 @@ export class LibraryService {
     });
 
     const refreshedBookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId) ?? bookRow;
-    return this.enrichSingleBookView(libraryId, userId, refreshedBookRow, options);
+    const view = this.enrichSingleBookView(libraryId, userId, refreshedBookRow, options);
+    if (!options?.skipActivityLog) {
+      const changedFields = Object.keys(fields).filter(
+        (key) => fields[key as keyof typeof fields] !== undefined
+      );
+      if (changedFields.length > 0) {
+        this.activityService?.record({
+          libraryId,
+          actorUserId: userId,
+          actionType: 'book_edited',
+          category: 'books',
+          targetType: 'book',
+          targetId: view.id,
+          targetLabel: view.title,
+          details: { fields: changedFields },
+          now
+        });
+      }
+    }
+    return view;
   }
 
   /**
@@ -957,6 +1046,16 @@ export class LibraryService {
     }
     const now = new Date().toISOString();
     this.libraryRepo.setLibraryBookOverrides(libraryId, bookId, {}, now);
+    this.activityService?.record({
+      libraryId,
+      actorUserId: userId,
+      actionType: 'book_overrides_reset',
+      category: 'books',
+      targetType: 'book',
+      targetId: bookRow.id,
+      targetLabel: bookRow.title,
+      now
+    });
     return this.enrichSingleBookView(libraryId, userId, bookRow);
   }
 
@@ -1420,6 +1519,17 @@ export class LibraryService {
     }
 
     const detail = this.getBookDetail(input.libraryId, input.userId, savedBookId);
+    this.activityService?.record({
+      libraryId: input.libraryId,
+      actorUserId: input.userId,
+      actionType: 'book_created_manual',
+      category: 'books',
+      targetType: 'book',
+      targetId: detail.book.id,
+      targetLabel: detail.book.title,
+      details: { status: input.ownershipStatus },
+      now
+    });
     return { book: detail.book, enqueuedSeriesExpandJobId };
   }
 
@@ -1468,7 +1578,8 @@ export class LibraryService {
         channel: 'manual_isbn',
         action: targetStatus,
         userId: input.userId,
-        libraryId: input.libraryId
+        libraryId: input.libraryId,
+        skipActivityLog: true
       });
       newBook = resolved.results[0]?.book ?? null;
     } catch (err) {
@@ -1527,10 +1638,22 @@ export class LibraryService {
 
     // Appliquer les éventuelles surcharges Couche 3 choisies par l'utilisateur lors de la comparaison/fusion
     if (input.overrides && Object.keys(input.overrides).length > 0) {
-      this.updateBookOverrides(input.libraryId, input.userId, newBook.id, input.overrides);
+      this.updateBookOverrides(input.libraryId, input.userId, newBook.id, input.overrides, {
+        skipActivityLog: true
+      });
     }
 
     const detail = this.getBookDetail(input.libraryId, input.userId, newBook.id);
+    this.activityService?.record({
+      libraryId: input.libraryId,
+      actorUserId: input.userId,
+      actionType: 'book_replaced',
+      category: 'books',
+      targetType: 'book',
+      targetId: detail.book.id,
+      targetLabel: detail.book.title,
+      details: { previousTitle: oldBook.title }
+    });
     return { oldBookId: input.oldBookId, book: detail.book };
   }
 
@@ -1719,7 +1842,9 @@ export class LibraryService {
     });
 
     if (input.overrides && Object.keys(input.overrides).length > 0) {
-      this.updateBookOverrides(input.libraryId, input.userId, keepBookId, input.overrides);
+      this.updateBookOverrides(input.libraryId, input.userId, keepBookId, input.overrides, {
+        skipActivityLog: true
+      });
     }
 
     // Signal collectif passif pour les doublons publics (toujours soumis au digeste Admin, jamais auto)
@@ -1735,6 +1860,17 @@ export class LibraryService {
     }
 
     const detail = this.getBookDetail(input.libraryId, input.userId, keepBookId);
+    this.activityService?.record({
+      libraryId: input.libraryId,
+      actorUserId: input.userId,
+      actionType: 'book_merged',
+      category: 'books',
+      targetType: 'book',
+      targetId: detail.book.id,
+      targetLabel: detail.book.title,
+      details: { droppedTitle: dropBook.title },
+      now
+    });
     return { keepBookId, dropBookId, book: detail.book };
   }
 }

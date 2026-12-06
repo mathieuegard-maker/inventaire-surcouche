@@ -9,6 +9,7 @@ import type { LoanRepository } from '../repositories/loan.repo';
 import type { SocialRepository } from '../repositories/social.repo';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { AuthSessionContext } from './auth.service';
+import type { HouseholdActivityService } from './household-activity.service';
 import type { FamilyDetachPolicy } from '../../shared/types/domain.types';
 import { AppError } from '../middleware/error.middleware';
 
@@ -119,6 +120,7 @@ export class SocialService {
   private readonly catalogRepo: CatalogRepository;
   private readonly loanRepo: LoanRepository;
   private readonly ingestionService: IngestionService;
+  private readonly activityService?: HouseholdActivityService;
 
   constructor(deps: {
     db: DatabaseAdapter;
@@ -127,6 +129,7 @@ export class SocialService {
     catalogRepo: CatalogRepository;
     loanRepo: LoanRepository;
     ingestionService: IngestionService;
+    activityService?: HouseholdActivityService;
   }) {
     this.db = deps.db;
     this.socialRepo = deps.socialRepo;
@@ -134,6 +137,7 @@ export class SocialService {
     this.catalogRepo = deps.catalogRepo;
     this.loanRepo = deps.loanRepo;
     this.ingestionService = deps.ingestionService;
+    this.activityService = deps.activityService;
   }
 
   /**
@@ -153,12 +157,14 @@ export class SocialService {
     }
 
     const now = new Date().toISOString();
+    let leftSharedLibraryId: string | null = null;
     this.db.transaction(() => {
       if (currentLib) {
         const otherMembers = this.libraryRepo.listMembers(currentLib.id).filter((m) => m.user_id !== userId);
         if (otherMembers.length === 0) {
           this.libraryRepo.deleteLibrary(currentLib.id);
         } else {
+          leftSharedLibraryId = currentLib.id;
           if (currentLib.owner_user_id === userId) {
             this.libraryRepo.transferOwnership(currentLib.id, otherMembers[0].user_id, now);
           }
@@ -166,6 +172,30 @@ export class SocialService {
         }
       }
       this.libraryRepo.addMember(targetLib.id, userId, 'member', now);
+    });
+
+    if (leftSharedLibraryId) {
+      this.activityService?.record({
+        libraryId: leftSharedLibraryId,
+        actorUserId: userId,
+        actionType: 'member_detached',
+        category: 'household',
+        targetType: 'member',
+        targetId: userId,
+        details: { selfDetached: true },
+        now
+      });
+    }
+    this.activityService?.record({
+      libraryId: targetLib.id,
+      actorUserId: userId,
+      actionType: 'member_joined',
+      category: 'household',
+      targetType: 'member',
+      targetId: userId,
+      targetLabel: targetLib.name,
+      details: { libraryName: targetLib.name },
+      now
     });
 
     return { targetLibraryId: targetLib.id, targetLibraryName: targetLib.name };
@@ -190,7 +220,19 @@ export class SocialService {
         'Seul le propriétaire du foyer peut modifier la règle de départ.'
       );
     }
-    this.libraryRepo.updateDetachPolicy(libraryId, detachPolicy, new Date().toISOString());
+    const now = new Date().toISOString();
+    this.libraryRepo.updateDetachPolicy(libraryId, detachPolicy, now);
+    this.activityService?.record({
+      libraryId,
+      actorUserId,
+      actionType: 'detach_policy_updated',
+      category: 'household',
+      targetType: 'library',
+      targetId: libraryId,
+      targetLabel: lib.name,
+      details: { detachPolicy },
+      now
+    });
     return { detachPolicy };
   }
 
@@ -462,6 +504,22 @@ export class SocialService {
       }
     });
 
+    this.activityService?.record({
+      libraryId: lib.id,
+      actorUserId: input.actorUserId,
+      actionType: 'member_detached',
+      category: 'household',
+      targetType: 'member',
+      targetId: resolvedTargetId,
+      targetLabel: targetUsername,
+      details: {
+        selfDetached: isSelfDetach,
+        mode: input.mode,
+        transferredCount: transferredOwnedCount + transferredWishCount
+      },
+      now
+    });
+
     return {
       newLibraryId,
       newLibraryName: finalNewLibraryName,
@@ -497,10 +555,32 @@ export class SocialService {
     if (tokenType === 'family') {
       const newCode = generateShareCode('FAM');
       this.socialRepo.updateFamilyInviteCode(libraryId, newCode, now);
+      this.activityService?.record({
+        libraryId,
+        actorUserId,
+        actionType: 'invite_code_regenerated',
+        category: 'household',
+        targetType: 'library',
+        targetId: libraryId,
+        targetLabel: lib.name,
+        details: { tokenType: 'family' },
+        now
+      });
       return { newCode };
     }
     const newCode = generateShareCode('PUB');
     this.socialRepo.updateFriendShareToken(libraryId, newCode, now);
+    this.activityService?.record({
+      libraryId,
+      actorUserId,
+      actionType: 'invite_code_regenerated',
+      category: 'household',
+      targetType: 'library',
+      targetId: libraryId,
+      targetLabel: lib.name,
+      details: { tokenType: 'friend' },
+      now
+    });
     return { newCode };
   }
 

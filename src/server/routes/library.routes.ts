@@ -40,6 +40,7 @@ export function createLibraryRoutes(deps: {
     const body = c.req.valid('json');
     const result = deps.libraryService.applyBatchGenres({
       libraryId: auth.libraryId,
+      userId: auth.userId,
       bookIds: body.bookIds,
       seriesIds: body.seriesIds,
       mainCategory: body.mainCategory,

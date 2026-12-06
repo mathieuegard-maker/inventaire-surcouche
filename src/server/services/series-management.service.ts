@@ -31,6 +31,7 @@ import type { ComparisonTableService } from './acquisition/comparison-table.serv
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { SeriesExpansionReport, SeriesGraphService } from './acquisition/series-graph.service';
 import type { CollectiveService } from './collective.service';
+import type { HouseholdActivityService } from './household-activity.service';
 import { mapLoanRowToView } from './loan.service';
 import { AppError } from '../middleware/error.middleware';
 import type { BackgroundJobRow, JobRepository } from '../repositories/job.repo';
@@ -84,6 +85,7 @@ export class SeriesManagementService {
   private readonly connectors?: BibliographicConnectors;
   private readonly jobRepo?: JobRepository;
   private readonly collectiveService?: CollectiveService;
+  private readonly activityService?: HouseholdActivityService;
   private readonly onJobEnqueued?: () => void;
   private readonly onJobChanged?: (row: BackgroundJobRow | null) => void;
 
@@ -100,6 +102,7 @@ export class SeriesManagementService {
     connectors?: BibliographicConnectors;
     jobRepo?: JobRepository;
     collectiveService?: CollectiveService;
+    activityService?: HouseholdActivityService;
     onJobEnqueued?: () => void;
     onJobChanged?: (row: BackgroundJobRow | null) => void;
   }) {
@@ -115,6 +118,7 @@ export class SeriesManagementService {
     this.connectors = deps.connectors;
     this.jobRepo = deps.jobRepo;
     this.collectiveService = deps.collectiveService;
+    this.activityService = deps.activityService;
     this.onJobEnqueued = deps.onJobEnqueued;
     this.onJobChanged = deps.onJobChanged;
   }
@@ -398,6 +402,7 @@ export class SeriesManagementService {
     title?: string;
     isbn13?: string;
     ownershipStatus?: 'owned' | 'wish' | 'none';
+    skipActivityLog?: boolean;
   }): Promise<{ book: BookView; matchedExisting: boolean; matchedBnfIsbn: string | null }> {
     const series = this.catalogRepo.findSeriesById(input.seriesId);
     if (!series) {
@@ -535,6 +540,23 @@ export class SeriesManagementService {
     );
 
     const view = this.ingestionService.buildMergedBookView(targetBook, updatedLib);
+    if (!input.skipActivityLog) {
+      this.activityService?.record({
+        libraryId: input.libraryId,
+        actorUserId: input.userId,
+        actionType: 'integral_created',
+        category: 'series',
+        targetType: 'book',
+        targetId: view.id,
+        targetLabel: view.title,
+        details: {
+          seriesId: series.id,
+          seriesName: series.canonical_name,
+          includedVolumes: vols
+        },
+        now
+      });
+    }
     return { book: view, matchedExisting, matchedBnfIsbn };
   }
 
@@ -737,6 +759,20 @@ export class SeriesManagementService {
         targetId: input.mergeEntireSourceSeriesId,
         actionType: 'merge_series',
         payload: { sourceSeriesId: input.mergeEntireSourceSeriesId, targetSeriesId: targetId }
+      });
+    }
+
+    if (updatedCount > 0) {
+      this.activityService?.record({
+        libraryId: input.libraryId,
+        actorUserId: input.userId,
+        actionType: 'series_attached',
+        category: 'series',
+        targetType: 'series',
+        targetId,
+        targetLabel: targetSeries.canonical_name,
+        details: { count: updatedCount },
+        now
       });
     }
 
@@ -1051,6 +1087,23 @@ export class SeriesManagementService {
       });
     }
 
+    if (uniqueSourceIds.length > 0 || movedBooksCount > 0) {
+      this.activityService?.record({
+        libraryId: input.libraryId,
+        actorUserId: input.userId,
+        actionType: 'series_merged',
+        category: 'series',
+        targetType: 'series',
+        targetId,
+        targetLabel: targetName,
+        details: {
+          mergedSeriesCount: uniqueSourceIds.length,
+          movedBooksCount
+        },
+        now
+      });
+    }
+
     return {
       targetSeriesId: targetId,
       targetSeriesName: targetName,
@@ -1062,7 +1115,12 @@ export class SeriesManagementService {
   /**
    * Exclut un ou plusieurs tomes d'une série pour ce foyer (Couche 3 `hiddenSeriesIds`).
    */
-  excludeBooksFromSeries(libraryId: string, seriesId: string, bookIds: string[]): { excludedCount: number } {
+  excludeBooksFromSeries(
+    libraryId: string,
+    seriesId: string,
+    bookIds: string[],
+    userId?: string
+  ): { excludedCount: number } {
     const now = new Date().toISOString();
     let excludedCount = 0;
 
@@ -1083,6 +1141,21 @@ export class SeriesManagementService {
         excludedCount++;
       }
     });
+
+    if (excludedCount > 0) {
+      const seriesRow = this.catalogRepo.findSeriesById(seriesId);
+      this.activityService?.record({
+        libraryId,
+        actorUserId: userId ?? null,
+        actionType: 'series_excluded',
+        category: 'series',
+        targetType: 'series',
+        targetId: seriesId,
+        targetLabel: seriesRow?.canonical_name ?? null,
+        details: { count: excludedCount },
+        now
+      });
+    }
 
     return { excludedCount };
   }

@@ -29,6 +29,7 @@ import type { LibraryBookRow, LibraryRepository } from '../repositories/library.
 import type { BookIdentifierService } from './acquisition/book-identifier.service';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { CoverService } from './cover.service';
+import type { HouseholdActivityService } from './household-activity.service';
 import { parseJsonStringArray, parseOverrides } from '../utils/server-helpers.util';
 
 export interface SeriesApplyEditionJobReport {
@@ -84,6 +85,7 @@ export class SeriesCoverEditionService {
   private readonly ingestionService: IngestionService;
   private readonly bookIdentifier?: BookIdentifierService;
   private readonly connectors?: BibliographicConnectors;
+  private readonly activityService?: HouseholdActivityService;
   private readonly onJobEnqueued?: () => void;
   private readonly onJobChanged?: (row: BackgroundJobRow | null) => void;
 
@@ -96,6 +98,7 @@ export class SeriesCoverEditionService {
     ingestionService: IngestionService;
     bookIdentifier?: BookIdentifierService;
     connectors?: BibliographicConnectors;
+    activityService?: HouseholdActivityService;
     onJobEnqueued?: () => void;
     onJobChanged?: (row: BackgroundJobRow | null) => void;
   }) {
@@ -107,6 +110,7 @@ export class SeriesCoverEditionService {
     this.ingestionService = deps.ingestionService;
     this.bookIdentifier = deps.bookIdentifier;
     this.connectors = deps.connectors;
+    this.activityService = deps.activityService;
     this.onJobEnqueued = deps.onJobEnqueued;
     this.onJobChanged = deps.onJobChanged;
   }
@@ -430,6 +434,23 @@ export class SeriesCoverEditionService {
     if (backgroundJobId) {
       this.onJobChanged?.(this.jobRepo.findJobById(backgroundJobId));
       this.onJobEnqueued?.();
+    }
+
+    if (appliedBookIds.length > 0) {
+      this.activityService?.record({
+        libraryId: input.libraryId,
+        actorUserId: input.userId,
+        actionType: 'series_covers_applied',
+        category: 'series',
+        targetType: 'series',
+        targetId: series.id,
+        targetLabel: series.canonical_name,
+        details: {
+          count: appliedBookIds.length,
+          ...(targetLineage?.label ? { editionLabel: targetLineage.label } : {})
+        },
+        now
+      });
     }
 
     return {
