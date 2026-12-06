@@ -121,6 +121,7 @@ export class SocialService {
   private readonly loanRepo: LoanRepository;
   private readonly ingestionService: IngestionService;
   private readonly activityService?: HouseholdActivityService;
+  private readonly onMembershipChanged?: (userId: string) => void;
 
   constructor(deps: {
     db: DatabaseAdapter;
@@ -130,6 +131,7 @@ export class SocialService {
     loanRepo: LoanRepository;
     ingestionService: IngestionService;
     activityService?: HouseholdActivityService;
+    onMembershipChanged?: (userId: string) => void;
   }) {
     this.db = deps.db;
     this.socialRepo = deps.socialRepo;
@@ -138,6 +140,7 @@ export class SocialService {
     this.loanRepo = deps.loanRepo;
     this.ingestionService = deps.ingestionService;
     this.activityService = deps.activityService;
+    this.onMembershipChanged = deps.onMembershipChanged;
   }
 
   /**
@@ -197,6 +200,8 @@ export class SocialService {
       details: { libraryName: targetLib.name },
       now
     });
+
+    this.onMembershipChanged?.(userId);
 
     return { targetLibraryId: targetLib.id, targetLibraryName: targetLib.name };
   }
@@ -520,6 +525,8 @@ export class SocialService {
       now
     });
 
+    this.onMembershipChanged?.(resolvedTargetId);
+
     return {
       newLibraryId,
       newLibraryName: finalNewLibraryName,
@@ -569,7 +576,11 @@ export class SocialService {
       return { newCode };
     }
     const newCode = generateShareCode('PUB');
-    this.socialRepo.updateFriendShareToken(libraryId, newCode, now);
+    this.db.transaction(() => {
+      this.socialRepo.updateFriendShareToken(libraryId, newCode, now);
+      // Révocation effective de l'ancien lien : coupe l'accès de tous les anciens amis (actifs ou retirés)
+      this.socialRepo.revokeAllIncomingFriendConnections(libraryId);
+    });
     this.activityService?.record({
       libraryId,
       actorUserId,
@@ -602,7 +613,8 @@ export class SocialService {
       libraryId: row.target_library_id,
       libraryName: row.library_name,
       ownerUsername: row.owner_username,
-      shareToken: row.friend_share_token,
+      // Ne divulgue jamais le jeton live pour un ami retiré
+      shareToken: '',
       connectedAt: row.connected_at,
       deletedAt: row.deleted_at,
       ownedCount: Number(row.owned_count ?? 0),

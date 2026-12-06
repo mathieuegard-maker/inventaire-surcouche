@@ -47,6 +47,7 @@ export interface SeriesRow {
   known_volumes_count: number;
   locked_fields_json: string;
   last_checked_at: string | null;
+  private_library_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -370,25 +371,57 @@ export class CatalogRepository {
     return out;
   }
 
-  findSeriesByKeyAndSignature(normalizedKey: string, editionSignature: string): SeriesRow | null {
+  findSeriesByKeyAndSignature(
+    normalizedKey: string,
+    editionSignature: string,
+    viewerLibraryId?: string | null
+  ): SeriesRow | null {
+    if (viewerLibraryId) {
+      return this.db.get<SeriesRow>(
+        `SELECT * FROM series
+         WHERE edition_signature = ?
+           AND (
+             (normalized_key = ? AND private_library_id IS NULL)
+             OR (private_library_id = ? AND normalized_key IN (?, ?))
+           )
+         ORDER BY CASE WHEN private_library_id IS NULL THEN 0 ELSE 1 END ASC
+         LIMIT 1`,
+        [editionSignature, normalizedKey, viewerLibraryId, normalizedKey, `priv:${viewerLibraryId}:${normalizedKey}`]
+      );
+    }
     return this.db.get<SeriesRow>(
-      'SELECT * FROM series WHERE normalized_key = ? AND edition_signature = ? LIMIT 1',
+      'SELECT * FROM series WHERE normalized_key = ? AND edition_signature = ? AND private_library_id IS NULL LIMIT 1',
       [normalizedKey, editionSignature]
     );
   }
 
-  findSeriesByFranchiseId(franchiseId: string): SeriesRow[] {
+  findSeriesByFranchiseId(franchiseId: string, viewerLibraryId?: string | null): SeriesRow[] {
+    if (viewerLibraryId) {
+      return this.db.all<SeriesRow>(
+        'SELECT * FROM series WHERE franchise_id = ? AND (private_library_id IS NULL OR private_library_id = ?) ORDER BY created_at ASC',
+        [franchiseId, viewerLibraryId]
+      );
+    }
     return this.db.all<SeriesRow>(
-      'SELECT * FROM series WHERE franchise_id = ? ORDER BY created_at ASC',
+      'SELECT * FROM series WHERE franchise_id = ? AND private_library_id IS NULL ORDER BY created_at ASC',
       [franchiseId]
     );
   }
 
-  findSeriesByAliasOrName(normalizedAlias: string): SeriesRow[] {
+  findSeriesByAliasOrName(normalizedAlias: string, viewerLibraryId?: string | null): SeriesRow[] {
+    if (viewerLibraryId) {
+      return this.db.all<SeriesRow>(
+        `SELECT * FROM series
+         WHERE (normalized_key IN (?, ?) OR lower(aliases_json) LIKE ?)
+           AND (private_library_id IS NULL OR private_library_id = ?)
+         ORDER BY CASE WHEN private_library_id IS NULL THEN 0 ELSE 1 END ASC, created_at ASC`,
+        [normalizedAlias, `priv:${viewerLibraryId}:${normalizedAlias}`, `%"${normalizedAlias.toLowerCase()}"%`, viewerLibraryId]
+      );
+    }
     return this.db.all<SeriesRow>(
       `SELECT * FROM series
-       WHERE normalized_key = ?
-          OR lower(aliases_json) LIKE ?
+       WHERE (normalized_key = ? OR lower(aliases_json) LIKE ?)
+         AND private_library_id IS NULL
        ORDER BY created_at ASC`,
       [normalizedAlias, `%"${normalizedAlias.toLowerCase()}"%`]
     );
@@ -404,24 +437,30 @@ export class CatalogRepository {
     primaryAuthors: string[];
     wikidataQid: string | null;
     bnfEnsembleIds: string[];
+    privateLibraryId?: string | null;
     now: string;
   }): SeriesRow {
+    const privateLibId = input.privateLibraryId ?? null;
+    const effectiveNormalizedKey = privateLibId
+      ? `priv:${privateLibId}:${input.normalizedKey}`
+      : input.normalizedKey;
     this.db.run(
       `INSERT INTO series (
          id, franchise_id, canonical_name, normalized_key, edition_signature,
          aliases_json, primary_authors_json, wikidata_qid, bnf_ensemble_ids_json,
-         is_complete_expanded, known_volumes_count, locked_fields_json, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '[]', ?, ?)`,
+         is_complete_expanded, known_volumes_count, locked_fields_json, private_library_id, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, '[]', ?, ?, ?)`,
       [
         input.id,
         input.franchiseId,
         input.canonicalName,
-        input.normalizedKey,
+        effectiveNormalizedKey,
         input.editionSignature,
         JSON.stringify(input.aliases),
         JSON.stringify(input.primaryAuthors),
         input.wikidataQid,
         JSON.stringify(input.bnfEnsembleIds),
+        privateLibId,
         input.now,
         input.now
       ]
@@ -564,11 +603,17 @@ export class CatalogRepository {
   }
 
   findBookByWorkCanonicalId(workCanonicalId: string): BookRow | null {
-    return this.db.get<BookRow>('SELECT * FROM books WHERE work_canonical_id = ? LIMIT 1', [workCanonicalId]);
+    return this.db.get<BookRow>(
+      'SELECT * FROM books WHERE work_canonical_id = ? AND private_library_id IS NULL LIMIT 1',
+      [workCanonicalId]
+    );
   }
 
   findBookByWikidataQid(wikidataQid: string): BookRow | null {
-    return this.db.get<BookRow>('SELECT * FROM books WHERE wikidata_qid = ? LIMIT 1', [wikidataQid]);
+    return this.db.get<BookRow>(
+      'SELECT * FROM books WHERE wikidata_qid = ? AND private_library_id IS NULL LIMIT 1',
+      [wikidataQid]
+    );
   }
 
   findBookByIsbn13(isbn13: string, viewerLibraryId?: string | null): BookRow | null {
@@ -1609,15 +1654,15 @@ export class CatalogRepository {
     const seriesClauses: string[] = [];
     const seriesParams: Array<string | number> = [];
 
-    // Masque les séries créées ad-hoc qui ne contiennent que des livres manuels privés d'autres foyers
+    // Masque les séries privées d'autres foyers et celles qui ne contiennent que des livres manuels privés d'autres foyers
     if (viewerLib) {
       seriesClauses.push(
-        `(is_complete_expanded = 1 OR wikidata_qid IS NOT NULL OR bnf_ensemble_ids_json != '[]' OR EXISTS (SELECT 1 FROM books b_vis WHERE b_vis.series_id = series.id AND (b_vis.private_library_id IS NULL OR b_vis.private_library_id = ?)) OR NOT EXISTS (SELECT 1 FROM books b_any WHERE b_any.series_id = series.id))`
+        `((private_library_id IS NULL OR private_library_id = ?) AND (is_complete_expanded = 1 OR wikidata_qid IS NOT NULL OR bnf_ensemble_ids_json != '[]' OR private_library_id = ? OR EXISTS (SELECT 1 FROM books b_vis WHERE b_vis.series_id = series.id AND (b_vis.private_library_id IS NULL OR b_vis.private_library_id = ?)) OR NOT EXISTS (SELECT 1 FROM books b_any WHERE b_any.series_id = series.id)))`
       );
-      seriesParams.push(viewerLib);
+      seriesParams.push(viewerLib, viewerLib, viewerLib);
     } else {
       seriesClauses.push(
-        `(is_complete_expanded = 1 OR wikidata_qid IS NOT NULL OR bnf_ensemble_ids_json != '[]' OR EXISTS (SELECT 1 FROM books b_vis WHERE b_vis.series_id = series.id AND b_vis.private_library_id IS NULL) OR NOT EXISTS (SELECT 1 FROM books b_any WHERE b_any.series_id = series.id))`
+        `(private_library_id IS NULL AND (is_complete_expanded = 1 OR wikidata_qid IS NOT NULL OR bnf_ensemble_ids_json != '[]' OR EXISTS (SELECT 1 FROM books b_vis WHERE b_vis.series_id = series.id AND b_vis.private_library_id IS NULL) OR NOT EXISTS (SELECT 1 FROM books b_any WHERE b_any.series_id = series.id)))`
       );
     }
 

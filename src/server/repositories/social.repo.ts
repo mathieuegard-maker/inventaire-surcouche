@@ -44,6 +44,11 @@ export class SocialRepository {
     ]);
   }
 
+  /** Révoque immédiatement toutes les connexions Amis (actives et supprimées) pointant vers ce foyer. */
+  revokeAllIncomingFriendConnections(targetLibraryId: string): number {
+    return this.db.run('DELETE FROM friend_connections WHERE target_library_id = ?', [targetLibraryId]).changes;
+  }
+
   listFriendsForUser(userId: string): FriendConnectionDetailRow[] {
     return this.db.all<FriendConnectionDetailRow>(
       `SELECT

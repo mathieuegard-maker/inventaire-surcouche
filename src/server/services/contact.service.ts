@@ -344,12 +344,14 @@ export class ContactService {
     const pageUrl = sanitizeHeaderText(params.input.pageUrl ?? '/');
     const cleanMessage = params.input.message.trim();
 
-    const linkedUserId =
-      params.viewerAuth?.userId ?? this.userRepo?.findByEmail(senderEmail)?.id ?? null;
-    const existingThread = this.contactRepo?.findCanonicalThreadForParticipant({
-      userId: linkedUserId,
-      email: senderEmail
-    }) ?? null;
+    // Sécurité critique :
+    // - Utilisateur connecté : rattaché exclusivement à son `user_id` authentifié (jamais sur un e-mail non vérifié).
+    // - Visiteur non connecté : crée toujours un fil anonyme isolé (jamais de fusion ni de fuite de `publicToken` d'un fil existant).
+    const linkedUserId = params.viewerAuth?.userId ?? null;
+    const existingThread =
+      linkedUserId && this.contactRepo
+        ? this.contactRepo.findCanonicalThreadForParticipant({ userId: linkedUserId })
+        : null;
 
     const threadId = existingThread ? existingThread.id : `cth_${crypto.randomBytes(6).toString('hex')}`;
     const publicToken = existingThread ? existingThread.public_token : crypto.randomBytes(16).toString('hex');
@@ -617,7 +619,7 @@ export class ContactService {
 
   listThreadsForUser(viewerAuth: AuthSessionContext): ContactThreadSummaryView[] {
     const repo = this.requireRepo();
-    return repo.listThreadsForUser(viewerAuth.userId, viewerAuth.email).map(mapThreadSummary);
+    return repo.listThreadsForUser(viewerAuth.userId).map(mapThreadSummary);
   }
 
   getThreadForUser(
@@ -626,8 +628,7 @@ export class ContactService {
   ): PublicSupportThreadView | null {
     const repo = this.requireRepo();
     const row = repo.findCanonicalThreadForParticipant({
-      userId: viewerAuth.userId,
-      email: viewerAuth.email
+      userId: viewerAuth.userId
     });
     if (!row) return null;
     if (options?.markRead && row.unread_by_user === 1) {

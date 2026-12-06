@@ -66,6 +66,7 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(firstRun.applied).toContain('0015_collective_intelligence.sql');
       expect(firstRun.applied).toContain('0016_indexes_and_integrity.sql');
       expect(firstRun.applied).toContain('0017_household_activity.sql');
+      expect(firstRun.applied).toContain('0018_series_private_library.sql');
       expect(firstRun.skipped).toBe(0);
 
       const indexes = db
@@ -77,6 +78,7 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(indexes).toContain('idx_book_editions_cover_key');
       expect(indexes).toContain('idx_library_activity_lib_created');
       expect(indexes).toContain('idx_library_activity_lib_actor');
+      expect(indexes).toContain('idx_series_private_library');
 
       // Vérifie les colonnes ajoutées par les migrations 0002 à 0011
       const contactThreadCols = db.all<{ name: string }>('PRAGMA table_info(contact_threads)').map((c) => c.name);
@@ -104,6 +106,8 @@ describe('SQLite V2 Migrator & Schema Integrity', () => {
       expect(bookCols).toContain('colorists_json');
       expect(bookCols).toContain('private_library_id');
       expect(bookCols).toContain('collective_locked_fields_json');
+      const seriesCols = db.all<{ name: string }>('PRAGMA table_info(series)').map((c) => c.name);
+      expect(seriesCols).toContain('private_library_id');
       const resetCols = db.all<{ name: string }>('PRAGMA table_info(password_reset_tokens)').map((c) => c.name);
       expect(resetCols).toContain('failed_attempts');
       const seededDefaultGenres = db

@@ -219,7 +219,7 @@ export class SeriesManagementService {
 
   getSeriesDetail(libraryId: string, userId: string, seriesId: string): SeriesDetailPayload {
     const sRow = this.catalogRepo.findSeriesById(seriesId);
-    if (!sRow) {
+    if (!sRow || (sRow.private_library_id && sRow.private_library_id !== libraryId)) {
       throw new AppError(404, 'SERIES_NOT_FOUND', 'Série introuvable.');
     }
 
@@ -228,7 +228,7 @@ export class SeriesManagementService {
 
     const siblingCuts: SeriesView[] = [];
     if (franchise) {
-      const cuts = this.catalogRepo.findSeriesByFranchiseId(franchise.id);
+      const cuts = this.catalogRepo.findSeriesByFranchiseId(franchise.id, libraryId);
       for (const cut of cuts) {
         if (cut.id === sRow.id) continue;
         siblingCuts.push(this.buildSeriesSummary(libraryId, userId, cut).view);
@@ -582,10 +582,13 @@ export class SeriesManagementService {
 
     let targetSeries: SeriesRow | null = null;
     if (input.targetSeriesId) {
-      targetSeries = this.catalogRepo.findSeriesById(input.targetSeriesId);
+      const found = this.catalogRepo.findSeriesById(input.targetSeriesId);
+      if (found && (!found.private_library_id || found.private_library_id === input.libraryId)) {
+        targetSeries = found;
+      }
     } else if (input.newSeriesName?.trim()) {
       const norm = normalizeTextKey(input.newSeriesName);
-      const existing = this.catalogRepo.findSeriesByKeyAndSignature(norm, '');
+      const existing = this.catalogRepo.findSeriesByKeyAndSignature(norm, '', input.libraryId);
       if (existing) {
         targetSeries = existing;
       } else {
@@ -593,11 +596,13 @@ export class SeriesManagementService {
         const sourceAuthors: string[] = [];
         if (input.mergeEntireSourceSeriesId) {
           const srcSer = this.catalogRepo.findSeriesById(input.mergeEntireSourceSeriesId);
-          if (srcSer?.franchise_id) sourceFranchises.push(srcSer.franchise_id);
-          sourceAuthors.push(...parseJsonArray(srcSer?.primary_authors_json));
+          if (srcSer && (!srcSer.private_library_id || srcSer.private_library_id === input.libraryId)) {
+            if (srcSer.franchise_id) sourceFranchises.push(srcSer.franchise_id);
+            sourceAuthors.push(...parseJsonArray(srcSer.primary_authors_json));
+          }
         }
         for (const bid of input.bookIds.slice(0, 10)) {
-          const b = this.catalogRepo.findBookById(bid);
+          const b = this.catalogRepo.findAccessibleBookById(bid, input.libraryId);
           if (!b) continue;
           sourceAuthors.push(...parseJsonArray(b.authors_json));
           if (b.series_id) {
@@ -620,6 +625,7 @@ export class SeriesManagementService {
           primaryAuthors: Array.from(new Set(sourceAuthors)).slice(0, 6),
           wikidataQid: null,
           bnfEnsembleIds: [],
+          privateLibraryId: input.isAdmin ? null : input.libraryId,
           now
         });
       }
@@ -803,14 +809,17 @@ export class SeriesManagementService {
     const now = new Date().toISOString();
     let targetSeries: SeriesRow | null = null;
     if (input.targetSeriesId) {
-      targetSeries = this.catalogRepo.findSeriesById(input.targetSeriesId);
+      const found = this.catalogRepo.findSeriesById(input.targetSeriesId);
+      if (found && (!found.private_library_id || found.private_library_id === input.libraryId)) {
+        targetSeries = found;
+      }
     } else if (input.newSeriesName?.trim()) {
       const cleanName = input.newSeriesName.trim();
       const norm = normalizeTextKey(cleanName);
       if (!norm) {
         throw new AppError(400, 'TARGET_SERIES_REQUIRED', 'Veuillez saisir un titre valide pour la série.');
       }
-      const existing = this.catalogRepo.findSeriesByKeyAndSignature(norm, '');
+      const existing = this.catalogRepo.findSeriesByKeyAndSignature(norm, '', input.libraryId);
       if (existing) {
         targetSeries = existing;
       } else {
@@ -818,7 +827,7 @@ export class SeriesManagementService {
         const srcAuthors: string[] = [];
         for (const sid of uniqueSourceIds) {
           const s = this.catalogRepo.findSeriesById(sid);
-          if (!s) continue;
+          if (!s || (s.private_library_id && s.private_library_id !== input.libraryId)) continue;
           if (s.franchise_id) srcFranchises.push(s.franchise_id);
           srcAuthors.push(...parseJsonArray(s.primary_authors_json));
         }
@@ -837,6 +846,7 @@ export class SeriesManagementService {
           primaryAuthors: Array.from(new Set(srcAuthors)).slice(0, 6),
           wikidataQid: null,
           bnfEnsembleIds: [],
+          privateLibraryId: input.libraryId,
           now
         });
       }
@@ -1126,7 +1136,7 @@ export class SeriesManagementService {
 
     this.db.transaction(() => {
       for (const bookId of bookIds) {
-        const bookRow = this.catalogRepo.findBookById(bookId);
+        const bookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
         if (!bookRow) continue;
         const libRow = this.libraryRepo.findLibraryBook(libraryId, bookId);
         const current = parseOverrides(libRow?.overrides_json);

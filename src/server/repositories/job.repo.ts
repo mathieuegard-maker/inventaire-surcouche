@@ -4,6 +4,26 @@
 import type { DatabaseAdapter } from '../db/database.adapter';
 import type { BackgroundJobStatus, BackgroundJobType } from '../../shared/types/domain.types';
 
+/**
+ * Types de jobs strictement personnels au compte ayant lancé l'action (`user_id = ? AND library_id = ?`) :
+ * photos d'étagères, dictées vocales et imports CSV/Excel (qui peuvent contenir des notes de lecture privées).
+ * Les autres jobs (`series_expand`, `series_enrich_volumes`, `series_apply_edition_covers`, `releases_check`, etc.)
+ * sont collectifs au foyer (`library_id = ?`).
+ */
+export const PERSONAL_ACCOUNT_JOB_TYPES: ReadonlySet<BackgroundJobType> = new Set<BackgroundJobType>([
+  'photo_ocr',
+  'photo_retry_item',
+  'photo_commit',
+  'voice_ai',
+  'voice_commit',
+  'collection_import',
+  'collection_import_ai_rescue'
+]);
+
+const PERSONAL_JOB_TYPES_SQL = Array.from(PERSONAL_ACCOUNT_JOB_TYPES)
+  .map((t) => `'${t}'`)
+  .join(', ');
+
 export interface BackgroundJobRow {
   id: string;
   type: BackgroundJobType;
@@ -94,21 +114,26 @@ export class JobRepository {
   }
 
   listJobsForUser(userId: string, libraryId: string, limit = 30): BackgroundJobRow[] {
-    // Inclut SYSTÉMATIQUEMENT tous les jobs actifs du foyer courant (BB-02 : zéro fuite d'un ancien foyer quitté),
-    // puis complète avec les `limit` derniers jobs terminés du foyer courant.
+    // Inclut SYSTÉMATIQUEMENT tous les jobs actifs autorisés :
+    // - Jobs personnels (Photo IA, Dictée IA, Import) : strictement `user_id = ? AND library_id = ?`
+    // - Jobs collectifs foyer (séries, veille nouveautés…) : `library_id = ? OR (library_id IS NULL AND user_id = ?)`
+    const scopeClause = `(
+      (type IN (${PERSONAL_JOB_TYPES_SQL}) AND user_id = ? AND library_id = ?)
+      OR (type NOT IN (${PERSONAL_JOB_TYPES_SQL}) AND (library_id = ? OR (library_id IS NULL AND user_id = ?)))
+    )`;
     const active = this.db.all<BackgroundJobRow>(
       `SELECT * FROM background_jobs
-       WHERE (library_id = ? OR (library_id IS NULL AND user_id = ?)) AND status IN ('running', 'pending')
+       WHERE ${scopeClause} AND status IN ('running', 'pending')
        ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END ASC, created_at DESC`,
-      [libraryId, userId]
+      [userId, libraryId, libraryId, userId]
     );
     const activeIds = new Set(active.map((r) => r.id));
     const recentFinished = this.db.all<BackgroundJobRow>(
       `SELECT * FROM background_jobs
-       WHERE (library_id = ? OR (library_id IS NULL AND user_id = ?)) AND status NOT IN ('running', 'pending')
+       WHERE ${scopeClause} AND status NOT IN ('running', 'pending')
        ORDER BY created_at DESC
        LIMIT ?`,
-      [libraryId, userId, limit]
+      [userId, libraryId, libraryId, userId, limit]
     );
     const merged = [...active];
     for (const row of recentFinished) {
@@ -356,10 +381,11 @@ export class JobRepository {
     return this.db.all<BackgroundJobRow>(
       `SELECT * FROM background_jobs
        WHERE type = 'collection_import'
-         AND (library_id = ? OR (library_id IS NULL AND user_id = ?))
+         AND user_id = ?
+         AND library_id = ?
        ORDER BY created_at DESC
        LIMIT ?`,
-      [libraryId, userId, limit]
+      [userId, libraryId, limit]
     );
   }
 
@@ -367,11 +393,12 @@ export class JobRepository {
     return this.db.all<BackgroundJobRow>(
       `SELECT * FROM background_jobs
        WHERE type = 'photo_ocr'
-         AND (library_id = ? OR (library_id IS NULL AND user_id = ?))
+         AND user_id = ?
+         AND library_id = ?
          AND created_at >= ?
        ORDER BY created_at DESC
        LIMIT ?`,
-      [libraryId, userId, cutoffIso, limit]
+      [userId, libraryId, cutoffIso, limit]
     );
   }
 
@@ -379,11 +406,12 @@ export class JobRepository {
     return this.db.all<BackgroundJobRow>(
       `SELECT * FROM background_jobs
        WHERE type = 'voice_ai'
-         AND (library_id = ? OR (library_id IS NULL AND user_id = ?))
+         AND user_id = ?
+         AND library_id = ?
          AND created_at >= ?
        ORDER BY created_at DESC
        LIMIT ?`,
-      [libraryId, userId, cutoffIso, limit]
+      [userId, libraryId, cutoffIso, limit]
     );
   }
 

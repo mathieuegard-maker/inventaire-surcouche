@@ -221,12 +221,12 @@ export class PhotoAiService {
     this.onSsrfBlocked = deps.onSsrfBlocked;
   }
 
-  private assertOwnedJob(jobId: string, _userId: string, libraryId: string): BackgroundJobRow {
+  private assertOwnedJob(jobId: string, userId: string, libraryId: string): BackgroundJobRow {
     const row = this.jobRepo.findJobById(jobId);
     if (!row || row.type !== 'photo_ocr') {
       throw new AppError(404, 'PHOTO_JOB_NOT_FOUND', 'Lot Photo IA introuvable.');
     }
-    if (row.library_id !== libraryId) {
+    if (row.library_id !== libraryId || row.user_id !== userId) {
       throw new AppError(403, 'FORBIDDEN', 'Accès refusé à ce lot Photo IA.');
     }
     return row;

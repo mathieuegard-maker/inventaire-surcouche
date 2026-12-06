@@ -309,4 +309,47 @@ describe('sync-engine (PUSH avant PULL)', () => {
       }
     }
   });
+
+  it('purge outbox, miroir et pending_offline_scans si userId change dans le même foyer (étanchéité appareil partagé)', async () => {
+    await mockDb.meta.put({ key: 'last_library_id', value: 'lib_shared' });
+    await mockDb.meta.put({ key: 'last_user_id', value: 'usr_a' });
+    await mockDb.meta.put({ key: 'last_sync_at', value: '2026-12-05T09:00:00.000Z' });
+    await mockDb.mirror_books.put(makeBook('b_private_reading'));
+    await mockDb.pending_offline_scans.put({
+      isbn13: '9782203001039',
+      scannedAt: '2026-12-05T09:05:00.000Z'
+    });
+    await enqueueOutboxOp({
+      id: 'op_user_a_reading',
+      op: 'SET_READING',
+      timestamp: '2026-12-05T09:06:00.000Z',
+      bookId: 'b_private_reading',
+      status: 'read',
+      rating: 5,
+      notes: 'Note privée de A'
+    });
+
+    apiRequestMock.mockResolvedValueOnce({
+      ok: true,
+      serverTime: '2026-12-05T10:20:00.000Z',
+      isFullSync: true,
+      books: [makeBook('b_fresh')],
+      totalActiveBooksCount: 1,
+      series: [],
+      deletedBookIds: [],
+      loans: [],
+      contacts: [],
+      unreadAlertsCount: 0
+    });
+
+    const summary = await runSyncCycle({ libraryId: 'lib_shared', userId: 'usr_b' });
+
+    // Aucun PUSH de l'outbox de usr_a ne doit avoir lieu ! Uniquement un full PULL propre pour usr_b.
+    expect(apiRequestMock).toHaveBeenCalledTimes(1);
+    expect(apiRequestMock).toHaveBeenCalledWith('/api/sync/pull');
+    expect(summary.pushedCount).toBe(0);
+    expect(await mockDb.pending_offline_scans.count()).toBe(0);
+    expect(await mockDb.outbox.count()).toBe(0);
+    expect((await mockDb.meta.get('last_user_id'))?.value).toBe('usr_b');
+  });
 });

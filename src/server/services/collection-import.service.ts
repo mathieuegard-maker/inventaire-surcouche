@@ -1317,9 +1317,9 @@ export class CollectionImportService {
 
   // ==================== RAPPORT D'IMPORT UTILISATEUR (SUCCÈS CERTAINS / DOUTES / ÉCHECS) ====================
 
-  private findAuthorizedImportJob(_userId: string, libraryId: string, jobId: string): BackgroundJobRow {
+  private findAuthorizedImportJob(userId: string, libraryId: string, jobId: string): BackgroundJobRow {
     const job = this.jobRepo.findJobById(jobId);
-    if (!job || job.type !== 'collection_import' || job.library_id !== libraryId) {
+    if (!job || job.type !== 'collection_import' || job.library_id !== libraryId || job.user_id !== userId) {
       throw new AppError(404, 'IMPORT_JOB_NOT_FOUND', 'Rapport d’import introuvable.');
     }
     return job;
@@ -1342,7 +1342,7 @@ export class CollectionImportService {
         .filter((it) => it.status !== 'unmatched' && Boolean(it.resolvedBookId))
         .map((it) => it.resolvedBookId!);
       if (bookIds.length > 0) {
-        const fetched = this.catalogRepo.mapAccessibleBooksByIds(bookIds, libraryId, true);
+        const fetched = this.catalogRepo.mapAccessibleBooksByIds(bookIds, libraryId, false);
         for (const [id, row] of fetched.entries()) {
           booksById.set(id, row);
           if (row.series_id) seriesIds.add(row.series_id);
@@ -1390,7 +1390,9 @@ export class CollectionImportService {
   ): CollectionImportComparisonSnapshot | null {
     if (item.status === 'unmatched') return null;
     if (item.resolvedBookId && this.catalogRepo) {
-      const bookRow = preloaded ? (preloaded.booksById.get(item.resolvedBookId) ?? null) : this.catalogRepo.findBookById(item.resolvedBookId);
+      const bookRow = preloaded
+        ? (preloaded.booksById.get(item.resolvedBookId) ?? null)
+        : this.catalogRepo.findAccessibleBookById(item.resolvedBookId, libraryId);
       if (bookRow) {
         const libRow = preloaded
           ? (preloaded.libRowsByBookId.get(bookRow.id) ?? null)
@@ -1708,6 +1710,9 @@ export class CollectionImportService {
     } else if (input.action === 'resolve') {
       if (!input.resolvedBookId) {
         throw new AppError(400, 'RESOLVED_BOOK_REQUIRED', 'Identifiant du livre résolu manquant.');
+      }
+      if (this.catalogRepo && !this.catalogRepo.findAccessibleBookById(input.resolvedBookId, input.libraryId)) {
+        throw new AppError(404, 'BOOK_NOT_FOUND', 'Ouvrage cible introuvable.');
       }
       const wasUnmatched = item.status === 'unmatched';
       item.status = 'matched';

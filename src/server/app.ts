@@ -246,7 +246,8 @@ export function createApp(options: CreateAppOptions) {
         route: '/api/auth/reset-password',
         details: { identifier: info.identifier, attempts: info.attempts }
       });
-    }
+    },
+    onSessionInvalidated: (userId) => disconnectUserSseRef?.(userId)
   });
 
   const coverService = new CoverService({
@@ -544,7 +545,8 @@ export function createApp(options: CreateAppOptions) {
     catalogRepo,
     loanRepo,
     ingestionService,
-    activityService: householdActivityService
+    activityService: householdActivityService,
+    onMembershipChanged: (userId) => disconnectUserSseRef?.(userId)
   });
 
   const statsExportService = new StatsExportService({ libraryService });

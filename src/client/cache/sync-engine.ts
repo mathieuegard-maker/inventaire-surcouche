@@ -27,6 +27,7 @@ interface SyncPullResponse {
 
 const LAST_SYNC_META_KEY = 'last_sync_at';
 const LAST_LIBRARY_ID_META_KEY = 'last_library_id';
+const LAST_USER_ID_META_KEY = 'last_user_id';
 
 export async function enqueueOutboxOp(op: SyncOutboxOperation): Promise<void> {
   await localDb.outbox.put(op);
@@ -42,6 +43,7 @@ export async function enqueueOutboxOp(op: SyncOutboxOperation): Promise<void> {
 export async function runSyncCycle(options?: {
   forceFullPull?: boolean;
   libraryId?: string;
+  userId?: string;
   _reconciled?: boolean;
 }): Promise<{
   pushedCount: number;
@@ -50,20 +52,31 @@ export async function runSyncCycle(options?: {
 }> {
   let forceFullPull = Boolean(options?.forceFullPull);
 
-  if (options?.libraryId) {
-    const prevLib = await localDb.meta.get(LAST_LIBRARY_ID_META_KEY);
-    if (prevLib?.value && prevLib.value !== options.libraryId) {
+  if (options?.libraryId || options?.userId) {
+    const [prevLib, prevUser] = await Promise.all([
+      localDb.meta.get(LAST_LIBRARY_ID_META_KEY),
+      localDb.meta.get(LAST_USER_ID_META_KEY)
+    ]);
+    const libraryChanged = Boolean(options.libraryId && prevLib?.value && prevLib.value !== options.libraryId);
+    const userChanged = Boolean(options.userId && prevUser?.value && prevUser.value !== options.userId);
+    if (libraryChanged || userChanged) {
       await Promise.all([
         localDb.mirror_books.clear(),
         localDb.mirror_series.clear(),
         localDb.mirror_loans.clear(),
         localDb.mirror_contacts.clear(),
         localDb.outbox.clear(),
+        localDb.pending_offline_scans.clear(),
         localDb.meta.delete(LAST_SYNC_META_KEY)
       ]);
       forceFullPull = true;
     }
-    await localDb.meta.put({ key: LAST_LIBRARY_ID_META_KEY, value: options.libraryId });
+    if (options.libraryId) {
+      await localDb.meta.put({ key: LAST_LIBRARY_ID_META_KEY, value: options.libraryId });
+    }
+    if (options.userId) {
+      await localDb.meta.put({ key: LAST_USER_ID_META_KEY, value: options.userId });
+    }
   }
 
   // ÉTAPE 1 : PUSH outbox d'abord

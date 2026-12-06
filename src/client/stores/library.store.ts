@@ -199,7 +199,8 @@ export const useLibraryStore = defineStore('library', () => {
           const authStore = useAuthStore();
           const outcome = await runSyncCycle({
             forceFullPull: nextForceFull,
-            libraryId: authStore.profile?.library.id
+            libraryId: authStore.profile?.library.id,
+            userId: authStore.profile?.user.id
           });
           await hydrateFromLocalCache();
           if (authStore.profile) {
@@ -752,6 +753,51 @@ export const useLibraryStore = defineStore('library', () => {
     }
   }
 
+  function resetState(): void {
+    books.value = [];
+    series.value = [];
+    loans.value = [];
+    contacts.value = [];
+    pendingOfflineScans.value = [];
+    outboxCount.value = 0;
+    lastSyncAt.value = null;
+    isSyncing.value = false;
+    isHydrated.value = false;
+    manualMatches.value = [];
+    manualMatchModalOpen.value = false;
+    manualMatchAutoPrompted.value = false;
+    navBookIds.value = [];
+    releasesSelectedBookIds.value = [];
+    seriesSelectedBookIds.value = {};
+    authorSelectedBookIds.value = {};
+    collectionState.value = {
+      tab: 'books',
+      filters: createEmptyListFilters(),
+      sortBy: 'date',
+      page: 1,
+      pageSize: 20,
+      scrollY: 0,
+      selectedBookIds: [],
+      selectedSeriesIds: []
+    };
+    wishlistState.value = {
+      filters: createEmptyListFilters(),
+      sortBy: 'alpha',
+      page: 1,
+      pageSize: 20,
+      scrollY: 0,
+      selectedBookIds: []
+    };
+    loansState.value = {
+      mode: 'borrower',
+      filters: createEmptyListFilters(),
+      page: 1,
+      pageSize: 20,
+      scrollY: 0,
+      selectedBookIds: []
+    };
+  }
+
   return {
     books,
     series,
@@ -806,6 +852,7 @@ export const useLibraryStore = defineStore('library', () => {
     resolveIsbnPreview,
     logQuickCheckLocalHit,
     createManualBook,
-    mergeBooks
+    mergeBooks,
+    resetState
   };
 });

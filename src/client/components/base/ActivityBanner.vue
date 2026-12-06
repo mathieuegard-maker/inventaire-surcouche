@@ -3,7 +3,7 @@
      affiche tous les traitements en cours (Photo IA, Import, Enrichissement, Ajout en lot),
      l'état hors-ligne et les retours/erreurs (remplace les toasts flottants). -->
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { AlertCircle, CheckCircle2, Info, Loader2, WifiOff, X } from '@lucide/vue';
 import { useAuthStore } from '../../stores/auth.store';
 import { useJobsStore } from '../../stores/jobs.store';
@@ -11,21 +11,45 @@ import { useLibraryStore } from '../../stores/library.store';
 import { useUiStore } from '../../stores/ui.store';
 import { t } from '../../../shared/locales';
 
-const DISMISSED_IMPORT_BANNER_KEY = 'biblio_dismissed_import_banner_id';
+const LEGACY_DISMISSED_IMPORT_BANNER_KEY = 'biblio_dismissed_import_banner_id';
+const DISMISSED_IMPORT_BANNER_PREFIX = 'biblio_dismissed_import_banner_v2:';
 
 const authStore = useAuthStore();
 const jobsStore = useJobsStore();
 const libraryStore = useLibraryStore();
 const uiStore = useUiStore();
 
-const dismissedImportJobId = ref<string>(
-  typeof localStorage !== 'undefined' ? (localStorage.getItem(DISMISSED_IMPORT_BANNER_KEY) ?? '') : ''
+function getDismissedBannerKey(userId?: string | null): string | null {
+  const clean = userId?.trim();
+  return clean ? `${DISMISSED_IMPORT_BANNER_PREFIX}${clean}` : null;
+}
+
+function readDismissedBannerId(userId?: string | null): string {
+  if (typeof localStorage === 'undefined') return '';
+  try {
+    localStorage.removeItem(LEGACY_DISMISSED_IMPORT_BANNER_KEY);
+    const key = getDismissedBannerKey(userId);
+    return key ? (localStorage.getItem(key) ?? '') : '';
+  } catch {
+    return '';
+  }
+}
+
+const dismissedImportJobId = ref<string>(readDismissedBannerId(authStore.profile?.user.id));
+
+watch(
+  () => authStore.profile?.user.id ?? null,
+  (nextUserId) => {
+    dismissedImportJobId.value = readDismissedBannerId(nextUserId);
+  }
 );
 
 function dismissImportBanner(jobId: string): void {
   dismissedImportJobId.value = jobId;
+  const key = getDismissedBannerKey(authStore.profile?.user.id);
+  if (!key || typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(DISMISSED_IMPORT_BANNER_KEY, jobId);
+    localStorage.setItem(key, jobId);
   } catch {
     // ignore storage errors
   }

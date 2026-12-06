@@ -782,7 +782,7 @@ export class LibraryService {
     const bookRow = this.catalogRepo.findAccessibleBookById(bookId, libraryId);
     if (!bookRow) return;
     const existingLib = this.libraryRepo.findLibraryBook(libraryId, bookId);
-    const nextOverrides = this.computeMergedBookOverrides(bookRow, existingLib, patch, now);
+    const nextOverrides = this.computeMergedBookOverrides(bookRow, existingLib, patch, now, libraryId, false);
     this.libraryRepo.setLibraryBookOverrides(libraryId, bookId, nextOverrides, now);
   }
 
@@ -790,7 +790,9 @@ export class LibraryService {
     bookRow: BookRow,
     existingLib: LibraryBookRow | null,
     fields: LibraryBookOverrides,
-    now: string
+    now: string,
+    libraryId?: string,
+    isAdmin?: boolean
   ): LibraryBookOverrides {
     const current = parseOverrides(existingLib?.overrides_json);
     const nextOverrides: LibraryBookOverrides = { ...current };
@@ -835,8 +837,8 @@ export class LibraryService {
               nextOverrides.seriesId = existingBookSeries.id;
             } else if (normKey) {
               const foundByKey =
-                this.catalogRepo.findSeriesByKeyAndSignature(normKey, '') ??
-                this.catalogRepo.findSeriesByAliasOrName(normKey)[0] ??
+                this.catalogRepo.findSeriesByKeyAndSignature(normKey, '', libraryId) ??
+                this.catalogRepo.findSeriesByAliasOrName(normKey, libraryId)[0] ??
                 null;
               if (foundByKey) {
                 nextOverrides.seriesId = foundByKey.id;
@@ -860,6 +862,7 @@ export class LibraryService {
                   primaryAuthors: seriesAuthors,
                   wikidataQid: null,
                   bnfEnsembleIds: [],
+                  privateLibraryId: !isAdmin && libraryId ? libraryId : null,
                   now
                 });
                 nextOverrides.seriesId = createdSeries.id;
@@ -924,7 +927,14 @@ export class LibraryService {
     const now = new Date().toISOString();
     const existingLib = this.libraryRepo.findLibraryBook(libraryId, bookId);
     const { propagateGenresToSeries, propagateToCentral, ...fields } = patch;
-    const nextOverrides = this.computeMergedBookOverrides(bookRow, existingLib, fields, now);
+    const nextOverrides = this.computeMergedBookOverrides(
+      bookRow,
+      existingLib,
+      fields,
+      now,
+      libraryId,
+      options?.isAdmin
+    );
     const shouldPropagateToCentral = Boolean(
       options?.isAdmin && propagateToCentral && !bookRow.private_library_id
     );
@@ -1398,21 +1408,50 @@ export class LibraryService {
       if (!input.oneShot) {
         if (input.seriesId) {
           const foundSeries = this.catalogRepo.findSeriesById(input.seriesId);
-          resolvedSeriesId = foundSeries?.id ?? null;
+          resolvedSeriesId =
+            foundSeries && (!foundSeries.private_library_id || foundSeries.private_library_id === input.libraryId)
+              ? foundSeries.id
+              : null;
         } else if (input.seriesName?.trim()) {
-          const { series } = this.seriesGraphService.resolveOrCreateSeriesCut({
-            seriesName: input.seriesName.trim(),
-            bookTitle: cleanTitle,
-            volumeNumber: input.volumeNumber ?? null,
-            isHorsSerie: false,
-            isIntegral: input.isIntegral,
-            pageCount: input.pageCount ?? null,
-            publisher: input.publisher ?? null,
-            mainCategory: input.mainCategory ?? null,
-            authors: input.authors,
-            now
-          });
-          resolvedSeriesId = series.id;
+          const cleanSerName = input.seriesName.trim();
+          const normSerKey = normalizeTextKey(cleanSerName);
+          const existingAccessible = normSerKey
+            ? (this.catalogRepo.findSeriesByKeyAndSignature(normSerKey, '', input.libraryId) ??
+              this.catalogRepo.findSeriesByAliasOrName(normSerKey, input.libraryId)[0] ??
+              null)
+            : null;
+          if (existingAccessible) {
+            resolvedSeriesId = existingAccessible.id;
+          } else if (isPrivateManual && normSerKey) {
+            const createdPrivSeries = this.catalogRepo.createSeries({
+              id: `ser_${crypto.randomBytes(6).toString('hex')}`,
+              franchiseId: null,
+              canonicalName: cleanSerName,
+              normalizedKey: normSerKey,
+              editionSignature: '',
+              aliases: [],
+              primaryAuthors: input.authors.slice(0, 6),
+              wikidataQid: null,
+              bnfEnsembleIds: [],
+              privateLibraryId: input.libraryId,
+              now
+            });
+            resolvedSeriesId = createdPrivSeries.id;
+          } else {
+            const { series } = this.seriesGraphService.resolveOrCreateSeriesCut({
+              seriesName: cleanSerName,
+              bookTitle: cleanTitle,
+              volumeNumber: input.volumeNumber ?? null,
+              isHorsSerie: false,
+              isIntegral: input.isIntegral,
+              pageCount: input.pageCount ?? null,
+              publisher: input.publisher ?? null,
+              mainCategory: input.mainCategory ?? null,
+              authors: input.authors,
+              now
+            });
+            resolvedSeriesId = series.id;
+          }
         }
       }
 
@@ -1550,7 +1589,7 @@ export class LibraryService {
     overrides?: LibraryBookOverrides;
     deleteOrphanManual?: boolean;
   }): Promise<{ oldBookId: string; book: BookView }> {
-    const oldBook = this.catalogRepo.findBookById(input.oldBookId);
+    const oldBook = this.catalogRepo.findAccessibleBookById(input.oldBookId, input.libraryId);
     if (!oldBook) {
       throw new AppError(404, 'BOOK_NOT_FOUND', 'Ouvrage d’origine introuvable.');
     }

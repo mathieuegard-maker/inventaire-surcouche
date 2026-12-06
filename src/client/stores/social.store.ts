@@ -256,6 +256,12 @@ export const useSocialStore = defineStore('social', () => {
     return res.status;
   }
 
+  function resetState(): void {
+    friends.value = [];
+    removedFriends.value = [];
+    loading.value = false;
+  }
+
   return {
     friends,
     removedFriends,
@@ -271,6 +277,7 @@ export const useSocialStore = defineStore('social', () => {
     regenerateToken,
     fetchSharedLibrary,
     reserveGift,
-    cancelGiftReservation
+    cancelGiftReservation,
+    resetState
   };
 });

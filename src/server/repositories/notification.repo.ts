@@ -92,7 +92,7 @@ export class NotificationRepository {
        FROM user_notification_prefs p
        JOIN users u ON u.id = p.user_id
        JOIN library_members lm ON lm.user_id = u.id
-       WHERE p.frequency != 'off'`
+       WHERE p.frequency != 'off' AND u.banned_at IS NULL`
     );
   }
 

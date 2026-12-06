@@ -299,13 +299,7 @@ export class ContactRepository {
     );
   }
 
-  listThreadsForUser(userId: string, userEmail?: string): ContactThreadSummaryRow[] {
-    const normalizedEmail = userEmail?.trim().toLowerCase() || '';
-    const where = normalizedEmail
-      ? '(t.user_id = ? OR LOWER(t.sender_email) = ?)'
-      : 't.user_id = ?';
-    const params = normalizedEmail ? [userId, normalizedEmail] : [userId];
-
+  listThreadsForUser(userId: string): ContactThreadSummaryRow[] {
     return this.db.all<ContactThreadSummaryRow>(
       `SELECT
          t.*,
@@ -315,10 +309,10 @@ export class ContactRepository {
          (SELECT m.author_role FROM contact_messages m WHERE m.thread_id = t.id ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1) AS last_author_role
        FROM contact_threads t
        LEFT JOIN users u ON u.id = t.user_id
-       WHERE ${where}
+       WHERE t.user_id = ?
        ORDER BY t.unread_by_user DESC, t.last_message_at DESC
        LIMIT 50`,
-      params
+      [userId]
     );
   }
 

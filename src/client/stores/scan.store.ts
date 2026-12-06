@@ -134,13 +134,31 @@ export interface RecentSearchHistoryItem {
   createdAt: string;
 }
 
-const RECENT_HISTORY_STORAGE_KEY = 'biblio_recent_search_history_v1';
+const LEGACY_RECENT_HISTORY_STORAGE_KEY = 'biblio_recent_search_history_v1';
+const RECENT_HISTORY_STORAGE_PREFIX = 'biblio_recent_search_history_v2:';
 const RECENT_HISTORY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
-function loadRecentSearchHistory(): RecentSearchHistoryItem[] {
-  if (typeof localStorage === 'undefined') return [];
+function removeLegacyGlobalSearchHistory(): void {
+  if (typeof localStorage === 'undefined') return;
   try {
-    const raw = localStorage.getItem(RECENT_HISTORY_STORAGE_KEY);
+    localStorage.removeItem(LEGACY_RECENT_HISTORY_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function buildRecentHistoryStorageKey(userId?: string | null, libraryId?: string | null): string | null {
+  const cleanUser = userId?.trim();
+  const cleanLib = libraryId?.trim();
+  if (!cleanUser || !cleanLib) return null;
+  return `${RECENT_HISTORY_STORAGE_PREFIX}${cleanUser}:${cleanLib}`;
+}
+
+function loadRecentSearchHistory(storageKey: string | null): RecentSearchHistoryItem[] {
+  removeLegacyGlobalSearchHistory();
+  if (!storageKey || typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -154,10 +172,10 @@ function loadRecentSearchHistory(): RecentSearchHistoryItem[] {
   }
 }
 
-function persistRecentSearchHistory(items: RecentSearchHistoryItem[]): void {
-  if (typeof localStorage === 'undefined') return;
+function persistRecentSearchHistory(storageKey: string | null, items: RecentSearchHistoryItem[]): void {
+  if (!storageKey || typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(RECENT_HISTORY_STORAGE_KEY, JSON.stringify(items.slice(0, 100)));
+    localStorage.setItem(storageKey, JSON.stringify(items.slice(0, 100)));
   } catch {
     // ignore storage quota errors
   }
@@ -196,24 +214,37 @@ export const useScanStore = defineStore('scan', () => {
   const burstItems = ref<BurstScannedItem[]>([]);
   const burstSelectedBookIds = ref<string[]>([]);
 
-  // Historique commun 1 mois (Scan simple, Rafale, Recherche texte)
-  const recentSearchHistory = ref<RecentSearchHistoryItem[]>(loadRecentSearchHistory());
+  // Historique commun 1 mois (Scan simple, Rafale, Recherche texte) strictement scopé par compte + foyer
+  function resolveActiveHistoryKey(): string | null {
+    const authStore = useAuthStore();
+    return buildRecentHistoryStorageKey(authStore.profile?.user.id, authStore.profile?.library.id);
+  }
+
+  const recentSearchHistory = ref<RecentSearchHistoryItem[]>(loadRecentSearchHistory(resolveActiveHistoryKey()));
+
+  function reloadRecentSearchHistoryForCurrentUser(): void {
+    recentSearchHistory.value = loadRecentSearchHistory(resolveActiveHistoryKey());
+  }
 
   function recordRecentSearchHistory(entry: Omit<RecentSearchHistoryItem, 'id' | 'createdAt'>): void {
+    const storageKey = resolveActiveHistoryKey();
+    if (!storageKey) return;
     const cutoff = Date.now() - RECENT_HISTORY_TTL_MS;
-    const pruned = recentSearchHistory.value.filter((it) => Date.parse(it.createdAt) >= cutoff);
+    const current = loadRecentSearchHistory(storageKey);
+    const pruned = current.filter((it) => Date.parse(it.createdAt) >= cutoff);
     const next: RecentSearchHistoryItem = {
       ...entry,
       id: `rsh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       createdAt: new Date().toISOString()
     };
     recentSearchHistory.value = [next, ...pruned].slice(0, 100);
-    persistRecentSearchHistory(recentSearchHistory.value);
+    persistRecentSearchHistory(storageKey, recentSearchHistory.value);
   }
 
   function clearRecentSearchHistory(): void {
+    const storageKey = resolveActiveHistoryKey();
     recentSearchHistory.value = [];
-    persistRecentSearchHistory([]);
+    persistRecentSearchHistory(storageKey, []);
   }
 
   // Recherche textuelle persistante (7 champs + résultats)
@@ -692,6 +723,18 @@ export const useScanStore = defineStore('scan', () => {
     lastCommitBanner.value = null;
   }
 
+  /** Réinitialise l'ensemble de l'état mémoire au changement de compte / déconnexion (zéro fuite cross-account). */
+  function resetState(): void {
+    activeTab.value = 'photo';
+    burstItems.value = [];
+    burstSelectedBookIds.value = [];
+    recentSearchHistory.value = [];
+    clearSearchForm();
+    searchLoading.value = false;
+    searchCommitting.value = false;
+    lastCommitBanner.value = null;
+  }
+
   return {
     activeTab,
     lastCommitBanner,
@@ -700,8 +743,10 @@ export const useScanStore = defineStore('scan', () => {
     burstItems,
     burstSelectedBookIds,
     recentSearchHistory,
+    reloadRecentSearchHistoryForCurrentUser,
     recordRecentSearchHistory,
     clearRecentSearchHistory,
+    resetState,
     searchForm,
     searchLoading,
     hasSearched,

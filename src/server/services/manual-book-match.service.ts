@@ -323,7 +323,7 @@ export class ManualBookMatchService {
 
     // Si l'ancienne fiche manuelle n'a pas été supprimée (ex. encore référencée par un autre foyer admin),
     // marquer la proposition comme acceptée pour ce foyer.
-    if (this.catalogRepo.findBookById(input.manualBookId)) {
+    if (this.catalogRepo.findAccessibleBookById(input.manualBookId, input.libraryId)) {
       this.manualMatchRepo.markAccepted(input.libraryId, input.manualBookId, new Date().toISOString());
     }
 
@@ -348,7 +348,7 @@ export class ManualBookMatchService {
    * Coupe définitivement le suivi CRON pour cette fiche manuelle ("Ne plus rechercher").
    */
   muteManualBook(libraryId: string, manualBookId: string): { ok: true } {
-    const bookRow = this.catalogRepo.findBookById(manualBookId);
+    const bookRow = this.catalogRepo.findAccessibleBookById(manualBookId, libraryId);
     if (!bookRow || bookRow.source_origin !== 'manual') {
       throw new AppError(404, 'BOOK_NOT_FOUND', 'Fiche manuelle introuvable.');
     }

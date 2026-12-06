@@ -179,11 +179,11 @@ export class SeriesCoverEditionService {
     targetEdition: SeriesEditionTargetInput;
   }): SeriesEditionCoverPreviewResponse {
     const series = this.catalogRepo.findSeriesById(input.seriesId);
-    if (!series) {
+    if (!series || (series.private_library_id && series.private_library_id !== input.libraryId)) {
       throw new AppError(404, 'SERIES_NOT_FOUND', 'Série introuvable.');
     }
 
-    const sourceBook = this.catalogRepo.findBookById(input.sourceBookId);
+    const sourceBook = this.catalogRepo.findAccessibleBookById(input.sourceBookId, input.libraryId);
     if (!sourceBook) {
       throw new AppError(404, 'BOOK_NOT_FOUND', 'Ouvrage source introuvable.');
     }
@@ -310,11 +310,11 @@ export class SeriesCoverEditionService {
     searchMissingInBackground: boolean;
   }): ApplySeriesEditionCoversResponse {
     const series = this.catalogRepo.findSeriesById(input.seriesId);
-    if (!series) {
+    if (!series || (series.private_library_id && series.private_library_id !== input.libraryId)) {
       throw new AppError(404, 'SERIES_NOT_FOUND', 'Série introuvable.');
     }
 
-    const sourceBook = this.catalogRepo.findBookById(input.sourceBookId);
+    const sourceBook = this.catalogRepo.findAccessibleBookById(input.sourceBookId, input.libraryId);
     if (!sourceBook) {
       throw new AppError(404, 'BOOK_NOT_FOUND', 'Ouvrage source introuvable.');
     }
@@ -354,22 +354,23 @@ export class SeriesCoverEditionService {
       );
       appliedBookIds.push(sourceBook.id);
 
-      // Enrichissement non destructif de `book_editions` si la couverture importée portait un ISBN de ce livre
+      // Enrichissement non destructif de `book_editions` uniquement si cette édition ISBN appartient déjà à `sourceBook`
+      // (empêche un utilisateur non-admin de greffer un ISBN arbitraire sur le Catalogue Central ou un autre livre).
       const cleanSrcIsbn = input.targetEdition?.isbn13
         ? isbnUtil.normalizeToIsbn13(input.targetEdition.isbn13)
         : null;
       if (cleanSrcIsbn) {
-        const owner = this.catalogRepo.findBookByIsbn13(cleanSrcIsbn);
-        if (!owner || owner.id === sourceBook.id) {
+        const existingEd = this.catalogRepo.findEditionByIsbn13(cleanSrcIsbn);
+        if (existingEd && existingEd.book_id === sourceBook.id) {
           this.catalogRepo.upsertBookEdition({
             isbn13: cleanSrcIsbn,
             bookId: sourceBook.id,
-            publisher: input.targetEdition?.publisher ?? null,
-            collectionName: input.targetEdition?.collectionName ?? null,
-            publishYear: null,
-            pageCount: null,
+            publisher: input.targetEdition?.publisher ?? existingEd.publisher ?? null,
+            collectionName: input.targetEdition?.collectionName ?? existingEd.collection_name ?? null,
+            publishYear: existingEd.publish_year,
+            pageCount: existingEd.page_count,
             coverKey: input.sourceCoverKey,
-            source: 'auto',
+            source: existingEd.source || 'auto',
             now
           });
         }
@@ -497,7 +498,7 @@ export class SeriesCoverEditionService {
 
     for (const bookId of input.targetBookIds) {
       try {
-        const book = this.catalogRepo.findBookById(bookId);
+        const book = this.catalogRepo.findAccessibleBookById(bookId, input.libraryId);
         if (!book) {
           stillMissingCount++;
         } else {

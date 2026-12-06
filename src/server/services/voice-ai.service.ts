@@ -295,12 +295,12 @@ export class VoiceAiService {
     return sess;
   }
 
-  private assertOwnedJob(jobId: string, libraryId: string): BackgroundJobRow {
+  private assertOwnedJob(jobId: string, userId: string, libraryId: string): BackgroundJobRow {
     const row = this.jobRepo.findJobById(jobId);
     if (!row || row.type !== 'voice_ai') {
       throw new AppError(404, 'VOICE_JOB_NOT_FOUND', 'Session de dictée vocale introuvable.');
     }
-    if (row.library_id !== libraryId) {
+    if (row.library_id !== libraryId || row.user_id !== userId) {
       throw new AppError(403, 'FORBIDDEN', 'Accès refusé à cette session de dictée vocale.');
     }
     return row;
@@ -1072,6 +1072,7 @@ export class VoiceAiService {
   // ==================== ÉTAPE 3 : ARBITRAGE PERSISTÉ & COMMIT LOT ====================
 
   updateItemArbitration(input: {
+    userId: string;
     libraryId: string;
     jobId: string;
     itemId: string;
@@ -1083,7 +1084,7 @@ export class VoiceAiService {
       ignored?: boolean;
     };
   }): BackgroundJobView {
-    const row = this.assertOwnedJob(input.jobId, input.libraryId);
+    const row = this.assertOwnedJob(input.jobId, input.userId, input.libraryId);
     const result = this.parseResult(row);
     const target = result.items.find((it) => it.id === input.itemId);
     if (!target) {
@@ -1148,7 +1149,7 @@ export class VoiceAiService {
     commitJob?: BackgroundJobView;
     job: BackgroundJobView;
   } {
-    const row = this.assertOwnedJob(input.jobId, input.libraryId);
+    const row = this.assertOwnedJob(input.jobId, input.userId, input.libraryId);
     const result = this.parseResult(row);
 
     let targetCount = 0;
@@ -1204,7 +1205,7 @@ export class VoiceAiService {
     const libraryId = ctx.job.library_id ?? '';
 
     const voiceRow = this.jobRepo.findJobById(voiceJobId);
-    if (!voiceRow || voiceRow.library_id !== libraryId) {
+    if (!voiceRow || voiceRow.library_id !== libraryId || voiceRow.user_id !== userId) {
       return { result: { voiceJobId, committedCount: 0, unresolvedLabels: [] }, total: 0 };
     }
 
@@ -1380,8 +1381,8 @@ export class VoiceAiService {
     return rows.map(mapJobRowToView);
   }
 
-  archiveVoiceJob(input: { libraryId: string; jobId: string }): BackgroundJobView {
-    const row = this.assertOwnedJob(input.jobId, input.libraryId);
+  archiveVoiceJob(input: { userId: string; libraryId: string; jobId: string }): BackgroundJobView {
+    const row = this.assertOwnedJob(input.jobId, input.userId, input.libraryId);
     const updated = this.jobRepo.archiveJob(row.id, new Date().toISOString()) ?? row;
     this.onJobChanged?.(updated);
     return mapJobRowToView(updated);

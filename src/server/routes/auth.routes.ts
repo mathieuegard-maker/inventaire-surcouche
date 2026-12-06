@@ -83,7 +83,7 @@ export function createAuthRoutes(
 
   router.post('/logout', requireAuth, (c) => {
     const auth = c.get('auth')!;
-    authService.logout(auth.sessionTokenHash);
+    authService.logout(auth.sessionTokenHash, auth.userId);
     clearSessionCookie(c);
     return c.json({ ok: true });
   });

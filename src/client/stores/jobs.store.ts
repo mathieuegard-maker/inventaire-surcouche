@@ -300,6 +300,13 @@ export const useJobsStore = defineStore('jobs', () => {
     isStreamConnected.value = false;
   }
 
+  function resetState(): void {
+    disconnectStream();
+    jobs.value = [];
+    photoHistory.value = [];
+    voiceHistory.value = [];
+  }
+
   return {
     jobs,
     photoHistory,
@@ -328,6 +335,7 @@ export const useJobsStore = defineStore('jobs', () => {
     refreshPhotoHistory,
     refreshVoiceHistory,
     connectStream,
-    disconnectStream
+    disconnectStream,
+    resetState
   };
 });

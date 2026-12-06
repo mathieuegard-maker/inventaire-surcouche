@@ -10,7 +10,7 @@ import type { AppVariables } from './auth.middleware';
 import { AppError } from './error.middleware';
 
 const SENSITIVE_KEY_RE =
-  /(password|passwd|secret|token|cookie|authorization|apikey|api_key|privatekey|private_jwk|p256dh|auth)/i;
+  /(password|passwd|secret|token|cookie|authorization|apikey|api_key|privatekey|private_jwk|p256dh|auth|invitecode|notes)/i;
 const HEAVY_CONTENT_KEY_RE =
   /(imagedataurl|audiobase64|csvcontent|dataurl|filecontent|imagebase64|rawxml|filedata|base64)/i;
 const MAX_BODY_INSPECT_BYTES = 64 * 1024;

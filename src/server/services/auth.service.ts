@@ -105,6 +105,7 @@ export class AuthService {
     attempts: number;
     clientIp: string;
   }) => void;
+  private readonly onSessionInvalidated?: (userId: string) => void;
 
   constructor(deps: {
     db: DatabaseAdapter;
@@ -118,6 +119,7 @@ export class AuthService {
       attempts: number;
       clientIp: string;
     }) => void;
+    onSessionInvalidated?: (userId: string) => void;
   }) {
     this.db = deps.db;
     this.userRepo = deps.userRepo;
@@ -125,6 +127,7 @@ export class AuthService {
     this.config = deps.config;
     this.mailSender = deps.mailSender;
     this.onResetBruteForce = deps.onResetBruteForce;
+    this.onSessionInvalidated = deps.onSessionInvalidated;
   }
 
   private createSessionToken(userId: string): { rawToken: string; expiresAt: string } {
@@ -355,8 +358,11 @@ export class AuthService {
     };
   }
 
-  logout(sessionTokenHash: string): void {
+  logout(sessionTokenHash: string, userId?: string): void {
     this.userRepo.deleteSession(sessionTokenHash);
+    if (userId) {
+      this.onSessionInvalidated?.(userId);
+    }
   }
 
   async requestPasswordReset(identifier: string): Promise<{ maskedEmail: string; devCode?: string }> {
@@ -431,6 +437,7 @@ export class AuthService {
       this.userRepo.markPasswordResetUsed(activeRow.token_hash, now);
       this.userRepo.deleteAllUserSessions(user.id);
     });
+    this.onSessionInvalidated?.(user.id);
   }
 
   updateProfile(
@@ -493,6 +500,10 @@ export class AuthService {
         }
       }
     });
+
+    if (patch.newPassword) {
+      this.onSessionInvalidated?.(userId);
+    }
 
     return this.buildProfilePayload(userId);
   }
@@ -559,6 +570,8 @@ export class AuthService {
       // Supprime l'utilisateur + ses sessions, lectures, genres défaut, abonnements amis, push, quotas en cascade
       this.userRepo.deleteUser(userId);
     });
+
+    this.onSessionInvalidated?.(userId);
 
     return { deletedLibrary, promotedOwnerUserId };
   }

@@ -8,6 +8,8 @@ import { useAuthStore } from './stores/auth.store';
 import { useUiStore } from './stores/ui.store';
 import { useJobsStore } from './stores/jobs.store';
 import { useLibraryStore } from './stores/library.store';
+import { useScanStore } from './stores/scan.store';
+import { useSocialStore } from './stores/social.store';
 import { isDevEnvironment } from './utils/env.util';
 import { t } from '../shared/locales';
 
@@ -21,6 +23,8 @@ const authStore = useAuthStore();
 const uiStore = useUiStore();
 const jobsStore = useJobsStore();
 const libraryStore = useLibraryStore();
+const scanStore = useScanStore();
+const socialStore = useSocialStore();
 const isDevEnv = isDevEnvironment();
 
 const tutorialDismissedLocally = ref(false);
@@ -71,23 +75,41 @@ async function handleCloseTutorial(skipped: boolean): Promise<void> {
   }
 }
 
+// Observe le couple strict (userId:libraryId) :
+// - Zéro reset sur un simple updateProfile (thème, pseudo, tutoriel),
+// - Reset mémoire complet de tous les stores + bascule historique & SSE à toute déconnexion ou changement de compte/foyer.
 watch(
-  () => authStore.isAuthenticated,
-  async (loggedIn) => {
-    if (loggedIn) {
-      await libraryStore.hydrateFromLocalCache();
-      void libraryStore.syncNow();
-      const onboardingOpen = Boolean(
-        authStore.profile &&
-          (!authStore.profile.user.tutorialSeen || !authStore.profile.user.onboardingNotifSeen)
-      );
-      void libraryStore.fetchManualMatches({ autoOpenIfPending: !onboardingOpen });
-      jobsStore.connectStream();
-    } else {
+  () => (authStore.profile ? `${authStore.profile.user.id}:${authStore.profile.library.id}` : null),
+  async (nextScope, prevScope) => {
+    if (!nextScope) {
       tutorialDismissedLocally.value = false;
       uiStore.closeTutorial();
-      jobsStore.disconnectStream();
+      jobsStore.resetState();
+      scanStore.resetState();
+      libraryStore.resetState();
+      socialStore.resetState();
+      return;
     }
+
+    const switchedIdentityOrLibrary = Boolean(prevScope && prevScope !== nextScope);
+    if (switchedIdentityOrLibrary) {
+      tutorialDismissedLocally.value = false;
+      uiStore.closeTutorial();
+      jobsStore.resetState();
+      scanStore.resetState();
+      libraryStore.resetState();
+      socialStore.resetState();
+    }
+
+    scanStore.reloadRecentSearchHistoryForCurrentUser();
+    await libraryStore.hydrateFromLocalCache();
+    void libraryStore.syncNow(switchedIdentityOrLibrary ? { forceFullPull: true } : undefined);
+    const onboardingOpen = Boolean(
+      authStore.profile &&
+        (!authStore.profile.user.tutorialSeen || !authStore.profile.user.onboardingNotifSeen)
+    );
+    void libraryStore.fetchManualMatches({ autoOpenIfPending: !onboardingOpen });
+    jobsStore.connectStream();
   },
   { immediate: true }
 );

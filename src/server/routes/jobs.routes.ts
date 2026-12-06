@@ -17,7 +17,7 @@ import {
 import type { AppVariables } from '../middleware/auth.middleware';
 import { AppError } from '../middleware/error.middleware';
 import { createUserRateLimitMiddleware } from '../middleware/rate-limit.middleware';
-import type { JobRepository } from '../repositories/job.repo';
+import { PERSONAL_ACCOUNT_JOB_TYPES, type JobRepository } from '../repositories/job.repo';
 import type { PhotoAiService } from '../services/photo-ai.service';
 import type { SecurityMonitorService } from '../services/security-monitor.service';
 import type { VoiceAiService } from '../services/voice-ai.service';
@@ -132,11 +132,16 @@ export function createJobsRoutes(deps: {
         sendEvent('snapshot', { jobs: snapshot });
 
         unsubscribe = deps.worker.subscribe((evt) => {
-          // BB-02 : scoping strict par foyer courant (zéro fuite d'un ancien foyer quitté)
-          const matchesHousehold = evt.libraryId
-            ? evt.libraryId === auth.libraryId
-            : evt.userId === auth.userId;
-          if (matchesHousehold) {
+          // Scoping strict :
+          // - Jobs personnels (Photo IA, Dictée IA, Import) : strictement `user_id` ET `library_id` du compte
+          // - Jobs collectifs foyer (séries, veille nouveautés…) : `library_id` du foyer courant
+          const isPersonalJob = PERSONAL_ACCOUNT_JOB_TYPES.has(evt.job.type);
+          const matchesScope = isPersonalJob
+            ? evt.userId === auth.userId && evt.libraryId === auth.libraryId
+            : evt.libraryId
+              ? evt.libraryId === auth.libraryId
+              : evt.userId === auth.userId;
+          if (matchesScope) {
             sendEvent('job', evt.job);
           }
         });
@@ -174,9 +179,12 @@ export function createJobsRoutes(deps: {
     if (!existing) {
       throw new AppError(404, 'JOB_NOT_FOUND', 'Traitement introuvable.');
     }
-    const authorized = existing.library_id
-      ? existing.library_id === auth.libraryId
-      : existing.user_id === auth.userId;
+    const isPersonalJob = PERSONAL_ACCOUNT_JOB_TYPES.has(existing.type);
+    const authorized = isPersonalJob
+      ? existing.user_id === auth.userId && existing.library_id === auth.libraryId
+      : existing.library_id
+        ? existing.library_id === auth.libraryId
+        : existing.user_id === auth.userId;
     if (!authorized) {
       throw new AppError(403, 'FORBIDDEN', 'Accès refusé à ce traitement.');
     }
@@ -458,6 +466,7 @@ export function createJobsRoutes(deps: {
     const itemId = c.req.param('itemId');
     const patch = c.req.valid('json');
     const job = deps.voiceAiService.updateItemArbitration({
+      userId: auth.userId,
       libraryId: auth.libraryId,
       jobId,
       itemId,
@@ -487,6 +496,7 @@ export function createJobsRoutes(deps: {
     const auth = c.get('auth')!;
     const jobId = c.req.param('jobId');
     const job = deps.voiceAiService.archiveVoiceJob({
+      userId: auth.userId,
       libraryId: auth.libraryId,
       jobId
     });

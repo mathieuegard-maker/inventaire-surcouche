@@ -12,6 +12,7 @@ import { applySqlMigrations } from './db/migrator';
 import { SqliteDatabaseAdapter } from './db/sqlite.adapter';
 import type { BibliographicConnectors } from './connectors/types';
 import type { GeminiConnector } from './connectors/gemini.connector';
+import type { MailSender } from './connectors/resend.connector';
 
 /** Fetch mock de couverture neutre (404 immédiat) empêchant toute fuite HTTP Internet pendant Vitest. */
 export const noopCoverFetch: typeof fetch = (async () => new Response('', { status: 404 })) as typeof fetch;
@@ -26,6 +27,7 @@ export function createTestAppContext(options?: {
   envOverrides?: Record<string, string | undefined>;
   connectors?: BibliographicConnectors;
   geminiConnector?: GeminiConnector;
+  mailSender?: MailSender;
   coverFetchImpl?: typeof fetch;
   rateLimitEnabled?: boolean;
 }): {
@@ -48,6 +50,7 @@ export function createTestAppContext(options?: {
     config,
     connectors: options?.connectors,
     geminiConnector: options?.geminiConnector,
+    mailSender: options?.mailSender,
     coverFetchImpl: options?.coverFetchImpl ?? noopCoverFetch,
     rateLimitEnabled: options?.rateLimitEnabled ?? false
   });
