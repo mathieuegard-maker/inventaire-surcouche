@@ -607,14 +607,18 @@ async function handleBurstBatchAction(action: BatchActionType): Promise<void> {
   try {
     await libraryStore.applyBatchStatus({ bookIds: eligible.map((b) => b.id), status: target });
     const firstBook = eligible[0];
-    scanStore.recordRecentSearchHistory({
-      source: 'burst',
-      action: target,
-      title: eligible.length === 1 ? firstBook.title : `${firstBook.title} (+${eligible.length - 1})`,
-      count: eligible.length,
-      bookId: eligible.length === 1 ? firstBook.id : null,
-      coverUrl: firstBook.coverUrl ?? null
-    });
+    // Met à jour individuellement chaque livre validé dans l'historique (remplace son entrée "Consulté" sans doublon)
+    for (const book of [...eligible].reverse()) {
+      scanStore.recordRecentSearchHistory({
+        source: 'burst',
+        action: target,
+        title: book.title,
+        count: 1,
+        bookId: book.id,
+        isbn13: book.primaryIsbn13 ?? null,
+        coverUrl: book.coverUrl ?? null
+      });
+    }
     scanStore.clearBurstItems();
     const bannerMsg =
       eligible.length === 1
@@ -705,16 +709,15 @@ function handleUnknownIsbnCreated(book: BookView): void {
     scanStore.resolveBurstEntryWithCreatedBook(isbn, book);
     return;
   }
-  if (book.ownershipStatus === 'owned' || book.ownershipStatus === 'wish') {
-    scanStore.recordRecentSearchHistory({
-      source: source === 'simple' ? 'simple' : 'search',
-      action: book.ownershipStatus,
-      title: book.title,
-      count: 1,
-      bookId: book.id,
-      coverUrl: book.coverUrl
-    });
-  }
+  scanStore.recordRecentSearchHistory({
+    source: source === 'simple' ? 'simple' : 'search',
+    action: book.ownershipStatus === 'owned' || book.ownershipStatus === 'wish' ? book.ownershipStatus : 'consulted',
+    title: book.title,
+    count: 1,
+    bookId: book.id,
+    isbn13: book.primaryIsbn13 ?? isbn,
+    coverUrl: book.coverUrl
+  });
   void router.push({
     path: `/book/${encodeURIComponent(book.id)}`,
     query: source === 'simple' ? { from: 'simple-scan' } : { from: 'search' }
@@ -730,6 +733,15 @@ async function resolveAndOpenSimple(raw: string): Promise<void> {
 
   if (uiStore.isOffline) {
     await libraryStore.addPendingOfflineScan(isbn13);
+    scanStore.recordRecentSearchHistory({
+      source: 'simple',
+      action: 'consulted',
+      title: isbn13,
+      count: 1,
+      bookId: null,
+      isbn13,
+      coverUrl: null
+    });
     uiStore.pushToast(t('scan.simpleOfflineSaved', { isbn: isbn13 }), 'warning');
     return;
   }
@@ -738,8 +750,26 @@ async function resolveAndOpenSimple(raw: string): Promise<void> {
   try {
     const book = await libraryStore.resolveIsbnPreview(isbn13, 'barcode_simple');
     if (book) {
+      scanStore.recordRecentSearchHistory({
+        source: 'simple',
+        action: 'consulted',
+        title: book.title,
+        count: 1,
+        bookId: book.id,
+        isbn13: book.primaryIsbn13 ?? isbn13,
+        coverUrl: book.coverUrl ?? null
+      });
       await router.push({ path: `/book/${encodeURIComponent(book.id)}`, query: { from: 'simple-scan' } });
     } else {
+      scanStore.recordRecentSearchHistory({
+        source: 'simple',
+        action: 'not_found',
+        title: isbn13,
+        count: 1,
+        bookId: null,
+        isbn13,
+        coverUrl: null
+      });
       openUnknownIsbnModal(isbn13, 'simple');
     }
   } finally {
@@ -748,6 +778,18 @@ async function resolveAndOpenSimple(raw: string): Promise<void> {
 }
 
 function openSearchBook(bookId: string): void {
+  const clicked = scanStore.searchBooks.find((b) => b.id === bookId);
+  if (clicked) {
+    scanStore.recordRecentSearchHistory({
+      source: 'search',
+      action: 'consulted',
+      title: clicked.title,
+      count: 1,
+      bookId: clicked.id,
+      isbn13: clicked.primaryIsbn13 ?? null,
+      coverUrl: clicked.coverUrl ?? null
+    });
+  }
   libraryStore.setNavigationList(scanStore.searchBooks.map((b) => b.id));
   void router.push({ path: `/book/${encodeURIComponent(bookId)}`, query: { from: 'search' } });
 }
@@ -941,6 +983,7 @@ async function handleCreateTabCompleted(book: BookView): Promise<void> {
       title: book.title,
       count: 1,
       bookId: book.id,
+      isbn13: book.primaryIsbn13 ?? null,
       coverUrl: book.coverUrl
     });
   }
@@ -955,8 +998,26 @@ async function importExternalAndOpen(isbn13: string): Promise<void> {
   try {
     const book = await libraryStore.resolveIsbnPreview(isbn13, 'text_search');
     if (book) {
+      scanStore.recordRecentSearchHistory({
+        source: 'search',
+        action: 'consulted',
+        title: book.title,
+        count: 1,
+        bookId: book.id,
+        isbn13: book.primaryIsbn13 ?? isbn13,
+        coverUrl: book.coverUrl ?? null
+      });
       await router.push({ path: `/book/${encodeURIComponent(book.id)}`, query: { from: 'search' } });
     } else {
+      scanStore.recordRecentSearchHistory({
+        source: 'search',
+        action: 'not_found',
+        title: isbn13,
+        count: 1,
+        bookId: null,
+        isbn13,
+        coverUrl: null
+      });
       openUnknownIsbnModal(isbn13, 'search');
     }
   } finally {

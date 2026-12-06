@@ -1,9 +1,9 @@
 <!-- src/client/components/acquisition/RecentSearchHistoryAccordion.vue -->
-<!-- Historique commun (conservé pendant 1 mois) des dernières validations effectuées depuis
-     Scan simple, Mode Rafale et Recherche texte. -->
+<!-- Historique commun (conservé pendant 1 mois) de toutes les recherches et scans effectués depuis
+     Scan simple, Mode Rafale, Recherche texte et Vérification rapide. -->
 <script setup lang="ts">
 import { useRouter } from 'vue-router';
-import { BookOpen, Clock, Trash2 } from '@lucide/vue';
+import { BookOpen, Clock, Search, Trash2 } from '@lucide/vue';
 import { useScanStore, type RecentSearchHistoryItem } from '../../stores/scan.store';
 import { formatShortDateTimeFr } from '../../utils/date-format.util';
 import { t } from '../../../shared/locales';
@@ -23,12 +23,39 @@ function formatDate(iso: string): string {
 function sourceLabel(source: RecentSearchHistoryItem['source']): string {
   if (source === 'burst') return t('scan.recentHistorySourceBurst');
   if (source === 'simple') return t('scan.recentHistorySourceSimple');
+  if (source === 'quick_check') return t('scan.recentHistorySourceQuickCheck');
   return t('scan.recentHistorySourceSearch');
+}
+
+function actionLabel(entry: RecentSearchHistoryItem): string {
+  if (entry.action === 'owned') return t('scan.recentHistoryActionOwned');
+  if (entry.action === 'wish') return t('scan.recentHistoryActionWish');
+  if (entry.action === 'not_found') return t('scan.recentHistoryActionNotFound');
+  if (entry.source === 'search' && !entry.bookId) return t('scan.recentHistoryActionSearched');
+  return t('scan.recentHistoryActionConsulted');
+}
+
+function actionBadgeClass(action: RecentSearchHistoryItem['action']): string {
+  if (action === 'owned') return 'ds-badge--success';
+  if (action === 'wish') return 'ds-badge--accent';
+  if (action === 'not_found') return 'ds-badge--danger';
+  return '';
+}
+
+function isClickable(entry: RecentSearchHistoryItem): boolean {
+  return Boolean(entry.bookId || entry.searchQuery);
 }
 
 function openItem(entry: RecentSearchHistoryItem): void {
   if (entry.bookId) {
     void router.push(`/book/${encodeURIComponent(entry.bookId)}`);
+    return;
+  }
+  if (entry.searchQuery) {
+    scanStore.searchForm = { ...entry.searchQuery };
+    scanStore.activeTab = 'search';
+    void router.replace({ path: '/scan', query: { tab: 'search' } });
+    void scanStore.runCatalogSearch();
   }
 }
 </script>
@@ -53,16 +80,17 @@ function openItem(entry: RecentSearchHistoryItem): void {
       <template v-else>
         <div class="recent-history-list">
           <component
-            :is="entry.bookId ? 'button' : 'div'"
+            :is="isClickable(entry) ? 'button' : 'div'"
             v-for="entry in scanStore.recentSearchHistory"
             :key="entry.id"
-            :type="entry.bookId ? 'button' : undefined"
+            :type="isClickable(entry) ? 'button' : undefined"
             class="ds-panel recent-history-card"
-            :class="{ 'recent-history-card--clickable': Boolean(entry.bookId) }"
-            @click="entry.bookId ? openItem(entry) : undefined"
+            :class="{ 'recent-history-card--clickable': isClickable(entry) }"
+            @click="isClickable(entry) ? openItem(entry) : undefined"
           >
             <span class="recent-history-card__thumb">
               <img v-if="entry.coverUrl" :src="entry.coverUrl" :alt="entry.title" loading="lazy" />
+              <Search v-else-if="entry.source === 'search' && !entry.bookId" :size="18" aria-hidden="true" />
               <BookOpen v-else :size="18" aria-hidden="true" />
             </span>
 
@@ -73,17 +101,16 @@ function openItem(entry: RecentSearchHistoryItem): void {
               </span>
               <span class="ds-chips">
                 <span class="ds-badge">{{ sourceLabel(entry.source) }}</span>
-                <span
-                  class="ds-badge"
-                  :class="entry.action === 'owned' ? 'ds-badge--success' : 'ds-badge--accent'"
-                >
-                  {{
-                    entry.action === 'owned'
-                      ? t('scan.recentHistoryActionOwned')
-                      : t('scan.recentHistoryActionWish')
-                  }}
+                <span class="ds-badge" :class="actionBadgeClass(entry.action)">
+                  {{ actionLabel(entry) }}
                 </span>
-                <span v-if="entry.count > 1" class="ds-badge">
+                <span
+                  v-if="entry.source === 'search' && !entry.bookId && entry.action === 'consulted' && entry.count > 0"
+                  class="ds-badge"
+                >
+                  {{ t('scan.recentHistoryResultsCount', { count: entry.count }) }}
+                </span>
+                <span v-else-if="entry.count > 1" class="ds-badge">
                   {{ t('collection.booksCount', { count: entry.count }) }}
                 </span>
               </span>

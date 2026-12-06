@@ -2,10 +2,12 @@
 // Vérifie l'étanchéité stricte de l'historique Scan simple / Rafale / Recherche texte par compte + foyer,
 // la purge automatique de l'ancienne clé globale non scopée (`biblio_recent_search_history_v1`), et `resetState()`.
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { useAuthStore, type AuthProfile } from './auth.store';
-import { useScanStore } from './scan.store';
+import { useLibraryStore } from './library.store';
+import { formatSearchQueryLabel, useScanStore } from './scan.store';
+import type { BookView } from '../../shared/types/domain.types';
 
 function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
@@ -161,5 +163,175 @@ describe('useScanStore — étanchéité de l’historique entre comptes et foye
     expect(scanStore.searchForm.title).toBe('');
     expect(scanStore.hasSearched).toBe(false);
     expect(scanStore.lastCommitBanner).toBeNull();
+  });
+
+  it('enregistre dans l’historique tout scan rafale (trouvé ou introuvable) sans action, et fusionne sans doublon si validé ensuite', async () => {
+    const authStore = useAuthStore();
+    const libraryStore = useLibraryStore();
+    const scanStore = useScanStore();
+
+    authStore.hydrateProfile(makeProfile('usr_mathieu', 'lib_mathieu', 'Mathieu'));
+    scanStore.reloadRecentSearchHistoryForCurrentUser();
+
+    const fakeBook = {
+      id: 'bk_t1',
+      title: 'Tintin au Tibet',
+      primaryIsbn13: '9782203001190',
+      coverUrl: '/api/covers/tintin.webp',
+      ownershipStatus: 'none'
+    } as unknown as BookView;
+
+    const spy = vi.spyOn(libraryStore, 'resolveIsbnPreview').mockImplementation(async (isbn: string) => {
+      if (isbn === '9782203001190') return fakeBook;
+      return null;
+    });
+
+    // 1. Scan rafale d'un livre trouvé (aucune action Collection/Wishlist réalisée)
+    const r1 = scanStore.captureBurstIsbn('9782203001190');
+    expect(r1.status).toBe('added');
+    await vi.waitFor(() => {
+      expect(scanStore.burstItems[0]?.status).toBe('found');
+    });
+
+    expect(scanStore.recentSearchHistory).toHaveLength(1);
+    expect(scanStore.recentSearchHistory[0]).toMatchObject({
+      source: 'burst',
+      action: 'consulted',
+      title: 'Tintin au Tibet',
+      bookId: 'bk_t1',
+      isbn13: '9782203001190',
+      coverUrl: '/api/covers/tintin.webp'
+    });
+
+    // 2. Scan rafale d'un ISBN introuvable -> retenu également dans l'historique
+    const r2 = scanStore.captureBurstIsbn('9782203001206');
+    expect(r2.status).toBe('added');
+    await vi.waitFor(() => {
+      expect(scanStore.burstItems[0]?.status).toBe('not_found');
+    });
+
+    expect(scanStore.recentSearchHistory).toHaveLength(2);
+    expect(scanStore.recentSearchHistory[0]).toMatchObject({
+      source: 'burst',
+      action: 'not_found',
+      title: '9782203001206',
+      bookId: null,
+      isbn13: '9782203001206'
+    });
+
+    // 3. Si le livre consulté est ensuite validé en Collection, son entrée est promue sans doublon
+    scanStore.recordRecentSearchHistory({
+      source: 'burst',
+      action: 'owned',
+      title: 'Tintin au Tibet',
+      count: 1,
+      bookId: 'bk_t1',
+      isbn13: '9782203001190',
+      coverUrl: '/api/covers/tintin.webp'
+    });
+    expect(scanStore.recentSearchHistory).toHaveLength(2);
+    expect(scanStore.recentSearchHistory[0]).toMatchObject({
+      source: 'burst',
+      action: 'owned',
+      bookId: 'bk_t1'
+    });
+
+    // 4. Si l'ISBN introuvable est ensuite créé manuellement, son entrée `not_found` est remplacée sans doublon
+    scanStore.resolveBurstEntryWithCreatedBook('9782203001206', {
+      id: 'bk_created',
+      title: 'Album rare créé',
+      primaryIsbn13: '9782203001206',
+      coverUrl: null,
+      ownershipStatus: 'owned'
+    } as unknown as BookView);
+    expect(scanStore.recentSearchHistory).toHaveLength(2);
+    expect(scanStore.recentSearchHistory[0]).toMatchObject({
+      source: 'burst',
+      action: 'owned',
+      title: 'Album rare créé',
+      bookId: 'bk_created',
+      isbn13: '9782203001206'
+    });
+
+    spy.mockRestore();
+  });
+
+  it('formate et déduplique les recherches textuelles et consultations scan simple', () => {
+    const authStore = useAuthStore();
+    const scanStore = useScanStore();
+
+    authStore.hydrateProfile(makeProfile('usr_mathieu', 'lib_mathieu', 'Mathieu'));
+    scanStore.reloadRecentSearchHistoryForCurrentUser();
+
+    expect(
+      formatSearchQueryLabel({
+        title: '',
+        series: 'Astérix',
+        volumeNumber: '12',
+        author: 'Goscinny',
+        collection: '',
+        publisher: '',
+        isbn: ''
+      })
+    ).toBe('Astérix · T12 · Goscinny');
+
+    // Scan simple consulté sans action, puis passé en Wishlist -> 1 seule entrée mise à jour
+    scanStore.recordRecentSearchHistory({
+      source: 'simple',
+      action: 'consulted',
+      title: 'Blacksad T1',
+      count: 1,
+      bookId: 'bk_blacksad',
+      isbn13: '9782205049657',
+      coverUrl: null
+    });
+    expect(scanStore.recentSearchHistory).toHaveLength(1);
+    expect(scanStore.recentSearchHistory[0].action).toBe('consulted');
+
+    scanStore.recordRecentSearchHistory({
+      source: 'simple',
+      action: 'wish',
+      title: 'Blacksad T1',
+      count: 1,
+      bookId: 'bk_blacksad',
+      isbn13: '9782205049657',
+      coverUrl: null
+    });
+    expect(scanStore.recentSearchHistory).toHaveLength(1);
+    expect(scanStore.recentSearchHistory[0].action).toBe('wish');
+
+    // Même recherche texte relancée deux fois de suite -> 1 seule entrée (remontée en tête)
+    const query = {
+      title: '',
+      series: 'Lanfeust',
+      volumeNumber: '',
+      author: '',
+      collection: '',
+      publisher: '',
+      isbn: ''
+    };
+    scanStore.recordRecentSearchHistory({
+      source: 'search',
+      action: 'consulted',
+      title: 'Lanfeust',
+      count: 8,
+      bookId: null,
+      searchQuery: query
+    });
+    scanStore.recordRecentSearchHistory({
+      source: 'search',
+      action: 'consulted',
+      title: 'Lanfeust',
+      count: 8,
+      bookId: null,
+      searchQuery: query
+    });
+    expect(scanStore.recentSearchHistory).toHaveLength(2);
+    expect(scanStore.recentSearchHistory[0]).toMatchObject({
+      source: 'search',
+      action: 'consulted',
+      title: 'Lanfeust',
+      count: 8
+    });
   });
 });

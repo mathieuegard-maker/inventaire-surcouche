@@ -123,13 +123,18 @@ export interface BurstScannedItem {
   scannedAt: string;
 }
 
+export type RecentSearchHistorySource = 'burst' | 'simple' | 'search' | 'quick_check';
+export type RecentSearchHistoryAction = 'consulted' | 'not_found' | 'owned' | 'wish';
+
 export interface RecentSearchHistoryItem {
   id: string;
-  source: 'burst' | 'simple' | 'search';
-  action: 'owned' | 'wish';
+  source: RecentSearchHistorySource;
+  action: RecentSearchHistoryAction;
   title: string;
   count: number;
   bookId?: string | null;
+  isbn13?: string | null;
+  searchQuery?: SearchFormFields | null;
   coverUrl?: string | null;
   createdAt: string;
 }
@@ -137,6 +142,47 @@ export interface RecentSearchHistoryItem {
 const LEGACY_RECENT_HISTORY_STORAGE_KEY = 'biblio_recent_search_history_v1';
 const RECENT_HISTORY_STORAGE_PREFIX = 'biblio_recent_search_history_v2:';
 const RECENT_HISTORY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const RECENT_HISTORY_MERGE_WINDOW_MS = 30 * 60 * 1000;
+
+function normalizeSearchQueryFingerprint(query?: SearchFormFields | null): string | null {
+  if (!query) return null;
+  const parts = [
+    query.title,
+    query.series,
+    query.volumeNumber,
+    query.author,
+    query.collection,
+    query.publisher,
+    query.isbn
+  ].map((v) => (v ?? '').trim().toLowerCase());
+  return parts.some(Boolean) ? parts.join('|') : null;
+}
+
+export function formatSearchQueryLabel(query: SearchFormFields): string {
+  const parts: string[] = [];
+  const title = query.title.trim();
+  const series = query.series.trim();
+  const vol = query.volumeNumber.trim();
+  const author = query.author.trim();
+  const collection = query.collection.trim();
+  const publisher = query.publisher.trim();
+  const isbn = query.isbn.trim();
+
+  if (series) {
+    parts.push(vol ? `${series} · T${vol}` : series);
+  }
+  if (title && title.toLowerCase() !== series.toLowerCase()) {
+    parts.push(title);
+  }
+  if (!series && vol) {
+    parts.push(`T${vol}`);
+  }
+  if (author) parts.push(author);
+  if (collection) parts.push(collection);
+  if (publisher) parts.push(publisher);
+  if (isbn) parts.push(isbnUtil.normalizeToIsbn13(isbn) ?? isbn);
+  return parts.join(' · ') || isbn || title || series;
+}
 
 function removeLegacyGlobalSearchHistory(): void {
   if (typeof localStorage === 'undefined') return;
@@ -229,15 +275,54 @@ export const useScanStore = defineStore('scan', () => {
   function recordRecentSearchHistory(entry: Omit<RecentSearchHistoryItem, 'id' | 'createdAt'>): void {
     const storageKey = resolveActiveHistoryKey();
     if (!storageKey) return;
-    const cutoff = Date.now() - RECENT_HISTORY_TTL_MS;
+    const nowMs = Date.now();
+    const cutoff = nowMs - RECENT_HISTORY_TTL_MS;
+    const mergeCutoff = nowMs - RECENT_HISTORY_MERGE_WINDOW_MS;
     const current = loadRecentSearchHistory(storageKey);
     const pruned = current.filter((it) => Date.parse(it.createdAt) >= cutoff);
+
+    const normalizedIsbn = entry.isbn13 ? isbnUtil.normalizeToIsbn13(entry.isbn13) ?? entry.isbn13.trim() : null;
+    const incomingQueryFp = normalizeSearchQueryFingerprint(entry.searchQuery);
+    const isPromotionAction = entry.action === 'owned' || entry.action === 'wish';
+
+    // Déduplication intelligente (fenêtre 30 min) :
+    // - Si un livre consulté/introuvable est ensuite ajouté en Collection/Wishlist, on met à jour l'entrée existante (zéro doublon).
+    // - Si le même scan/recherche est re-déclenché avec le même statut récent, on le remonte en tête sans dupliquer.
+    const deduplicated = pruned.filter((it) => {
+      const itTime = Date.parse(it.createdAt);
+      if (!Number.isFinite(itTime) || itTime < mergeCutoff) return true;
+      if (it.source !== entry.source) return true;
+
+      const sameBook = Boolean(entry.bookId && it.bookId && entry.bookId === it.bookId);
+      const itIsbn = it.isbn13 ? isbnUtil.normalizeToIsbn13(it.isbn13) ?? it.isbn13.trim() : null;
+      const sameIsbn = Boolean(normalizedIsbn && itIsbn && normalizedIsbn === itIsbn);
+      const itQueryFp = normalizeSearchQueryFingerprint(it.searchQuery);
+      const sameQuery = Boolean(incomingQueryFp && itQueryFp && incomingQueryFp === itQueryFp && !entry.bookId && !it.bookId);
+
+      if (isPromotionAction) {
+        if ((sameBook || sameIsbn) && (it.action === 'consulted' || it.action === 'not_found' || it.action === entry.action)) {
+          return false;
+        }
+        return true;
+      }
+
+      if (entry.action === 'consulted' && (sameBook || sameIsbn) && it.action === 'not_found') {
+        return false;
+      }
+
+      if ((sameBook || sameIsbn || sameQuery) && it.action === entry.action) {
+        return false;
+      }
+      return true;
+    });
+
     const next: RecentSearchHistoryItem = {
       ...entry,
-      id: `rsh_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      createdAt: new Date().toISOString()
+      isbn13: normalizedIsbn,
+      id: `rsh_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+      createdAt: new Date(nowMs).toISOString()
     };
-    recentSearchHistory.value = [next, ...pruned].slice(0, 100);
+    recentSearchHistory.value = [next, ...deduplicated].slice(0, 100);
     persistRecentSearchHistory(storageKey, recentSearchHistory.value);
   }
 
@@ -496,8 +581,26 @@ export const useScanStore = defineStore('scan', () => {
         if (book) {
           target.status = 'found';
           target.book = book;
+          recordRecentSearchHistory({
+            source: 'burst',
+            action: 'consulted',
+            title: book.title,
+            count: 1,
+            bookId: book.id,
+            isbn13: book.primaryIsbn13 ?? isbn13,
+            coverUrl: book.coverUrl ?? null
+          });
         } else {
           target.status = 'not_found';
+          recordRecentSearchHistory({
+            source: 'burst',
+            action: 'not_found',
+            title: isbn13,
+            count: 1,
+            bookId: null,
+            isbn13,
+            coverUrl: null
+          });
         }
         return;
       } catch {
@@ -506,7 +609,18 @@ export const useScanStore = defineStore('scan', () => {
           continue;
         }
         const target = burstItems.value.find((it) => it.isbn13 === isbn13);
-        if (target) target.status = 'not_found';
+        if (target) {
+          target.status = 'not_found';
+          recordRecentSearchHistory({
+            source: 'burst',
+            action: 'not_found',
+            title: isbn13,
+            count: 1,
+            bookId: null,
+            isbn13,
+            coverUrl: null
+          });
+        }
       }
     }
   }
@@ -531,6 +645,15 @@ export const useScanStore = defineStore('scan', () => {
       target.status = 'found';
       target.book = book;
     }
+    recordRecentSearchHistory({
+      source: 'burst',
+      action: book.ownershipStatus === 'owned' || book.ownershipStatus === 'wish' ? book.ownershipStatus : 'consulted',
+      title: book.title,
+      count: 1,
+      bookId: book.id,
+      isbn13: book.primaryIsbn13 ?? clean,
+      coverUrl: book.coverUrl ?? null
+    });
   }
 
   function removeBurstItem(isbn13: string): void {
@@ -582,6 +705,57 @@ export const useScanStore = defineStore('scan', () => {
       searchSelectedSeriesOptionId.value =
         res.seriesDiscovery?.selectedOptionId ?? res.seriesDiscovery?.options[0]?.id ?? null;
       searchSelectedVolumes.value = [...(res.seriesDiscovery?.preselectedVolumes ?? [])];
+
+      const querySnapshot: SearchFormFields = {
+        title: f.title.trim(),
+        series: f.series.trim(),
+        volumeNumber: f.volumeNumber.trim(),
+        author: f.author.trim(),
+        collection: f.collection.trim(),
+        publisher: f.publisher.trim(),
+        isbn: f.isbn.trim()
+      };
+      const cleanIsbn = querySnapshot.isbn ? isbnUtil.normalizeToIsbn13(querySnapshot.isbn) ?? querySnapshot.isbn : null;
+      const totalResults =
+        (res.seriesDiscovery?.options.length ?? 0) +
+        res.series.length +
+        res.books.length +
+        res.externalBooks.length;
+
+      if (
+        res.books.length === 1 &&
+        res.series.length === 0 &&
+        res.externalBooks.length === 0 &&
+        !(res.seriesDiscovery?.options.length)
+      ) {
+        const single = res.books[0];
+        recordRecentSearchHistory({
+          source: 'search',
+          action: 'consulted',
+          title: single.title,
+          count: 1,
+          bookId: single.id,
+          isbn13: single.primaryIsbn13 ?? cleanIsbn,
+          searchQuery: querySnapshot,
+          coverUrl: single.coverUrl ?? null
+        });
+      } else {
+        const firstCover =
+          res.seriesDiscovery?.options[0]?.coverUrl ??
+          res.books[0]?.coverUrl ??
+          res.externalBooks[0]?.coverUrl ??
+          null;
+        recordRecentSearchHistory({
+          source: 'search',
+          action: totalResults > 0 ? 'consulted' : 'not_found',
+          title: formatSearchQueryLabel(querySnapshot),
+          count: totalResults,
+          bookId: null,
+          isbn13: cleanIsbn,
+          searchQuery: querySnapshot,
+          coverUrl: firstCover
+        });
+      }
     } finally {
       searchLoading.value = false;
     }

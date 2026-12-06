@@ -16,6 +16,7 @@ import BaseModal from '../base/BaseModal.vue';
 import CameraBarcodeModal from './CameraBarcodeModal.vue';
 import UnknownIsbnModal from './UnknownIsbnModal.vue';
 import { useLibraryStore } from '../../stores/library.store';
+import { useScanStore } from '../../stores/scan.store';
 import { useUiStore } from '../../stores/ui.store';
 import { formatIncludedVolumeNumbers } from '../../../shared/bibliographic/integral.util';
 import type { BookView, OwnershipStatus } from '../../../shared/types/domain.types';
@@ -31,6 +32,7 @@ const emit = defineEmits<{
 
 const router = useRouter();
 const libraryStore = useLibraryStore();
+const scanStore = useScanStore();
 const uiStore = useUiStore();
 
 const cameraOpen = ref(false);
@@ -210,6 +212,15 @@ async function handleScannedIsbn(isbn13: string): Promise<void> {
     (localHit.ownershipStatus === 'owned' || Boolean(localHit.ownedViaIntegral) || uiStore.isOffline)
   ) {
     resolvedBook.value = localHit;
+    scanStore.recordRecentSearchHistory({
+      source: 'quick_check',
+      action: 'consulted',
+      title: localHit.title,
+      count: 1,
+      bookId: localHit.id,
+      isbn13: localHit.primaryIsbn13 ?? isbn13,
+      coverUrl: localHit.coverUrl ?? null
+    });
     if (!uiStore.isOffline) {
       void libraryStore.logQuickCheckLocalHit({
         isbn13,
@@ -230,23 +241,51 @@ async function handleScannedIsbn(isbn13: string): Promise<void> {
     if (preview) {
       // Vérifie aussi par identifiant d'œuvre au cas où l'utilisateur possède déjà une autre édition
       const byId = libraryStore.books.find((b) => b.id === preview.id) ?? null;
-      resolvedBook.value = byId
+      const effectiveBook = byId
         ? {
             ...byId,
             ownedViaIntegral: byId.ownedViaIntegral ?? preview.ownedViaIntegral,
             relatedOwnership: preview.relatedOwnership ?? byId.relatedOwnership ?? null
           }
         : preview;
+      resolvedBook.value = effectiveBook;
+      scanStore.recordRecentSearchHistory({
+        source: 'quick_check',
+        action: 'consulted',
+        title: effectiveBook.title,
+        count: 1,
+        bookId: effectiveBook.id,
+        isbn13: effectiveBook.primaryIsbn13 ?? isbn13,
+        coverUrl: effectiveBook.coverUrl ?? null
+      });
     } else {
       resolvedBook.value = null;
       resolveError.value = true;
       resultOpen.value = false;
+      scanStore.recordRecentSearchHistory({
+        source: 'quick_check',
+        action: 'not_found',
+        title: isbn13,
+        count: 1,
+        bookId: null,
+        isbn13,
+        coverUrl: null
+      });
       unknownIsbnOpen.value = true;
     }
   } catch {
     resolvedBook.value = null;
     resolveError.value = true;
     resultOpen.value = false;
+    scanStore.recordRecentSearchHistory({
+      source: 'quick_check',
+      action: 'not_found',
+      title: isbn13,
+      count: 1,
+      bookId: null,
+      isbn13,
+      coverUrl: null
+    });
     unknownIsbnOpen.value = true;
   } finally {
     isResolving.value = false;
@@ -261,6 +300,17 @@ async function quickAdd(status: OwnershipStatus): Promise<void> {
     await libraryStore.applyBatchStatus({ bookIds: [book.id], status });
     const updated = libraryStore.books.find((b) => b.id === book.id);
     resolvedBook.value = updated ?? { ...book, ownershipStatus: status };
+    if (status === 'owned' || status === 'wish') {
+      scanStore.recordRecentSearchHistory({
+        source: 'quick_check',
+        action: status,
+        title: resolvedBook.value.title,
+        count: 1,
+        bookId: resolvedBook.value.id,
+        isbn13: resolvedBook.value.primaryIsbn13 ?? (scannedIsbn.value || null),
+        coverUrl: resolvedBook.value.coverUrl ?? null
+      });
+    }
     uiStore.pushToast(
       status === 'owned' ? t('dashboard.quickCheckAddOwned') : t('dashboard.quickCheckAddWish'),
       'success'
@@ -296,6 +346,15 @@ function handleUnknownIsbnCreated(book: BookView): void {
   resolvedBook.value = book;
   resolveError.value = false;
   resultOpen.value = true;
+  scanStore.recordRecentSearchHistory({
+    source: 'quick_check',
+    action: book.ownershipStatus === 'owned' || book.ownershipStatus === 'wish' ? book.ownershipStatus : 'consulted',
+    title: book.title,
+    count: 1,
+    bookId: book.id,
+    isbn13: book.primaryIsbn13 ?? (scannedIsbn.value || null),
+    coverUrl: book.coverUrl ?? null
+  });
   uiStore.pushToast(
     t('scan.unknownIsbnCreatedToast', { title: book.title, isbn: book.primaryIsbn13 || scannedIsbn.value }),
     'success'

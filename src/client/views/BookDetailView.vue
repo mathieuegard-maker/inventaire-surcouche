@@ -52,6 +52,7 @@ function handleSimpleScanStatusSaved(status: 'owned' | 'wish'): void {
       title: b.title,
       count: 1,
       bookId: b.id,
+      isbn13: b.primaryIsbn13 ?? null,
       coverUrl: b.coverUrl
     });
     scanStore.setCommitBanner(confirmMsg, status);
@@ -64,6 +65,7 @@ function handleSimpleScanStatusSaved(status: 'owned' | 'wish'): void {
       title: b.title,
       count: 1,
       bookId: b.id,
+      isbn13: b.primaryIsbn13 ?? null,
       coverUrl: b.coverUrl
     });
     uiStore.pushToast(confirmMsg, 'success');
