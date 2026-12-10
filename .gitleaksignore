@@ -1,0 +1,5 @@
+# Empreintes exactes de faux positifs vérifiés dans des tests unitaires (*.test.ts uniquement).
+# Aucune règle gitleaks n'est désactivée globalement.
+87dc0223bf94234e8a704b0e7cff09987958d852:src/server/routes/social-stats-admin.test.ts:generic-api-key:916
+dbcea0789be7d2588e283e1dbd3dcdf395b8c202:src/server/services/series-refresh-and-merge-v2230.test.ts:generic-api-key:895
+e26fa39116cf590df2a690bef7283721bbe54ed3:src/core/services/pipeline-logger.service.test.ts:generic-api-key:9

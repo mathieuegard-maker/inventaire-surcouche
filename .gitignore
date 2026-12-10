@@ -60,3 +60,5 @@ full_project_code.txt
 .wrangler/
 scratch/
 data/
+__pycache__/
+*.pyc
