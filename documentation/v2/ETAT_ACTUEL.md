@@ -40,9 +40,16 @@
 
 ---
 
-## 4. Dettes connues / Backlog en réserve
+## 4. Dettes connues & Pistes d'évolution (Backlog)
 
+### Dettes techniques en réserve
 - **Vague P2 (audit KISS/SOLID/DRY `v1.10.0`) :** refactorings structurels non critiques à risque non nul volontairement mis en réserve pour ne pas déstabiliser le socle en production.
+
+### Pistes d'évolution produit (note du 2026-12-06, rapatriées depuis `second-cerveau`)
+- **Détection des nouveautés :** trouver une nouvelle façon de détecter / trouver les nouveautés ; suivi des nouveautés par auteur.
+- **Import & onboarding :** revoir l'onboarding d'import ; import direct pré-mappé depuis **Bubble**, **BDGest**, **Babelio** et **Goodreads**.
+- **Organisation & gestion de collection :** organisation personnalisée (**Emplacement physique** & **Listes / Étagères libres**), champ **État** (*Neuf / Très bon / Bon / Usé*), vue transversale dédiée **« Tomes manquants »** listant tous les trous dans toutes les séries en cours, et **Pile à lire** dédiée.
+- **Prêts :** suivi des prêts plus proactif.
 
 ---
 
