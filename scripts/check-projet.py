@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 INBOX_DIR = Path.home() / "projets" / "_inbox"
-INBOX_TARGET_RE = re.compile(r"(?:^|_)pour-inventaire-surcouche(?:_|\.|$)")
+INBOX_TARGET_RE = re.compile(r"(?:^|_)pour-ma-biblio-cloud(?:_|\.|$)")
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(-dev\.\d+)?$")
 JOURNAL_FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}_[a-z0-9][a-z0-9-]*\.md$")
 BEGIN_INDEX_MARKER = "<!-- BEGIN_INDEX_ACTIF -->"
@@ -435,7 +435,7 @@ def check_inbox_warning() -> None:
     if pending:
         record("WARN", "inbox", f"{len(pending)} fichier(s) en attente dans ~/projets/_inbox : {', '.join(pending)}")
     else:
-        record("OK", "inbox", "Aucun fichier en attente pour inventaire-surcouche")
+        record("OK", "inbox", "Aucun fichier en attente pour ma-biblio-cloud")
 
 
 def main() -> int:

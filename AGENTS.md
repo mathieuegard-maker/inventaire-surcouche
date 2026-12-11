@@ -2,6 +2,8 @@
 
 Ce document complète la Charte Globale pour le dépôt `inventaire-surcouche` (`biblio-collection` V2) et prévaut sur les conventions locales du projet.
 
+**Profil de droits :** Profil 2 — Dev applicatif (cf. `MATRICE_DROITS_AGENTS.md`).
+
 ---
 
 ## 1. Contexte & Mémoire de référence
@@ -76,6 +78,7 @@ Ce document complète la Charte Globale pour le dépôt `inventaire-surcouche` (
 * **Pré-production / Dev (`dev`) :** `/srv/docker/inventaire-surcouche-dev`, URL `https://dev.mabibliocloud.fr` (protégée par **Cloudflare Access**), conteneur `biblio-collection-dev` sur `127.0.0.1:8083`, `APP_ENV=dev`, `CRON_ENABLED=false` (zéro mail/push parasite, `X-Robots-Tag: noindex`, manifeste PWA `Ma Biblio DEV` + badge UI `DEV`). Clonage ponctuel prod → dev (lecture seule sur prod, sessions/push purgés) via `scripts/clone-prod-to-dev.sh`.
 * **Conteneur & Tunnel :** toujours utiliser `docker-compose.tunnel.yml` (port exposé exclusivement sur `127.0.0.1:${BIBLIO_TUNNEL_PORT:-8082}:3000`, non-root `node`, `read_only: true`, `cap_drop: [ALL]`, `no-new-privileges:true`, `mem_limit: 1024m`). Données montées sur `/data` (`biblio.sqlite` + `covers/`), sauvegarde automatique pré-migration dans `deploy.sh`.
 * **En-têtes PWA & Caméra :** préserver `Cache-Control: no-cache, no-store, must-revalidate` sur `/sw.js` et `/sw-push.js`, `Content-Type: application/manifest+json; charset=utf-8` sur `/manifest.webmanifest`, et `Permissions-Policy: camera=(self)`.
+* **Exploitation sans SSH direct (Profil 2) :** zéro `ssh`/`scp` direct vers le Dell (bloqué mécaniquement) — tout déploiement (`dev`/`main`), redémarrage ou consultation de logs passe par un push GitHub puis une demande à `serveur` (`_inbox/` pour prod/jalons, ou demande directe de Mathieu en session d'itération rapide sur `biblio-dev`). `migrations/` est mécaniquement protégé `append-only` ; un `.env` local déclenche une confirmation humaine.
 
 ---
 
