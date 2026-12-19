@@ -450,7 +450,7 @@ async function confirmDelete(): Promise<void> {
     <BaseModal
       :open="overflowModalOpen"
       :title="t('shelves.overflowTitle')"
-      size="sm"
+      max-width="460px"
       @close="overflowModalOpen = false"
     >
       <p class="ds-text-muted">{{ t('shelves.overflowDesc', { count: overflowCount }) }}</p>
@@ -471,7 +471,7 @@ async function confirmDelete(): Promise<void> {
     <BaseModal
       :open="Boolean(deleteTarget)"
       :title="t('shelves.deleteTitle', { name: deleteTarget?.name ?? '' })"
-      size="sm"
+      max-width="460px"
       @close="deleteTarget = null"
     >
       <div v-if="deleteTarget" class="ds-stack">
@@ -527,17 +527,17 @@ async function confirmDelete(): Promise<void> {
 
 .shelves-subtitle {
   margin: 0;
-  font-size: var(--text-base);
+  font-size: var(--text-h3);
   font-weight: 600;
 }
 
 .shelves-hint {
-  font-size: var(--text-sm);
+  font-size: 0.88rem;
 }
 
 .shelves-config-box {
   padding-top: var(--space-2);
-  border-top: 1px solid var(--color-border);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .shelves-levels-grid {
@@ -564,10 +564,10 @@ async function confirmDelete(): Promise<void> {
 }
 
 .shelf-node {
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: var(--space-2) var(--space-3);
-  background: var(--color-surface);
+  background: var(--bg-surface);
 }
 
 .shelf-node--lvl-2 {
@@ -599,15 +599,15 @@ async function confirmDelete(): Promise<void> {
 }
 
 .shelf-node__badge {
-  font-size: var(--text-xs);
-  color: var(--color-text-muted);
-  border: 1px solid var(--color-border);
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-pill);
   padding: 1px var(--space-2);
 }
 
 .shelf-node__count {
-  font-size: var(--text-xs);
+  font-size: 0.8rem;
 }
 
 .shelf-node__actions {
@@ -625,7 +625,7 @@ async function confirmDelete(): Promise<void> {
 .shelf-node__add-child {
   margin-top: var(--space-2);
   padding-top: var(--space-2);
-  border-top: 1px dashed var(--color-border);
+  border-top: 1px dashed var(--border-subtle);
   gap: var(--space-2);
 }
 

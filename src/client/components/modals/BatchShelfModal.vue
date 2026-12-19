@@ -58,7 +58,7 @@ const selectedPath = computed(() => libraryStore.getShelfPath(selectedShelfId.va
 </script>
 
 <template>
-  <BaseModal :open="open" :title="t('shelves.batchTitle')" size="sm" @close="emit('close')">
+  <BaseModal :open="open" :title="t('shelves.batchTitle')" max-width="460px" @close="emit('close')">
     <div class="ds-stack">
       <p class="ds-text-muted">{{ description }}</p>
 
@@ -100,12 +100,12 @@ const selectedPath = computed(() => libraryStore.getShelfPath(selectedShelfId.va
 
 <style scoped>
 .batch-shelf-preview {
-  font-size: var(--text-sm);
+  font-size: 0.9rem;
   font-weight: 600;
-  color: var(--color-text);
+  color: var(--text-primary);
 }
 
 .batch-shelf-hint {
-  font-size: var(--text-xs);
+  font-size: 0.82rem;
 }
 </style>

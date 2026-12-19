@@ -22,8 +22,7 @@ import BookActions from '../components/books/BookActions.vue';
 import IntegralFields from '../components/books/IntegralFields.vue';
 import CoverChangeModal from '../components/modals/CoverChangeModal.vue';
 import SeriesAttachModal from '../components/modals/SeriesAttachModal.vue';
-import BatchShelfModal from '../components/modals/BatchShelfModal.vue';
-import { NO_SHELF_FILTER_VALUE } from '../../shared/bibliographic/shelf-tree.util';
+import ShelfCascadeSelect from '../components/shelves/ShelfCascadeSelect.vue';
 import { useLibraryStore, type BookSeriesContext } from '../stores/library.store';
 import { useScanStore } from '../stores/scan.store';
 import { useUiStore } from '../stores/ui.store';
@@ -40,25 +39,8 @@ const libraryStore = useLibraryStore();
 const scanStore = useScanStore();
 const uiStore = useUiStore();
 
-const shelfModalOpen = ref(false);
-const shelfModalBusy = ref(false);
-
 const bookShelfPath = computed(() => libraryStore.getShelfPath(book.value?.shelfId));
-
-async function confirmBookShelf(shelfId: string | null): Promise<void> {
-  if (!book.value || shelfModalBusy.value) return;
-  shelfModalBusy.value = true;
-  try {
-    await libraryStore.assignBatchShelf({ bookIds: [book.value.id], shelfId });
-    book.value = { ...book.value, shelfId };
-    shelfModalOpen.value = false;
-    uiStore.pushToast(shelfId ? t('shelves.assignedToast') : t('shelves.removedToast'), 'success');
-  } catch (err) {
-    uiStore.pushToast(getErrorMessage(err), 'danger');
-  } finally {
-    shelfModalBusy.value = false;
-  }
-}
+const draftShelfId = ref<string | null>(null);
 
 function handleSimpleScanStatusSaved(status: 'owned' | 'wish'): void {
   const b = book.value;
@@ -278,6 +260,7 @@ function syncReadingForm(b: BookView | null): void {
   readingStatus.value = b?.readingState?.status ?? 'none';
   readingRating.value = b?.readingState?.rating ?? 0;
   readingNotes.value = b?.readingState?.notes ?? '';
+  draftShelfId.value = b?.shelfId ?? null;
 }
 
 async function loadBook(): Promise<void> {
@@ -294,6 +277,9 @@ async function loadBook(): Promise<void> {
     syncReadingForm(cachedImmediate);
   }
   try {
+    if (libraryStore.shelves.length === 0) {
+      void libraryStore.refreshShelves().catch(() => {});
+    }
     const res = await libraryStore.fetchBookDetail(rawId);
     if (seq !== loadSeq) return;
     book.value = res?.book ?? null;
@@ -337,8 +323,15 @@ async function handleSaveReading(): Promise<void> {
       rating: readingRating.value,
       notes: readingNotes.value
     });
-    book.value = { ...book.value, readingState: res.readingState };
+    let nextShelfId = book.value.shelfId ?? null;
+    if (book.value.ownershipStatus === 'owned' && draftShelfId.value !== (book.value.shelfId ?? null)) {
+      await libraryStore.assignBatchShelf({ bookIds: [book.value.id], shelfId: draftShelfId.value });
+      nextShelfId = draftShelfId.value;
+    }
+    book.value = { ...book.value, readingState: res.readingState, shelfId: nextShelfId };
     uiStore.pushToast(res.offlineQueued ? t('batch.offlineQueuedToast') : t('book.readingSavedToast'), 'success', 2400);
+  } catch (err) {
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     savingReading.value = false;
   }
@@ -521,26 +514,14 @@ async function confirmResetOverrides(): Promise<void> {
             </router-link>
           </div>
 
-          <div v-if="book.ownershipStatus === 'owned'" class="ds-row book-shelf-row">
+          <div v-if="book.ownershipStatus === 'owned' && bookShelfPath && book.shelfId" class="ds-row book-shelf-row">
             <FolderTree :size="15" aria-hidden="true" />
             <router-link
-              v-if="bookShelfPath && book.shelfId"
               :to="{ path: '/collection', query: { shelfId: book.shelfId } }"
               class="ds-link"
             >
               {{ bookShelfPath }}
             </router-link>
-            <router-link
-              v-else
-              :to="{ path: '/collection', query: { shelfId: NO_SHELF_FILTER_VALUE } }"
-              class="ds-text-muted"
-            >
-              {{ t('shelves.noneOption') }}
-            </router-link>
-            <button type="button" class="ds-btn ds-btn--ghost ds-btn--sm" @click="shelfModalOpen = true">
-              <Pencil :size="13" aria-hidden="true" />
-              <span>{{ t('shelves.fieldLabel') }}</span>
-            </button>
           </div>
 
           <div v-if="hasDetailedCreators" class="book-creators-roles">
@@ -797,6 +778,30 @@ async function confirmResetOverrides(): Promise<void> {
             />
           </div>
 
+          <div v-if="book.ownershipStatus === 'owned'" class="book-personal-shelf ds-stack">
+            <div class="ds-row ds-row--between">
+              <span class="ds-label book-personal-shelf__title">
+                <FolderTree :size="15" aria-hidden="true" />
+                <span>{{ t('shelves.fieldLabel') }}</span>
+              </span>
+              <router-link to="/profile?tab=shelves" class="ds-link book-personal-shelf__link">
+                {{ t('shelves.manageLink') }}
+              </router-link>
+            </div>
+
+            <p v-if="libraryStore.shelves.length === 0" class="ds-text-muted book-personal-shelf__hint">
+              {{ t('shelves.noShelvesYetHint') }}
+            </p>
+            <template v-else>
+              <ShelfCascadeSelect
+                v-model="draftShelfId"
+                :shelves="libraryStore.shelves"
+                :level-labels="libraryStore.shelfLevelLabels"
+              />
+              <p class="ds-text-muted book-personal-shelf__hint">{{ t('shelves.privateNote') }}</p>
+            </template>
+          </div>
+
           <div class="ds-row detail-actions-end">
             <button type="submit" class="ds-btn ds-btn--primary" :disabled="savingReading">
               {{ savingReading ? t('app.loading') : t('app.save') }}
@@ -804,17 +809,6 @@ async function confirmResetOverrides(): Promise<void> {
           </div>
         </form>
       </div>
-
-      <!-- Modale Étagère rapide (privée foyer) -->
-      <BatchShelfModal
-        :open="shelfModalOpen"
-        target-mode="books"
-        :target-count="1"
-        :initial-shelf-id="book.shelfId ?? null"
-        :submitting="shelfModalBusy"
-        @close="shelfModalOpen = false"
-        @submit="confirmBookShelf"
-      />
 
       <!-- Modale Intégrale rapide (radios proprement alignés en début de ligne) -->
       <BaseModal
@@ -1136,5 +1130,21 @@ async function confirmResetOverrides(): Promise<void> {
   justify-content: space-between;
   gap: var(--space-2);
   font-size: 0.88rem;
+}
+
+.book-personal-shelf {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.book-personal-shelf__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.book-personal-shelf__link,
+.book-personal-shelf__hint {
+  font-size: 0.84rem;
 }
 </style>
