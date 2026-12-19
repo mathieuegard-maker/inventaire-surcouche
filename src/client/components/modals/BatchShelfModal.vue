@@ -37,6 +37,9 @@ watch(
   (isOpen) => {
     if (isOpen) {
       selectedShelfId.value = props.initialShelfId ?? null;
+      if (libraryStore.shelves.length === 0) {
+        void libraryStore.refreshShelves().catch(() => {});
+      }
     }
   }
 );

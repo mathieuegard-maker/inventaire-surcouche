@@ -336,4 +336,78 @@ describe('Household Shelves API (/api/library/shelves)', () => {
     expect(csvText).toContain('Emplacement');
     expect(csvText).toContain('Salon › BD');
   });
+
+  it('inclut aussi les livres privés manuels rattachés à une série lors d’un rangement de série entière', async () => {
+    const ctx = createTestAppContext();
+    cleanups.push(ctx.cleanup);
+    const { app } = ctx.appCtx;
+
+    const alice = await registerTestUser(app, { username: 'Alice', email: 'alice3@example.com' });
+    const now = new Date().toISOString();
+    ctx.appCtx.repos.catalogRepo.createSeries({
+      id: 'ser_priv',
+      franchiseId: null,
+      canonicalName: 'Série Privée',
+      normalizedKey: 'serie privee',
+      editionSignature: '',
+      aliases: [],
+      primaryAuthors: ['Auteur X'],
+      wikidataQid: null,
+      bnfEnsembleIds: [],
+      privateLibraryId: alice.libraryId,
+      now
+    });
+    ctx.appCtx.repos.catalogRepo.upsertBookAutomatic({
+      id: 'bk_priv_1',
+      workCanonicalId: 'work:bk_priv_1',
+      seriesId: 'ser_priv',
+      title: 'Tome Privé 1',
+      normalizedTitle: 'tome prive 1',
+      volumeNumber: 1,
+      volumeLabel: '1',
+      sortOrder: 1,
+      isHorsSerie: false,
+      isIntegral: false,
+      includedVolumes: [],
+      authors: ['Auteur X'],
+      scriptwriters: [],
+      illustrators: [],
+      publisher: null,
+      collectionName: null,
+      publishYear: '2025',
+      pageCount: 48,
+      description: null,
+      language: 'fr',
+      mainCategory: 'BD',
+      subgenres: [],
+      coverKey: null,
+      wikidataQid: null,
+      inventaireUri: null,
+      sourceOrigin: 'manual',
+      privateLibraryId: alice.libraryId,
+      now
+    });
+    await app.request('/api/library/books/batch-status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: alice.cookie },
+      body: JSON.stringify({ bookIds: ['bk_priv_1'], status: 'owned' })
+    });
+
+    const shelfRes = await app.request('/api/library/shelves', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: alice.cookie },
+      body: JSON.stringify({ name: 'Bureau' })
+    });
+    const bureau = ((await shelfRes.json()) as { shelf: ShelfItem }).shelf;
+
+    const batchRes = await app.request('/api/library/shelves/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: alice.cookie },
+      body: JSON.stringify({ seriesIds: ['ser_priv'], shelfId: bureau.id })
+    });
+    expect(batchRes.status).toBe(200);
+    const body = (await batchRes.json()) as { updatedCount: number; updatedBookIds: string[] };
+    expect(body.updatedCount).toBe(1);
+    expect(body.updatedBookIds).toEqual(['bk_priv_1']);
+  });
 });

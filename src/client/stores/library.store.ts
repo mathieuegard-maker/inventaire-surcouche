@@ -87,6 +87,13 @@ function makeOpId(): string {
   return `op_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/**
+ * Supprime les Proxies réactifs Vue 3 avant toute écriture IndexedDB (évite `DataCloneError`).
+ */
+export function toPlainClone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 export const useLibraryStore = defineStore('library', () => {
   const books = ref<BookView[]>([]);
   const series = ref<SeriesView[]>([]);
@@ -219,16 +226,18 @@ export const useLibraryStore = defineStore('library', () => {
   }
 
   async function persistShelvesPayload(payload: LibraryShelvesPayload): Promise<void> {
-    shelves.value = payload.shelves;
-    shelfLevelLabels.value = payload.levelLabels;
+    const plainShelves = toPlainClone(payload.shelves);
+    const plainLabels = toPlainClone(payload.levelLabels);
+    shelves.value = plainShelves;
+    shelfLevelLabels.value = plainLabels;
     await localDb.transaction('rw', [localDb.mirror_shelves, localDb.meta], async () => {
       await localDb.mirror_shelves.clear();
-      if (payload.shelves.length > 0) {
-        await localDb.mirror_shelves.bulkPut(payload.shelves);
+      if (plainShelves.length > 0) {
+        await localDb.mirror_shelves.bulkPut(plainShelves);
       }
       await localDb.meta.put({
         key: SHELF_LEVEL_LABELS_META_KEY,
-        value: JSON.stringify(payload.levelLabels)
+        value: JSON.stringify(plainLabels)
       });
     });
   }
@@ -332,7 +341,7 @@ export const useLibraryStore = defineStore('library', () => {
       for (const bookId of bookIds) {
         const existing = await localDb.mirror_books.get(bookId);
         if (existing) {
-          await localDb.mirror_books.put({ ...existing, shelfId: input.shelfId, updatedAt: now });
+          await localDb.mirror_books.put({ ...toPlainClone(existing), shelfId: input.shelfId, updatedAt: now });
         }
         await enqueueOutboxOp({
           id: makeOpId(),
@@ -363,7 +372,7 @@ export const useLibraryStore = defineStore('library', () => {
       const localUpdates: BookView[] = [];
       for (const b of books.value) {
         if (updatedSet.has(b.id)) {
-          localUpdates.push({ ...b, shelfId: input.shelfId, updatedAt: now });
+          localUpdates.push({ ...toPlainClone(b), shelfId: input.shelfId, updatedAt: now });
         }
       }
       if (localUpdates.length > 0) {

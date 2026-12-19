@@ -320,15 +320,34 @@ async function handleSaveReading(): Promise<void> {
   if (!book.value) return;
   savingReading.value = true;
   try {
-    const res = await libraryStore.saveReadingState(book.value.id, {
-      status: readingStatus.value,
-      rating: readingRating.value,
-      notes: readingNotes.value
-    });
-    let nextShelfId = book.value.shelfId ?? null;
+    const prevReading = book.value.readingState;
+    const readingChanged =
+      readingStatus.value !== (prevReading?.status ?? 'none') ||
+      readingRating.value !== (prevReading?.rating ?? 0) ||
+      readingNotes.value !== (prevReading?.notes ?? '');
+
+    const prevShelfId = book.value.shelfId ?? null;
+    const shelfChanged = book.value.ownershipStatus === 'owned' && draftShelfId.value !== prevShelfId;
+    const applyWholeSeries =
+      book.value.ownershipStatus === 'owned' && propagateShelfToSeries.value && Boolean(book.value.seriesId);
+
+    let nextReadingState = prevReading;
+    let offlineQueued = false;
+    if (readingChanged || (!shelfChanged && !applyWholeSeries)) {
+      const res = await libraryStore.saveReadingState(book.value.id, {
+        status: readingStatus.value,
+        rating: readingRating.value,
+        notes: readingNotes.value
+      });
+      nextReadingState = res.readingState;
+      offlineQueued = res.offlineQueued;
+      book.value = { ...book.value, readingState: nextReadingState };
+    }
+
+    let nextShelfId = prevShelfId;
     let seriesUpdatedCount = 0;
     if (book.value.ownershipStatus === 'owned') {
-      if (propagateShelfToSeries.value && book.value.seriesId) {
+      if (applyWholeSeries && book.value.seriesId) {
         const shelfRes = await libraryStore.assignBatchShelf({
           seriesIds: [book.value.seriesId],
           shelfId: draftShelfId.value
@@ -336,21 +355,22 @@ async function handleSaveReading(): Promise<void> {
         nextShelfId = draftShelfId.value;
         seriesUpdatedCount = shelfRes.updatedCount;
         propagateShelfToSeries.value = false;
-      } else if (draftShelfId.value !== (book.value.shelfId ?? null)) {
+      } else if (shelfChanged) {
         await libraryStore.assignBatchShelf({ bookIds: [book.value.id], shelfId: draftShelfId.value });
         nextShelfId = draftShelfId.value;
       }
     }
-    book.value = { ...book.value, readingState: res.readingState, shelfId: nextShelfId };
-    uiStore.pushToast(
-      res.offlineQueued
-        ? t('batch.offlineQueuedToast')
-        : seriesUpdatedCount > 1
-          ? t('shelves.batchSuccessToast', { count: seriesUpdatedCount })
-          : t('book.readingSavedToast'),
-      'success',
-      2400
-    );
+    book.value = { ...book.value, readingState: nextReadingState, shelfId: nextShelfId };
+
+    if (offlineQueued) {
+      uiStore.pushToast(t('batch.offlineQueuedToast'), 'success', 2400);
+    } else if (applyWholeSeries && seriesUpdatedCount > 0) {
+      uiStore.pushToast(t('shelves.batchSuccessToast', { count: seriesUpdatedCount }), 'success', 2400);
+    } else if (shelfChanged && !readingChanged) {
+      uiStore.pushToast(nextShelfId ? t('shelves.assignedToast') : t('shelves.removedToast'), 'success', 2400);
+    } else {
+      uiStore.pushToast(t('book.readingSavedToast'), 'success', 2400);
+    }
   } catch (err) {
     uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
@@ -799,32 +819,54 @@ async function confirmResetOverrides(): Promise<void> {
             />
           </div>
 
-          <div v-if="book.ownershipStatus === 'owned'" class="book-personal-shelf ds-stack">
+          <div class="book-personal-shelf ds-stack">
             <div class="ds-row ds-row--between">
               <span class="ds-label book-personal-shelf__title">
                 <FolderTree :size="15" aria-hidden="true" />
                 <span>{{ t('shelves.fieldLabel') }}</span>
               </span>
-              <router-link to="/profile?tab=shelves" class="ds-link book-personal-shelf__link">
+              <router-link
+                v-if="book.ownershipStatus === 'owned'"
+                to="/profile?tab=shelves"
+                class="ds-link book-personal-shelf__link"
+              >
                 {{ t('shelves.manageLink') }}
               </router-link>
             </div>
 
-            <p v-if="libraryStore.shelves.length === 0" class="ds-text-muted book-personal-shelf__hint">
-              {{ t('shelves.noShelvesYetHint') }}
-            </p>
-            <template v-else>
-              <ShelfCascadeSelect
-                v-model="draftShelfId"
-                :shelves="libraryStore.shelves"
-                :level-labels="libraryStore.shelfLevelLabels"
-              />
-              <label v-if="book.seriesId" class="ds-checkbox">
-                <input v-model="propagateShelfToSeries" type="checkbox" />
-                <span>{{ t('shelves.propagateToSeriesCheckbox') }}</span>
-              </label>
-              <p class="ds-text-muted book-personal-shelf__hint">{{ t('shelves.privateNote') }}</p>
+            <template v-if="book.ownershipStatus === 'owned'">
+              <p v-if="libraryStore.shelves.length === 0" class="ds-text-muted book-personal-shelf__hint">
+                {{ t('shelves.noShelvesYetHint') }}
+              </p>
+              <template v-else>
+                <ShelfCascadeSelect
+                  v-model="draftShelfId"
+                  :shelves="libraryStore.shelves"
+                  :level-labels="libraryStore.shelfLevelLabels"
+                />
+                <label v-if="book.seriesId" class="ds-checkbox">
+                  <input v-model="propagateShelfToSeries" type="checkbox" />
+                  <span>{{ t('shelves.propagateToSeriesCheckbox') }}</span>
+                </label>
+                <p class="ds-text-muted book-personal-shelf__hint">{{ t('shelves.privateNote') }}</p>
+              </template>
             </template>
+
+            <div v-else-if="book.ownedViaIntegral" class="ds-row ds-row--between">
+              <p class="ds-text-muted book-personal-shelf__hint">
+                {{ t('shelves.integralManagedHint', { title: book.ownedViaIntegral.title }) }}
+              </p>
+              <router-link
+                :to="`/book/${encodeURIComponent(book.ownedViaIntegral.integralBookId)}`"
+                class="ds-btn ds-btn--sm"
+              >
+                {{ t('shelves.openIntegralBtn') }}
+              </router-link>
+            </div>
+
+            <p v-else class="ds-text-muted book-personal-shelf__hint">
+              {{ t('shelves.mustOwnHint') }}
+            </p>
           </div>
 
           <div class="ds-row detail-actions-end">

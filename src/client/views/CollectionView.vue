@@ -17,6 +17,7 @@ import { useBookBatchActions } from '../composables/useBookBatchActions';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
+import { getErrorMessage } from '../utils/error.util';
 import { isExclusiveMainCategoryLabel } from '../../shared/bibliographic/category-classifier';
 import {
   applyBookListFilters,
@@ -302,6 +303,8 @@ async function confirmAssignShelf(shelfId: string | null): Promise<void> {
       shelfModalOpen.value = false;
       clearSelection();
     }
+  } catch (err) {
+    uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
     shelfModalBusy.value = false;
   }
@@ -313,6 +316,9 @@ function openBook(bookId: string): void {
 }
 
 onMounted(() => {
+  if (libraryStore.shelves.length === 0) {
+    void libraryStore.refreshShelves().catch(() => {});
+  }
   if (state.scrollY > 0 && !route.query.category && !route.query.genre && !route.query.author && !route.query.shelfId) {
     window.scrollTo({ top: state.scrollY, behavior: 'auto' });
   }

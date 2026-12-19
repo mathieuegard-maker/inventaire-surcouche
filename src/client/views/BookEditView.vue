@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Image, RotateCcw, Search } from '@lucide/vue';
+import { FolderTree, Image, RotateCcw, Search } from '@lucide/vue';
 import BaseModal from '../components/base/BaseModal.vue';
 import BookLookupModal from '../components/modals/BookLookupModal.vue';
 import CoverChangeModal from '../components/modals/CoverChangeModal.vue';
@@ -10,6 +10,7 @@ import BookCoreFields from '../components/books/BookCoreFields.vue';
 import { mergeCreatorFields } from '../components/books/CreatorsFields.vue';
 import GenresPicker from '../components/books/GenresPicker.vue';
 import IntegralFields from '../components/books/IntegralFields.vue';
+import ShelfCascadeSelect from '../components/shelves/ShelfCascadeSelect.vue';
 import { useLibraryStore } from '../stores/library.store';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
@@ -50,6 +51,8 @@ const mainCategory = ref<BookMainCategory>('BD');
 const genres = ref<string[]>([]);
 const propagateGenresToSeries = ref(false);
 const propagateToCentral = ref(true);
+const shelfId = ref<string | null>(null);
+const propagateShelfToSeries = ref(false);
 
 function hydrateForm(b: BookView): void {
   title.value = b.title;
@@ -67,6 +70,8 @@ function hydrateForm(b: BookView): void {
   pageCount.value = b.pageCount !== null ? String(b.pageCount) : '';
   mainCategory.value = b.mainCategory;
   genres.value = [...b.genres];
+  shelfId.value = b.shelfId ?? null;
+  propagateShelfToSeries.value = false;
 }
 
 async function load(): Promise<void> {
@@ -74,6 +79,9 @@ async function load(): Promise<void> {
   if (!id) return;
   loading.value = true;
   try {
+    if (libraryStore.shelves.length === 0) {
+      void libraryStore.refreshShelves().catch(() => {});
+    }
     const res = await libraryStore.fetchBookDetail(id);
     book.value = res?.book ?? null;
     if (book.value) hydrateForm(book.value);
@@ -126,6 +134,15 @@ async function handleSave(): Promise<void> {
       propagateGenresToSeries: propagateGenresToSeries.value,
       propagateToCentral: authStore.isAdmin ? propagateToCentral.value : undefined
     });
+
+    if (book.value.ownershipStatus === 'owned') {
+      const targetSeriesId = oneShotForced.value ? null : book.value.seriesId;
+      if (propagateShelfToSeries.value && targetSeriesId) {
+        await libraryStore.assignBatchShelf({ seriesIds: [targetSeriesId], shelfId: shelfId.value });
+      } else if (shelfId.value !== (book.value.shelfId ?? null)) {
+        await libraryStore.assignBatchShelf({ bookIds: [book.value.id], shelfId: shelfId.value });
+      }
+    }
 
     await returnToBookCleanly(book.value.id);
   } catch (err) {
@@ -247,6 +264,29 @@ onMounted(() => {
           </label>
         </template>
       </GenresPicker>
+
+      <div v-if="book.ownershipStatus === 'owned'" class="ds-panel ds-stack">
+        <div class="ds-row ds-row--between">
+          <span class="ds-label">
+            <FolderTree :size="15" aria-hidden="true" />
+            {{ t('shelves.fieldLabel') }}
+          </span>
+          <router-link to="/profile?tab=shelves" class="ds-link">{{ t('shelves.manageLink') }}</router-link>
+        </div>
+        <p v-if="libraryStore.shelves.length === 0" class="ds-text-muted">{{ t('shelves.noShelvesYetHint') }}</p>
+        <template v-else>
+          <ShelfCascadeSelect
+            v-model="shelfId"
+            :shelves="libraryStore.shelves"
+            :level-labels="libraryStore.shelfLevelLabels"
+          />
+          <label v-if="!oneShotForced && book.seriesId" class="ds-checkbox">
+            <input v-model="propagateShelfToSeries" type="checkbox" />
+            <span>{{ t('shelves.propagateToSeriesCheckbox') }}</span>
+          </label>
+          <p class="ds-text-muted">{{ t('shelves.privateNote') }}</p>
+        </template>
+      </div>
 
       <div v-if="authStore.isAdmin" class="ds-panel edit-admin-central-box">
         <label class="ds-checkbox">

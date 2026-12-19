@@ -387,7 +387,7 @@ export class ShelfService {
       );
 
       for (const sid of targetSeriesSet) {
-        const seriesBooks = this.catalogRepo.listBooksBySeriesId(sid);
+        const seriesBooks = this.catalogRepo.listBooksBySeriesId(sid, input.libraryId);
         for (const b of seriesBooks) {
           if (!ownedBookIds.has(b.id)) continue;
           const libRow = this.libraryRepo.findLibraryBook(input.libraryId, b.id);
