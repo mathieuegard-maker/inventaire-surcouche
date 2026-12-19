@@ -162,6 +162,7 @@ export const fr = {
     modeBooks: 'Livres',
     modeSeries: 'Séries',
     modeOneshots: 'One-shots',
+    modeShelves: 'Étagères',
     filterPlaceholder: 'Filtrer par titre, série, auteur, éditeur, genre...',
     sortDate: 'Récents',
     sortAlpha: 'Alphabétique (A → Z)',
@@ -1865,7 +1866,11 @@ export const fr = {
     manageLink: 'Gérer mes étagères',
     privateNote: 'Privé au foyer (jamais partagé aux amis).',
     activityBatchAssigned: 'a rangé {count} livre(s)',
-    activityConfigUpdated: 'a mis à jour la structure des étagères'
+    activityConfigUpdated: 'a mis à jour la structure des étagères',
+    allRootBtn: 'Toutes les étagères',
+    subLocationsCount: '{count} sous-emplacement(s)',
+    includeDescendants: 'Inclure les sous-niveaux',
+    emptyShelf: 'Aucun livre rangé à cet emplacement.'
   }
 } as const;
 

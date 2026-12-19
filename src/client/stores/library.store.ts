@@ -55,7 +55,7 @@ export interface BookDetailResponse {
 export type { CoverCandidateItem };
 
 export interface CollectionViewMemory {
-  tab: 'books' | 'series' | 'oneshots';
+  tab: 'books' | 'series' | 'oneshots' | 'shelves';
   filters: CompositeListFilters;
   sortBy: 'date' | 'alpha' | 'author';
   page: number;

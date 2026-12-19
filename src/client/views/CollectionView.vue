@@ -11,6 +11,7 @@ import ListControlBar from '../components/base/ListControlBar.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
 import type { BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
 import BatchShelfModal from '../components/modals/BatchShelfModal.vue';
+import CollectionShelvesBrowser from '../components/shelves/CollectionShelvesBrowser.vue';
 import SeriesMergeModal from '../components/modals/SeriesMergeModal.vue';
 import MergeBooksModal from '../components/modals/MergeBooksModal.vue';
 import { useBookBatchActions } from '../composables/useBookBatchActions';
@@ -44,6 +45,23 @@ const seriesShelfModalOpen = ref(false);
 const shelfModalBusy = ref(false);
 const mergeSeriesModalOpen = ref(false);
 const mergeBooksModalOpen = ref(false);
+
+const hasShelves = computed(() => libraryStore.shelves.length > 0);
+
+watch(hasShelves, (present) => {
+  if (!present && state.tab === 'shelves') {
+    state.tab = 'books';
+  }
+});
+
+const shelvesBrowserBooks = computed(() =>
+  applyBookListFilters(libraryStore.ownedBooks, { ...state.filters, shelfId: '' }, libraryStore.shelves)
+);
+
+function openBookFromShelf(bookId: string, navIds: string[]): void {
+  libraryStore.setNavigationList(navIds);
+  void router.push(`/book/${encodeURIComponent(bookId)}`);
+}
 
 const sortOptions = computed(() => [
   { value: 'date', label: t('collection.sortDate') },
@@ -373,6 +391,16 @@ onBeforeUnmount(() => {
       >
         {{ t('collection.modeOneshots') }}
       </button>
+      <button
+        v-if="hasShelves"
+        type="button"
+        role="tab"
+        class="ds-segmented__btn"
+        :class="{ 'ds-segmented__btn--active': state.tab === 'shelves' }"
+        @click="state.tab = 'shelves'"
+      >
+        {{ t('collection.modeShelves') }}
+      </button>
     </div>
 
     <ListControlBar
@@ -381,14 +409,33 @@ onBeforeUnmount(() => {
       :enabled-facets="enabledFacets"
       :sort-value="state.sortBy"
       :sort-options="sortOptions"
-      :show-select-all="state.tab === 'series' ? paginatedSeries.length > 0 : paginatedBooks.length > 0"
+      :show-select-all="
+        state.tab === 'shelves'
+          ? false
+          : state.tab === 'series'
+            ? paginatedSeries.length > 0
+            : paginatedBooks.length > 0
+      "
       @update:filters="(next) => (state.filters = next)"
       @update:sort-value="(v) => (state.sortBy = v as 'date' | 'alpha' | 'author')"
       @select-all="toggleSelectAllPage"
     />
 
+    <!-- Navigation par Étagères (4e onglet affiché dès qu'au moins une étagère est créée) -->
+    <template v-if="state.tab === 'shelves' && hasShelves">
+      <CollectionShelvesBrowser
+        :books="shelvesBrowserBooks"
+        :shelves="libraryStore.shelves"
+        :level-labels="libraryStore.shelfLevelLabels"
+        :selected-book-ids="selectedIds"
+        :initial-shelf-id="state.filters.shelfId"
+        @toggle-select="toggleSelect"
+        @open-book="openBookFromShelf"
+      />
+    </template>
+
     <!-- Liste Séries -->
-    <template v-if="state.tab === 'series'">
+    <template v-else-if="state.tab === 'series'">
       <p v-if="paginatedSeries.length === 0" class="ds-card ds-text-muted">
         {{ t('collection.empty') }}
       </p>
@@ -426,6 +473,7 @@ onBeforeUnmount(() => {
     </template>
 
     <PaginationBar
+      v-if="state.tab !== 'shelves'"
       :page="state.page"
       :total-pages="totalPages"
       :page-size="state.pageSize"
