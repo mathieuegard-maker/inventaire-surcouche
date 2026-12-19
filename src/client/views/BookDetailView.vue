@@ -41,6 +41,7 @@ const uiStore = useUiStore();
 
 const bookShelfPath = computed(() => libraryStore.getShelfPath(book.value?.shelfId));
 const draftShelfId = ref<string | null>(null);
+const propagateShelfToSeries = ref(false);
 
 function handleSimpleScanStatusSaved(status: 'owned' | 'wish'): void {
   const b = book.value;
@@ -261,6 +262,7 @@ function syncReadingForm(b: BookView | null): void {
   readingRating.value = b?.readingState?.rating ?? 0;
   readingNotes.value = b?.readingState?.notes ?? '';
   draftShelfId.value = b?.shelfId ?? null;
+  propagateShelfToSeries.value = false;
 }
 
 async function loadBook(): Promise<void> {
@@ -324,12 +326,31 @@ async function handleSaveReading(): Promise<void> {
       notes: readingNotes.value
     });
     let nextShelfId = book.value.shelfId ?? null;
-    if (book.value.ownershipStatus === 'owned' && draftShelfId.value !== (book.value.shelfId ?? null)) {
-      await libraryStore.assignBatchShelf({ bookIds: [book.value.id], shelfId: draftShelfId.value });
-      nextShelfId = draftShelfId.value;
+    let seriesUpdatedCount = 0;
+    if (book.value.ownershipStatus === 'owned') {
+      if (propagateShelfToSeries.value && book.value.seriesId) {
+        const shelfRes = await libraryStore.assignBatchShelf({
+          seriesIds: [book.value.seriesId],
+          shelfId: draftShelfId.value
+        });
+        nextShelfId = draftShelfId.value;
+        seriesUpdatedCount = shelfRes.updatedCount;
+        propagateShelfToSeries.value = false;
+      } else if (draftShelfId.value !== (book.value.shelfId ?? null)) {
+        await libraryStore.assignBatchShelf({ bookIds: [book.value.id], shelfId: draftShelfId.value });
+        nextShelfId = draftShelfId.value;
+      }
     }
     book.value = { ...book.value, readingState: res.readingState, shelfId: nextShelfId };
-    uiStore.pushToast(res.offlineQueued ? t('batch.offlineQueuedToast') : t('book.readingSavedToast'), 'success', 2400);
+    uiStore.pushToast(
+      res.offlineQueued
+        ? t('batch.offlineQueuedToast')
+        : seriesUpdatedCount > 1
+          ? t('shelves.batchSuccessToast', { count: seriesUpdatedCount })
+          : t('book.readingSavedToast'),
+      'success',
+      2400
+    );
   } catch (err) {
     uiStore.pushToast(getErrorMessage(err), 'danger');
   } finally {
@@ -798,6 +819,10 @@ async function confirmResetOverrides(): Promise<void> {
                 :shelves="libraryStore.shelves"
                 :level-labels="libraryStore.shelfLevelLabels"
               />
+              <label v-if="book.seriesId" class="ds-checkbox">
+                <input v-model="propagateShelfToSeries" type="checkbox" />
+                <span>{{ t('shelves.propagateToSeriesCheckbox') }}</span>
+              </label>
               <p class="ds-text-muted book-personal-shelf__hint">{{ t('shelves.privateNote') }}</p>
             </template>
           </div>

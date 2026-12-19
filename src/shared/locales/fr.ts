@@ -1857,6 +1857,7 @@ export const fr = {
     batchApplyBtn: 'Appliquer l’étagère',
     batchSuccessToast: '{count} livre(s) mis à jour.',
     assignSeriesBtn: 'Étagère de la série',
+    propagateToSeriesCheckbox: 'Appliquer cet emplacement à tous les tomes possédés de la série',
     noShelvesYetHint: 'Configurez vos étagères dans Mon Profil → Étagères pour ranger vos livres.',
     manageLink: 'Gérer mes étagères',
     privateNote: 'Privé au foyer (jamais partagé aux amis).',
