@@ -33,6 +33,7 @@ import { SecurityRepository } from './repositories/security.repo';
 import { ManualBookMatchRepository } from './repositories/manual-match.repo';
 import { CollectiveRepository } from './repositories/collective.repo';
 import { HouseholdActivityRepository } from './repositories/household-activity.repo';
+import { ShelfRepository } from './repositories/shelf.repo';
 import { AuthService } from './services/auth.service';
 import { CoverService } from './services/cover.service';
 import { CollectionGuardService } from './services/acquisition/collection-guard.service';
@@ -45,6 +46,7 @@ import { SeriesGraphService } from './services/acquisition/series-graph.service'
 import { IngestionService } from './services/acquisition/ingestion.service';
 import { LoanService } from './services/loan.service';
 import { LibraryService } from './services/library.service';
+import { ShelfService } from './services/shelf.service';
 import { ManualBookMatchService } from './services/manual-book-match.service';
 import { SyncService } from './services/sync.service';
 import { ReadingService } from './services/reading.service';
@@ -146,6 +148,7 @@ export function createApp(options: CreateAppOptions) {
   const manualMatchRepo = new ManualBookMatchRepository(options.db);
   const collectiveRepo = new CollectiveRepository(options.db);
   const householdActivityRepo = new HouseholdActivityRepository(options.db);
+  const shelfRepo = new ShelfRepository(options.db);
 
   // Référence différée vers securityMonitor (instancié après notificationService) et déconnexion SSE au ban (BB-07)
   let securityMonitorRef: SecurityMonitorService | null = null;
@@ -322,6 +325,7 @@ export function createApp(options: CreateAppOptions) {
     loanRepo,
     readingRepo,
     socialRepo,
+    shelfRepo,
     jobRepo,
     ingestionService,
     comparisonService,
@@ -333,11 +337,19 @@ export function createApp(options: CreateAppOptions) {
     connectors,
     onJobEnqueued: () => worker.nudge()
   });
+  const shelfService = new ShelfService({
+    db: options.db,
+    shelfRepo,
+    libraryRepo,
+    catalogRepo,
+    activityService: householdActivityService
+  });
   const syncService = new SyncService({
     catalogRepo,
     libraryRepo,
     loanRepo,
     readingRepo,
+    shelfRepo,
     ingestionService,
     libraryService,
     activityService: householdActivityService
@@ -790,6 +802,7 @@ export function createApp(options: CreateAppOptions) {
     textBookResolver,
     syncService,
     libraryService,
+    shelfService,
     manualBookMatchService,
     loanService,
     readingService,

@@ -14,6 +14,7 @@ import type { LogRepository } from '../repositories/log.repo';
 import type { BackgroundWorker } from '../workers/background-worker';
 import type { SyncService } from '../services/sync.service';
 import type { LibraryService } from '../services/library.service';
+import type { ShelfService } from '../services/shelf.service';
 import type { ManualBookMatchService } from '../services/manual-book-match.service';
 import type { LoanService } from '../services/loan.service';
 import type { ReadingService } from '../services/reading.service';
@@ -44,6 +45,7 @@ import { createBooksRoutes } from './books.routes';
 import { createJobsRoutes } from './jobs.routes';
 import { createSyncRoutes } from './sync.routes';
 import { createLibraryRoutes } from './library.routes';
+import { createShelvesRoutes } from './shelves.routes';
 import { createLoansRoutes } from './loans.routes';
 import { createReadingRoutes } from './reading.routes';
 import { createSearchRoutes } from './search.routes';
@@ -64,6 +66,7 @@ export interface ApiRouterDeps {
   textBookResolver: TextBookResolverService;
   syncService: SyncService;
   libraryService: LibraryService;
+  shelfService?: ShelfService;
   manualBookMatchService?: ManualBookMatchService;
   loanService: LoanService;
   readingService: ReadingService;
@@ -176,6 +179,9 @@ export function createApiRouter(deps: ApiRouterDeps) {
     })
   );
   api.route('/sync', createSyncRoutes({ syncService: deps.syncService, requireAuth }));
+  if (deps.shelfService) {
+    api.route('/library/shelves', createShelvesRoutes({ shelfService: deps.shelfService, requireAuth }));
+  }
   api.route(
     '/library',
     createLibraryRoutes({

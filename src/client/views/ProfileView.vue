@@ -10,6 +10,7 @@ import {
   BookOpen,
   Copy,
   Download,
+  FolderTree,
   GripVertical,
   History,
   LogOut,
@@ -27,6 +28,7 @@ import BaseModal from '../components/base/BaseModal.vue';
 import ContactModal from '../components/contact/ContactModal.vue';
 import SupportConversationCard from '../components/contact/SupportConversationCard.vue';
 import HouseholdActivityPanel from '../components/profile/HouseholdActivityPanel.vue';
+import ShelvesManagerPanel from '../components/profile/ShelvesManagerPanel.vue';
 import { useAuthStore } from '../stores/auth.store';
 import { useUiStore } from '../stores/ui.store';
 import { useAppUpdate } from '../composables/useAppUpdate';
@@ -45,7 +47,7 @@ import type {
   ThemeId
 } from '../../shared/types/domain.types';
 
-type ProfileTab = 'account' | 'appearance' | 'genres' | 'stats' | 'activity' | 'notifications' | 'help';
+type ProfileTab = 'account' | 'appearance' | 'genres' | 'shelves' | 'stats' | 'activity' | 'notifications' | 'help';
 
 const route = useRoute();
 const router = useRouter();
@@ -61,7 +63,7 @@ const {
   checkOrForceUpdate
 } = useAppUpdate();
 
-const validTabs: ProfileTab[] = ['account', 'appearance', 'genres', 'stats', 'activity', 'notifications', 'help'];
+const validTabs: ProfileTab[] = ['account', 'appearance', 'genres', 'shelves', 'stats', 'activity', 'notifications', 'help'];
 
 function resolveInitialTab(): ProfileTab {
   const raw = typeof route.query.tab === 'string' ? route.query.tab : 'account';
@@ -635,6 +637,17 @@ onMounted(() => {
       >
         <Tags :size="16" aria-hidden="true" />
         <span>{{ t('profile.tabGenres') }}</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="profile-tab-btn"
+        :class="{ 'profile-tab-btn--active': activeTab === 'shelves' }"
+        :aria-selected="activeTab === 'shelves'"
+        @click="selectTab('shelves')"
+      >
+        <FolderTree :size="15" aria-hidden="true" />
+        <span>{{ t('profile.tabShelves') }}</span>
       </button>
 
       <button
@@ -1296,6 +1309,8 @@ onMounted(() => {
     </div>
 
     <!-- ==================== ONGLET 7 : ACTIVITÉ DU FOYER ==================== -->
+    <ShelvesManagerPanel v-else-if="activeTab === 'shelves'" />
+
     <HouseholdActivityPanel v-else-if="activeTab === 'activity'" />
 
     <!-- Modale de confirmation de suppression définitive -->

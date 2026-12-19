@@ -11,6 +11,8 @@ import {
   type CompositeListFilters,
   type ExtractedFilterFacets
 } from '../../../shared/bibliographic/list-filter.util';
+import { NO_SHELF_FILTER_VALUE } from '../../../shared/bibliographic/shelf-tree.util';
+import { useLibraryStore } from '../../stores/library.store';
 import { t } from '../../../shared/locales';
 
 export interface ListSortOption {
@@ -45,6 +47,7 @@ const emit = defineEmits<{
 }>();
 
 const filterModalOpen = ref(false);
+const libraryStore = useLibraryStore();
 
 const activeFilterCount = computed(() => countActiveAdvancedFilters(props.filters));
 
@@ -79,6 +82,13 @@ const activeChips = computed<ActiveChip[]>(() => {
   if (f.integralOnly) chips.push({ key: 'integralOnly', label: t('book.integralLabel') });
   if (f.seriesCompletion === 'complete') chips.push({ key: 'seriesCompletion', label: t('collection.filterSeriesCompletionComplete') });
   if (f.seriesCompletion === 'incomplete') chips.push({ key: 'seriesCompletion', label: t('collection.filterSeriesCompletionIncomplete') });
+  if (f.shelfId?.trim()) {
+    const label =
+      f.shelfId === NO_SHELF_FILTER_VALUE
+        ? t('shelves.unassignedFilterOption')
+        : `${t('shelves.filterLabel')} : ${libraryStore.getShelfPath(f.shelfId) || f.shelfId}`;
+    chips.push({ key: 'shelfId', label });
+  }
   return chips;
 });
 

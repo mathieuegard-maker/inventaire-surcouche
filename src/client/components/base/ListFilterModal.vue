@@ -8,6 +8,8 @@ import {
   type CompositeListFilters,
   type ExtractedFilterFacets
 } from '../../../shared/bibliographic/list-filter.util';
+import { flattenShelfTree, NO_SHELF_FILTER_VALUE } from '../../../shared/bibliographic/shelf-tree.util';
+import { useLibraryStore } from '../../stores/library.store';
 import { t } from '../../../shared/locales';
 
 export type FilterFacetKey =
@@ -20,7 +22,8 @@ export type FilterFacetKey =
   | 'readingStatus'
   | 'loanState'
   | 'integralOnly'
-  | 'seriesCompletion';
+  | 'seriesCompletion'
+  | 'shelfId';
 
 const props = withDefaults(
   defineProps<{
@@ -50,6 +53,7 @@ const emit = defineEmits<{
 }>();
 
 const uid = useId();
+const libraryStore = useLibraryStore();
 const draft = ref<CompositeListFilters>({ ...props.modelValue });
 
 watch(
@@ -179,6 +183,17 @@ function apply(): void {
           <option value="all">{{ t('collection.filterSeriesCompletionAll') }}</option>
           <option value="complete">{{ t('collection.filterSeriesCompletionComplete') }}</option>
           <option value="incomplete">{{ t('collection.filterSeriesCompletionIncomplete') }}</option>
+        </select>
+      </div>
+
+      <div v-if="hasFacet('shelfId')" class="ds-field">
+        <label class="ds-label" :for="`${uid}-shelf`">{{ t('shelves.filterLabel') }}</label>
+        <select :id="`${uid}-shelf`" v-model="draft.shelfId" class="ds-input">
+          <option value="">{{ t('shelves.allOption') }}</option>
+          <option :value="NO_SHELF_FILTER_VALUE">{{ t('shelves.unassignedFilterOption') }}</option>
+          <option v-for="node in flattenShelfTree(libraryStore.shelfTree)" :key="node.id" :value="node.id">
+            {{ node.pathString }}
+          </option>
         </select>
       </div>
     </div>

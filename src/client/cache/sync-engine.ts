@@ -2,7 +2,13 @@
 // Moteur de synchronisation unique : PUSH outbox d'abord, PULL delta ensuite (garantit zéro écrasement d'action hors-ligne).
 
 import { apiRequest } from '../api/client';
-import type { ActiveLoanView, BookView, SeriesView } from '../../shared/types/domain.types';
+import type {
+  ActiveLoanView,
+  BookView,
+  SeriesView,
+  ShelfItem,
+  ShelfLevelLabels
+} from '../../shared/types/domain.types';
 import type { SyncOutboxOperation } from '../../shared/schemas';
 import { localDb, type CachedLoanContact } from './indexeddb';
 
@@ -23,11 +29,14 @@ interface SyncPullResponse {
   loans: ActiveLoanView[];
   contacts: CachedLoanContact[];
   unreadAlertsCount: number;
+  shelves?: ShelfItem[];
+  shelfLevelLabels?: ShelfLevelLabels;
 }
 
 const LAST_SYNC_META_KEY = 'last_sync_at';
 const LAST_LIBRARY_ID_META_KEY = 'last_library_id';
 const LAST_USER_ID_META_KEY = 'last_user_id';
+export const SHELF_LEVEL_LABELS_META_KEY = 'shelf_level_labels';
 
 export async function enqueueOutboxOp(op: SyncOutboxOperation): Promise<void> {
   await localDb.outbox.put(op);
@@ -65,9 +74,11 @@ export async function runSyncCycle(options?: {
         localDb.mirror_series.clear(),
         localDb.mirror_loans.clear(),
         localDb.mirror_contacts.clear(),
+        localDb.mirror_shelves.clear(),
         localDb.outbox.clear(),
         localDb.pending_offline_scans.clear(),
-        localDb.meta.delete(LAST_SYNC_META_KEY)
+        localDb.meta.delete(LAST_SYNC_META_KEY),
+        localDb.meta.delete(SHELF_LEVEL_LABELS_META_KEY)
       ]);
       forceFullPull = true;
     }
@@ -103,7 +114,14 @@ export async function runSyncCycle(options?: {
   // ÉTAPE 3 : Mise à jour atomique du miroir IndexedDB
   await localDb.transaction(
     'rw',
-    [localDb.mirror_books, localDb.mirror_series, localDb.mirror_loans, localDb.mirror_contacts, localDb.meta],
+    [
+      localDb.mirror_books,
+      localDb.mirror_series,
+      localDb.mirror_loans,
+      localDb.mirror_contacts,
+      localDb.mirror_shelves,
+      localDb.meta
+    ],
     async () => {
       if (pullRes.isFullSync) {
         await localDb.mirror_books.clear();
@@ -129,6 +147,20 @@ export async function runSyncCycle(options?: {
       await localDb.mirror_contacts.clear();
       if (pullRes.contacts.length > 0) {
         await localDb.mirror_contacts.bulkPut(pullRes.contacts);
+      }
+
+      if (Array.isArray(pullRes.shelves)) {
+        await localDb.mirror_shelves.clear();
+        if (pullRes.shelves.length > 0) {
+          await localDb.mirror_shelves.bulkPut(pullRes.shelves);
+        }
+      }
+
+      if (Array.isArray(pullRes.shelfLevelLabels)) {
+        await localDb.meta.put({
+          key: SHELF_LEVEL_LABELS_META_KEY,
+          value: JSON.stringify(pullRes.shelfLevelLabels)
+        });
       }
 
       await localDb.meta.put({ key: LAST_SYNC_META_KEY, value: pullRes.serverTime });

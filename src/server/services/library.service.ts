@@ -24,12 +24,15 @@ import type {
   LibraryBookOverrides,
   OwnershipStatus,
   SeriesView,
+  ShelfItem,
+  ShelfLevelLabels,
   UserReadingStateView
 } from '../../shared/types/domain.types';
 import type { BibliographicConnectors } from '../connectors/types';
 import type { DatabaseAdapter } from '../db/database.adapter';
 import type { BookRow, CatalogRepository } from '../repositories/catalog.repo';
 import type { LibraryBookRow, LibraryRepository } from '../repositories/library.repo';
+import type { ShelfRepository } from '../repositories/shelf.repo';
 import type { LoanRepository } from '../repositories/loan.repo';
 import type { ReadingRepository } from '../repositories/reading.repo';
 import type { SocialRepository } from '../repositories/social.repo';
@@ -43,6 +46,7 @@ import { buildActivityItems, type HouseholdActivityService } from './household-a
 import { mapLoanRowToView, type LoanContactSuggestion, type LoanService } from './loan.service';
 import { AppError } from '../middleware/error.middleware';
 import { parseJsonStringArray, parseOverrides } from '../utils/server-helpers.util';
+import { parseShelfLevelLabelsJson } from '../../shared/bibliographic/shelf-tree.util';
 
 export interface BookSeriesContext {
   seriesId: string;
@@ -70,6 +74,8 @@ export interface SyncPullPayload {
   loans: ActiveLoanView[];
   contacts: LoanContactSuggestion[];
   unreadAlertsCount: number;
+  shelves: ShelfItem[];
+  shelfLevelLabels: ShelfLevelLabels;
 }
 
 export interface BatchStatusResult {
@@ -86,6 +92,7 @@ export class LibraryService {
   private readonly loanRepo: LoanRepository;
   private readonly readingRepo: ReadingRepository;
   private readonly socialRepo?: SocialRepository;
+  private readonly shelfRepo?: ShelfRepository;
   private readonly jobRepo: JobRepository;
   private readonly ingestionService: IngestionService;
   private readonly comparisonService: ComparisonTableService;
@@ -104,6 +111,7 @@ export class LibraryService {
     loanRepo: LoanRepository;
     readingRepo: ReadingRepository;
     socialRepo?: SocialRepository;
+    shelfRepo?: ShelfRepository;
     jobRepo: JobRepository;
     ingestionService: IngestionService;
     comparisonService: ComparisonTableService;
@@ -121,6 +129,7 @@ export class LibraryService {
     this.loanRepo = deps.loanRepo;
     this.readingRepo = deps.readingRepo;
     this.socialRepo = deps.socialRepo;
+    this.shelfRepo = deps.shelfRepo;
     this.jobRepo = deps.jobRepo;
     this.ingestionService = deps.ingestionService;
     this.comparisonService = deps.comparisonService;
@@ -393,6 +402,20 @@ export class LibraryService {
     }
 
     const { loans, contacts } = this.loanService.listLoansAndContacts(libraryId, userId);
+    const shelfLevelLabels = this.shelfRepo
+      ? parseShelfLevelLabelsJson(this.shelfRepo.getLevelLabelsJson(libraryId))
+      : ['Pièce', 'Bibliothèque', 'Étagère'];
+    const shelves: ShelfItem[] = this.shelfRepo
+      ? this.shelfRepo.listByLibrary(libraryId).map((s) => ({
+          id: s.id,
+          parentId: s.parent_id,
+          level: s.level,
+          name: s.name,
+          sortOrder: s.sort_order,
+          createdAt: s.created_at,
+          updatedAt: s.updated_at
+        }))
+      : [];
 
     return {
       serverTime,
@@ -403,7 +426,9 @@ export class LibraryService {
       deletedBookIds,
       loans,
       contacts,
-      unreadAlertsCount: this.libraryRepo.countActiveAlerts(libraryId)
+      unreadAlertsCount: this.libraryRepo.countActiveAlerts(libraryId),
+      shelves,
+      shelfLevelLabels
     };
   }
 

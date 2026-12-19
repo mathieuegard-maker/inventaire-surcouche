@@ -2,6 +2,7 @@
 // Service Statistiques (Foyer + Lecture individuelle user_id) & Export utilisateur CSV (UTF-8 BOM) / JSON.
 
 import { escapeCsvCell } from '../../shared/utils/sanitize.util';
+import { buildShelfMap, getShelfPathLabels } from '../../shared/bibliographic/shelf-tree.util';
 import type { LibraryService } from './library.service';
 
 export interface RankedStatItem {
@@ -170,30 +171,39 @@ export class StatsExportService {
   ): { contentType: string; filename: string; body: string } {
     const snap = this.libraryService.buildSyncPullPayload(libraryId, userId);
     const dateSlug = new Date().toISOString().slice(0, 10);
+    const shelfMap = buildShelfMap(snap.shelves ?? []);
+    const levelLabels = snap.shelfLevelLabels ?? ['Pièce', 'Bibliothèque', 'Étagère'];
 
-    const rows = snap.books.map((b) => ({
-      id: b.id,
-      titre: b.title,
-      serie: b.seriesName ?? '',
-      tome: b.volumeLabel ?? '',
-      integrale: b.isIntegral ? 'Oui' : 'Non',
-      tomesInclus: b.includedVolumes.join(', '),
-      auteurs: b.authors.join(', '),
-      scenaristes: b.scriptwriters.join(', '),
-      dessinateurs: b.illustrators.join(', '),
-      coloristes: b.colorists.join(', '),
-      editeur: b.publisher ?? '',
-      annee: b.publishYear ?? '',
-      pages: b.pageCount ?? '',
-      categorie: b.mainCategory,
-      genres: b.genres.join(', '),
-      isbn: b.primaryIsbn13 ?? '',
-      statutFoyer: b.ownershipStatus,
-      preteA: b.activeLoan?.borrowerName ?? '',
-      lecturePerso: b.readingState?.status ?? 'none',
-      notePerso: b.readingState?.rating ?? 0,
-      notesPerso: b.readingState?.notes ?? ''
-    }));
+    const rows = snap.books.map((b) => {
+      const shelfPath = getShelfPathLabels(b.shelfId, shelfMap);
+      return {
+        id: b.id,
+        titre: b.title,
+        serie: b.seriesName ?? '',
+        tome: b.volumeLabel ?? '',
+        integrale: b.isIntegral ? 'Oui' : 'Non',
+        tomesInclus: b.includedVolumes.join(', '),
+        auteurs: b.authors.join(', '),
+        scenaristes: b.scriptwriters.join(', '),
+        dessinateurs: b.illustrators.join(', '),
+        coloristes: b.colorists.join(', '),
+        editeur: b.publisher ?? '',
+        annee: b.publishYear ?? '',
+        pages: b.pageCount ?? '',
+        categorie: b.mainCategory,
+        genres: b.genres.join(', '),
+        isbn: b.primaryIsbn13 ?? '',
+        statutFoyer: b.ownershipStatus,
+        emplacement: shelfPath.join(' › '),
+        emplacementNiveau1: shelfPath[0] ?? '',
+        emplacementNiveau2: shelfPath[1] ?? '',
+        emplacementNiveau3: shelfPath[2] ?? '',
+        preteA: b.activeLoan?.borrowerName ?? '',
+        lecturePerso: b.readingState?.status ?? 'none',
+        notePerso: b.readingState?.rating ?? 0,
+        notesPerso: b.readingState?.notes ?? ''
+      };
+    });
 
     if (format === 'json') {
       return {
@@ -203,6 +213,7 @@ export class StatsExportService {
           {
             exportedAt: new Date().toISOString(),
             count: rows.length,
+            shelfLevelLabels: levelLabels,
             books: rows
           },
           null,
@@ -229,6 +240,7 @@ export class StatsExportService {
       'Genres',
       'ISBN',
       'Statut',
+      'Emplacement',
       'Prêté à',
       'Lecture',
       'Note',
@@ -256,6 +268,7 @@ export class StatsExportService {
           r.genres,
           r.isbn,
           r.statutFoyer,
+          r.emplacement,
           r.preteA,
           r.lecturePerso,
           r.notePerso,

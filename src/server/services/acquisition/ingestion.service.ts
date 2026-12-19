@@ -290,7 +290,11 @@ export class IngestionService {
       readingState: null,
       hasUserOverrides,
       hiddenSeriesIds: overrides.hiddenSeriesIds ?? [],
-      updatedAt: libBook?.updated_at && libBook.updated_at > book.updated_at ? libBook.updated_at : book.updated_at
+      shelfId: libBook?.deleted_at ? null : (libBook?.shelf_id ?? null),
+      updatedAt: [book.updated_at, libBook?.updated_at, libBook?.shelf_updated_at]
+        .filter((v): v is string => Boolean(v))
+        .sort()
+        .at(-1) ?? book.updated_at
     };
   }
 

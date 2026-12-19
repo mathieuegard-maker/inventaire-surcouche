@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { GitMerge, Tags } from '@lucide/vue';
+import { FolderTree, GitMerge, Tags } from '@lucide/vue';
 import BookCard from '../components/books/BookCard.vue';
 import SeriesCard from '../components/books/SeriesCard.vue';
 import BatchActionBar from '../components/books/BatchActionBar.vue';
@@ -10,6 +10,7 @@ import BookBatchModals from '../components/books/BookBatchModals.vue';
 import ListControlBar from '../components/base/ListControlBar.vue';
 import PaginationBar from '../components/base/PaginationBar.vue';
 import type { BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
+import BatchShelfModal from '../components/modals/BatchShelfModal.vue';
 import SeriesMergeModal from '../components/modals/SeriesMergeModal.vue';
 import MergeBooksModal from '../components/modals/MergeBooksModal.vue';
 import { useBookBatchActions } from '../composables/useBookBatchActions';
@@ -37,6 +38,9 @@ const state = libraryStore.collectionState;
 const selectedIds = computed(() => new Set(state.selectedBookIds));
 const selectedSeriesIds = computed(() => new Set(state.selectedSeriesIds));
 const seriesGenreModalOpen = ref(false);
+const shelfModalOpen = ref(false);
+const seriesShelfModalOpen = ref(false);
+const shelfModalBusy = ref(false);
 const mergeSeriesModalOpen = ref(false);
 const mergeBooksModalOpen = ref(false);
 
@@ -48,7 +52,7 @@ const sortOptions = computed(() => [
 
 const enabledFacets = computed(() =>
   state.tab === 'series'
-    ? (['mainCategory', 'genre', 'author', 'publisher', 'series', 'seriesCompletion'] as const)
+    ? (['mainCategory', 'genre', 'author', 'publisher', 'series', 'seriesCompletion', 'shelfId'] as const)
     : ([
         'mainCategory',
         'genre',
@@ -58,7 +62,8 @@ const enabledFacets = computed(() =>
         'volumeNumber',
         'readingStatus',
         'loanState',
-        'integralOnly'
+        'integralOnly',
+        'shelfId'
       ] as const)
 );
 
@@ -82,7 +87,7 @@ const baseBooksList = computed(() =>
 );
 
 const filteredBooks = computed(() => {
-  const filtered = applyBookListFilters(baseBooksList.value, state.filters);
+  const filtered = applyBookListFilters(baseBooksList.value, state.filters, libraryStore.shelves);
   if (state.sortBy === 'alpha') {
     filtered.sort((a, b) =>
       stripLeadingArticles(a.title).localeCompare(stripLeadingArticles(b.title), 'fr', { sensitivity: 'base' })
@@ -99,7 +104,7 @@ const filteredSeries = computed(() => {
   const ownedSeries = libraryStore.series.filter(
     (s) => s.ownedCount > 0 || (booksBySeriesId.value.get(s.id)?.length ?? 0) > 0
   );
-  const list = applySeriesListFilters(ownedSeries, state.filters, booksBySeriesId.value);
+  const list = applySeriesListFilters(ownedSeries, state.filters, booksBySeriesId.value, libraryStore.shelves);
 
   if (state.sortBy === 'alpha') {
     list.sort((a, b) =>
@@ -156,7 +161,8 @@ watch(
     const genreParam = typeof q.genre === 'string' ? q.genre.trim() : '';
     const authorParam = typeof q.author === 'string' ? q.author.trim() : '';
     const publisherParam = typeof q.publisher === 'string' ? q.publisher.trim() : '';
-    if (categoryParam || genreParam || authorParam || publisherParam) {
+    const shelfIdParam = typeof q.shelfId === 'string' ? q.shelfId.trim() : '';
+    if (categoryParam || genreParam || authorParam || publisherParam || shelfIdParam) {
       const next = createEmptyListFilters();
       if (categoryParam) {
         next.mainCategory = categoryParam;
@@ -170,6 +176,7 @@ watch(
       }
       next.author = authorParam;
       next.publisher = publisherParam;
+      next.shelfId = shelfIdParam;
       state.tab = 'books';
       state.filters = next;
       state.page = 1;
@@ -278,13 +285,35 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
   await confirmBookGenres(payload);
 }
 
+async function confirmAssignShelf(shelfId: string | null): Promise<void> {
+  if (shelfModalBusy.value) return;
+  shelfModalBusy.value = true;
+  try {
+    if (seriesShelfModalOpen.value) {
+      const sids = selectedSeries.value.map((s) => s.id);
+      const res = await libraryStore.assignBatchShelf({ seriesIds: sids, shelfId });
+      uiStore.pushToast(t('shelves.batchSuccessToast', { count: res.updatedCount }), 'success');
+      seriesShelfModalOpen.value = false;
+      clearSeriesSelection();
+    } else {
+      const bids = selectedBooks.value.map((b) => b.id);
+      const res = await libraryStore.assignBatchShelf({ bookIds: bids, shelfId });
+      uiStore.pushToast(t('shelves.batchSuccessToast', { count: res.updatedCount }), 'success');
+      shelfModalOpen.value = false;
+      clearSelection();
+    }
+  } finally {
+    shelfModalBusy.value = false;
+  }
+}
+
 function openBook(bookId: string): void {
   libraryStore.setNavigationList(filteredBooks.value.map((b) => b.id));
   void router.push(`/book/${encodeURIComponent(bookId)}`);
 }
 
 onMounted(() => {
-  if (state.scrollY > 0 && !route.query.category && !route.query.genre && !route.query.author) {
+  if (state.scrollY > 0 && !route.query.category && !route.query.genre && !route.query.author && !route.query.shelfId) {
     window.scrollTo({ top: state.scrollY, behavior: 'auto' });
   }
 });
@@ -408,6 +437,14 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="ds-btn ds-btn--sm"
+          @click="seriesShelfModalOpen = true"
+        >
+          <FolderTree :size="15" aria-hidden="true" />
+          <span>{{ `${t('shelves.batchBtn')} (${selectedSeries.length})` }}</span>
+        </button>
+        <button
+          type="button"
+          class="ds-btn ds-btn--sm"
           :class="{ 'ds-btn--primary': selectedSeries.length < 2 }"
           @click="seriesGenreModalOpen = true"
         >
@@ -430,10 +467,21 @@ onBeforeUnmount(() => {
       v-else
       :selected-books="selectedBooks"
       show-merge-books
+      show-assign-shelf
       @action="handleBatchAction"
       @open-genres="genreModalOpen = true"
+      @open-shelf="shelfModalOpen = true"
       @open-merge-books="mergeBooksModalOpen = true"
       @clear="clearSelection"
+    />
+
+    <BatchShelfModal
+      :open="shelfModalOpen || seriesShelfModalOpen"
+      :target-mode="seriesShelfModalOpen ? 'series' : 'books'"
+      :target-count="seriesShelfModalOpen ? selectedSeries.length : selectedBooks.length"
+      :submitting="shelfModalBusy"
+      @close="shelfModalOpen = false; seriesShelfModalOpen = false"
+      @submit="confirmAssignShelf"
     />
 
     <MergeBooksModal

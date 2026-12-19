@@ -6,9 +6,11 @@ import {
   type BookMainCategory,
   type BookView,
   type ReadingStatus,
-  type SeriesView
+  type SeriesView,
+  type ShelfItem
 } from '../types/domain.types';
 import { isExclusiveMainCategoryLabel } from './category-classifier';
+import { getShelfSubtreeIds, NO_SHELF_FILTER_VALUE } from './shelf-tree.util';
 import { normalizeSeriesNumber, normalizeTextKey } from './text-normalize.util';
 
 export type ListLoanFilter = 'all' | 'lent' | 'available';
@@ -27,6 +29,7 @@ export interface CompositeListFilters {
   loanState: ListLoanFilter;
   integralOnly: boolean;
   seriesCompletion: ListSeriesCompletionFilter;
+  shelfId?: string;
 }
 
 export function createEmptyListFilters(): CompositeListFilters {
@@ -41,7 +44,8 @@ export function createEmptyListFilters(): CompositeListFilters {
     readingStatus: 'all',
     loanState: 'all',
     integralOnly: false,
-    seriesCompletion: 'all'
+    seriesCompletion: 'all',
+    shelfId: ''
   };
 }
 
@@ -57,6 +61,7 @@ export function countActiveAdvancedFilters(filters: CompositeListFilters): numbe
   if (filters.loanState !== 'all') count++;
   if (filters.integralOnly) count++;
   if (filters.seriesCompletion !== 'all') count++;
+  if (filters.shelfId?.trim()) count++;
   return count;
 }
 
@@ -146,9 +151,24 @@ function bookMatchesGenre(book: BookView, genreFilter: string): boolean {
   return normalizeTextKey(book.mainCategory) === needle;
 }
 
+function bookMatchesShelf(
+  book: BookView,
+  shelfFilter: string,
+  subtreeIds: ReadonlySet<string> | null
+): boolean {
+  const clean = shelfFilter.trim();
+  if (!clean) return true;
+  if (clean === NO_SHELF_FILTER_VALUE) {
+    return !book.shelfId;
+  }
+  if (!book.shelfId) return false;
+  return subtreeIds ? subtreeIds.has(book.shelfId) : book.shelfId === clean;
+}
+
 export function applyBookListFilters(
   books: readonly BookView[],
-  filters: CompositeListFilters
+  filters: CompositeListFilters,
+  shelves: readonly ShelfItem[] = []
 ): BookView[] {
   const qNorm = normalizeTextKey(filters.query);
   const qRaw = filters.query.trim().toLowerCase();
@@ -157,6 +177,11 @@ export function applyBookListFilters(
   const seriesNorm = normalizeTextKey(filters.series);
   const volNorm = normalizeSeriesNumber(filters.volumeNumber);
   const volRaw = filters.volumeNumber.trim().toLowerCase();
+  const shelfFilter = filters.shelfId?.trim() ?? '';
+  const shelfSubtree =
+    shelfFilter && shelfFilter !== NO_SHELF_FILTER_VALUE
+      ? getShelfSubtreeIds(shelfFilter, shelves)
+      : null;
 
   return books.filter((book) => {
     if (qNorm || qRaw) {
@@ -228,6 +253,8 @@ export function applyBookListFilters(
 
     if (filters.integralOnly && !book.isIntegral) return false;
 
+    if (shelfFilter && !bookMatchesShelf(book, shelfFilter, shelfSubtree)) return false;
+
     return true;
   });
 }
@@ -235,12 +262,18 @@ export function applyBookListFilters(
 export function applySeriesListFilters(
   seriesList: readonly SeriesView[],
   filters: CompositeListFilters,
-  booksBySeriesId: ReadonlyMap<string, readonly BookView[]>
+  booksBySeriesId: ReadonlyMap<string, readonly BookView[]>,
+  shelves: readonly ShelfItem[] = []
 ): SeriesView[] {
   const qNorm = normalizeTextKey(filters.query);
   const authorNorm = normalizeTextKey(filters.author);
   const pubNorm = normalizeTextKey(filters.publisher);
   const seriesNorm = normalizeTextKey(filters.series);
+  const shelfFilter = filters.shelfId?.trim() ?? '';
+  const shelfSubtree =
+    shelfFilter && shelfFilter !== NO_SHELF_FILTER_VALUE
+      ? getShelfSubtreeIds(shelfFilter, shelves)
+      : null;
 
   return seriesList.filter((series) => {
     const relatedBooks = booksBySeriesId.get(series.id) ?? [];
@@ -295,6 +328,10 @@ export function applySeriesListFilters(
       if (series.knownVolumesCount <= 0 || series.ownedCount < series.knownVolumesCount) return false;
     } else if (filters.seriesCompletion === 'incomplete') {
       if (series.knownVolumesCount > 0 && series.ownedCount >= series.knownVolumesCount) return false;
+    }
+
+    if (shelfFilter) {
+      if (!relatedBooks.some((b) => bookMatchesShelf(b, shelfFilter, shelfSubtree))) return false;
     }
 
     return true;

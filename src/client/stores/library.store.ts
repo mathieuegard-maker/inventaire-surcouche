@@ -5,10 +5,17 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { apiRequest } from '../api/client';
 import { clearAllLocalCache, localDb, type CachedLoanContact, type PendingOfflineScan } from '../cache/indexeddb';
-import { enqueueOutboxOp, runSyncCycle } from '../cache/sync-engine';
+import { enqueueOutboxOp, runSyncCycle, SHELF_LEVEL_LABELS_META_KEY } from '../cache/sync-engine';
 import { annotateIntegralCoverage } from '../../shared/bibliographic/integral.util';
 import { sanitizeSecondaryGenres } from '../../shared/bibliographic/category-classifier';
 import { createEmptyListFilters, type CompositeListFilters } from '../../shared/bibliographic/list-filter.util';
+import {
+  buildShelfMap,
+  buildShelfTree,
+  DEFAULT_SHELF_LEVEL_LABELS,
+  formatShelfPath,
+  parseShelfLevelLabelsJson
+} from '../../shared/bibliographic/shelf-tree.util';
 import type {
   AcquisitionChannel,
   ActiveLoanView,
@@ -17,6 +24,7 @@ import type {
   BookView,
   CoverCandidateItem,
   LibraryBookOverrides,
+  LibraryShelvesPayload,
   ManualBookMatchSuggestionView,
   OwnershipStatus,
   ReadingStatus,
@@ -24,6 +32,8 @@ import type {
   SeriesEditionCoverPreviewResponse,
   SeriesEditionTargetInput,
   SeriesView,
+  ShelfItem,
+  ShelfLevelLabels,
   UserReadingStateView
 } from '../../shared/types/domain.types';
 import { useAuthStore } from './auth.store';
@@ -82,6 +92,8 @@ export const useLibraryStore = defineStore('library', () => {
   const series = ref<SeriesView[]>([]);
   const loans = ref<ActiveLoanView[]>([]);
   const contacts = ref<CachedLoanContact[]>([]);
+  const shelves = ref<ShelfItem[]>([]);
+  const shelfLevelLabels = ref<ShelfLevelLabels>([...DEFAULT_SHELF_LEVEL_LABELS]);
   const pendingOfflineScans = ref<PendingOfflineScan[]>([]);
   const outboxCount = ref(0);
   const lastSyncAt = ref<string | null>(null);
@@ -150,16 +162,27 @@ export const useLibraryStore = defineStore('library', () => {
   );
 
   async function hydrateFromLocalCache(): Promise<void> {
-    const [cachedBooks, cachedSeries, cachedLoans, cachedContacts, cachedScans, pendingOpsCount, metaSync] =
-      await Promise.all([
-        localDb.mirror_books.toArray(),
-        localDb.mirror_series.toArray(),
-        localDb.mirror_loans.toArray(),
-        localDb.mirror_contacts.toArray(),
-        localDb.pending_offline_scans.orderBy('scannedAt').reverse().toArray(),
-        localDb.outbox.count(),
-        localDb.meta.get('last_sync_at')
-      ]);
+    const [
+      cachedBooks,
+      cachedSeries,
+      cachedLoans,
+      cachedContacts,
+      cachedShelves,
+      cachedShelfLabels,
+      cachedScans,
+      pendingOpsCount,
+      metaSync
+    ] = await Promise.all([
+      localDb.mirror_books.toArray(),
+      localDb.mirror_series.toArray(),
+      localDb.mirror_loans.toArray(),
+      localDb.mirror_contacts.toArray(),
+      localDb.mirror_shelves.toArray(),
+      localDb.meta.get(SHELF_LEVEL_LABELS_META_KEY),
+      localDb.pending_offline_scans.orderBy('scannedAt').reverse().toArray(),
+      localDb.outbox.count(),
+      localDb.meta.get('last_sync_at')
+    ]);
 
     const sanitizedBooks = cachedBooks.map((b) => ({
       ...b,
@@ -169,10 +192,186 @@ export const useLibraryStore = defineStore('library', () => {
     series.value = cachedSeries;
     loans.value = cachedLoans;
     contacts.value = cachedContacts;
+    shelves.value = cachedShelves;
+    shelfLevelLabels.value = parseShelfLevelLabelsJson(cachedShelfLabels?.value);
     pendingOfflineScans.value = cachedScans;
     outboxCount.value = pendingOpsCount;
     lastSyncAt.value = metaSync?.value ?? null;
     isHydrated.value = true;
+  }
+
+  const shelfMap = computed(() => buildShelfMap(shelves.value));
+  const shelfDirectCounts = computed(() => {
+    const counts = new Map<string, number>();
+    for (const b of books.value) {
+      if (b.ownershipStatus !== 'owned' || !b.shelfId) continue;
+      counts.set(b.shelfId, (counts.get(b.shelfId) ?? 0) + 1);
+    }
+    return counts;
+  });
+  const shelfTree = computed(() => buildShelfTree(shelves.value, shelfDirectCounts.value));
+  const unassignedOwnedBooksCount = computed(
+    () => books.value.filter((b) => b.ownershipStatus === 'owned' && !b.shelfId).length
+  );
+
+  function getShelfPath(shelfId: string | null | undefined): string {
+    return formatShelfPath(shelfId, shelfMap.value);
+  }
+
+  async function persistShelvesPayload(payload: LibraryShelvesPayload): Promise<void> {
+    shelves.value = payload.shelves;
+    shelfLevelLabels.value = payload.levelLabels;
+    await localDb.transaction('rw', [localDb.mirror_shelves, localDb.meta], async () => {
+      await localDb.mirror_shelves.clear();
+      if (payload.shelves.length > 0) {
+        await localDb.mirror_shelves.bulkPut(payload.shelves);
+      }
+      await localDb.meta.put({
+        key: SHELF_LEVEL_LABELS_META_KEY,
+        value: JSON.stringify(payload.levelLabels)
+      });
+    });
+  }
+
+  async function refreshShelves(): Promise<LibraryShelvesPayload> {
+    const res = await apiRequest<{ ok: true } & LibraryShelvesPayload>('/api/library/shelves');
+    const payload: LibraryShelvesPayload = {
+      levelLabels: res.levelLabels,
+      shelves: res.shelves,
+      unassignedBooksCount: res.unassignedBooksCount
+    };
+    await persistShelvesPayload(payload);
+    return payload;
+  }
+
+  async function updateShelfConfig(
+    levelLabels: string[],
+    overflowMode: 'reject' | 'promote' | 'clear' = 'reject'
+  ): Promise<LibraryShelvesPayload> {
+    const res = await apiRequest<{ ok: true } & LibraryShelvesPayload>('/api/library/shelves/config', {
+      method: 'PUT',
+      body: { levelLabels, overflowMode }
+    });
+    const payload: LibraryShelvesPayload = {
+      levelLabels: res.levelLabels,
+      shelves: res.shelves,
+      unassignedBooksCount: res.unassignedBooksCount
+    };
+    await persistShelvesPayload(payload);
+    await syncNow({ forceFullPull: true });
+    return payload;
+  }
+
+  async function createShelf(name: string, parentId?: string | null): Promise<ShelfItem> {
+    const res = await apiRequest<{ ok: true; shelf: ShelfItem } & LibraryShelvesPayload>('/api/library/shelves', {
+      method: 'POST',
+      body: { name, parentId: parentId ?? null }
+    });
+    await persistShelvesPayload({
+      levelLabels: res.levelLabels,
+      shelves: res.shelves,
+      unassignedBooksCount: res.unassignedBooksCount
+    });
+    return res.shelf;
+  }
+
+  async function updateShelf(
+    shelfId: string,
+    patch: { name?: string; parentId?: string | null; sortOrder?: number }
+  ): Promise<void> {
+    const res = await apiRequest<{ ok: true } & LibraryShelvesPayload>(`/api/library/shelves/${shelfId}`, {
+      method: 'PATCH',
+      body: patch
+    });
+    await persistShelvesPayload({
+      levelLabels: res.levelLabels,
+      shelves: res.shelves,
+      unassignedBooksCount: res.unassignedBooksCount
+    });
+  }
+
+  async function deleteShelf(
+    shelfId: string,
+    mode: 'clear' | 'move',
+    targetShelfId?: string | null
+  ): Promise<void> {
+    const res = await apiRequest<{ ok: true } & LibraryShelvesPayload>(`/api/library/shelves/${shelfId}`, {
+      method: 'DELETE',
+      body: { mode, targetShelfId: targetShelfId ?? null }
+    });
+    await persistShelvesPayload({
+      levelLabels: res.levelLabels,
+      shelves: res.shelves,
+      unassignedBooksCount: res.unassignedBooksCount
+    });
+    await syncNow({ forceFullPull: true });
+  }
+
+  async function reorderShelves(parentId: string | null, orderedIds: string[]): Promise<void> {
+    const res = await apiRequest<{ ok: true } & LibraryShelvesPayload>('/api/library/shelves/reorder', {
+      method: 'POST',
+      body: { parentId, orderedIds }
+    });
+    await persistShelvesPayload({
+      levelLabels: res.levelLabels,
+      shelves: res.shelves,
+      unassignedBooksCount: res.unassignedBooksCount
+    });
+  }
+
+  async function assignBatchShelf(input: {
+    bookIds?: string[];
+    seriesIds?: string[];
+    shelfId: string | null;
+  }): Promise<{ updatedCount: number; updatedBookIds: string[] }> {
+    const now = new Date().toISOString();
+    const bookIds = input.bookIds ?? [];
+    const seriesIds = input.seriesIds ?? [];
+
+    if (!navigator.onLine && bookIds.length > 0 && seriesIds.length === 0) {
+      for (const bookId of bookIds) {
+        const existing = await localDb.mirror_books.get(bookId);
+        if (existing) {
+          await localDb.mirror_books.put({ ...existing, shelfId: input.shelfId, updatedAt: now });
+        }
+        await enqueueOutboxOp({
+          id: makeOpId(),
+          op: 'SET_SHELF',
+          bookId,
+          shelfId: input.shelfId,
+          timestamp: now
+        });
+      }
+      await hydrateFromLocalCache();
+      return { updatedCount: bookIds.length, updatedBookIds: bookIds };
+    }
+
+    const res = await apiRequest<{ ok: true; updatedCount: number; updatedBookIds: string[] }>(
+      '/api/library/shelves/batch',
+      {
+        method: 'POST',
+        body: {
+          bookIds: bookIds.length > 0 ? bookIds : undefined,
+          seriesIds: seriesIds.length > 0 ? seriesIds : undefined,
+          shelfId: input.shelfId
+        }
+      }
+    );
+
+    if (res.updatedBookIds.length > 0) {
+      const updatedSet = new Set(res.updatedBookIds);
+      const localUpdates: BookView[] = [];
+      for (const b of books.value) {
+        if (updatedSet.has(b.id)) {
+          localUpdates.push({ ...b, shelfId: input.shelfId, updatedAt: now });
+        }
+      }
+      if (localUpdates.length > 0) {
+        await localDb.mirror_books.bulkPut(localUpdates);
+        await hydrateFromLocalCache();
+      }
+    }
+    return { updatedCount: res.updatedCount, updatedBookIds: res.updatedBookIds };
   }
 
   let pendingSyncRequested = false;
@@ -405,6 +604,8 @@ export const useLibraryStore = defineStore('library', () => {
     series.value = [];
     loans.value = [];
     contacts.value = [];
+    shelves.value = [];
+    shelfLevelLabels.value = [...DEFAULT_SHELF_LEVEL_LABELS];
     pendingOfflineScans.value = [];
     outboxCount.value = 0;
     lastSyncAt.value = null;
@@ -758,6 +959,8 @@ export const useLibraryStore = defineStore('library', () => {
     series.value = [];
     loans.value = [];
     contacts.value = [];
+    shelves.value = [];
+    shelfLevelLabels.value = [...DEFAULT_SHELF_LEVEL_LABELS];
     pendingOfflineScans.value = [];
     outboxCount.value = 0;
     lastSyncAt.value = null;
@@ -803,6 +1006,19 @@ export const useLibraryStore = defineStore('library', () => {
     series,
     loans,
     contacts,
+    shelves,
+    shelfLevelLabels,
+    shelfMap,
+    shelfTree,
+    unassignedOwnedBooksCount,
+    getShelfPath,
+    refreshShelves,
+    updateShelfConfig,
+    createShelf,
+    updateShelf,
+    deleteShelf,
+    reorderShelves,
+    assignBatchShelf,
     pendingOfflineScans,
     outboxCount,
     lastSyncAt,

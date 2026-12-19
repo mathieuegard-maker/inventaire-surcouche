@@ -39,6 +39,7 @@ const EXPECTED_TABLES = [
   'collective_proposals',
   'collective_signals',
   'library_activity_events',
+  'shelves',
   'schema_migrations'
 ];
 

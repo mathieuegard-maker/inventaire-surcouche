@@ -54,6 +54,7 @@ const { mockDb, apiRequestMock } = vi.hoisted(() => {
       mirror_series: createMemTable<SeriesView>('id'),
       mirror_loans: createMemTable<ActiveLoanView>('id'),
       mirror_contacts: createMemTable<{ name: string; isFriend: boolean; lastUsedAt: string | null }>('name'),
+      mirror_shelves: createMemTable<{ id: string; parentId: string | null; level: 1 | 2 | 3; name: string; sortOrder: number; createdAt: string; updatedAt: string }>('id'),
       outbox: createMemTable<SyncOutboxOperation>('id'),
       pending_offline_scans: createMemTable<{ isbn13: string; scannedAt: string }>('isbn13'),
       meta: createMemTable<{ key: string; value: string }>('key'),

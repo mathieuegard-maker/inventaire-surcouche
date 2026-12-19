@@ -2,6 +2,7 @@
 export * from './auth.schema';
 export * from './book.schema';
 export * from './library.schema';
+export * from './shelf.schema';
 export * from './series.schema';
 export * from './social.schema';
 export * from './jobs.schema';

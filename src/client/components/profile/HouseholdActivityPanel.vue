@@ -298,6 +298,10 @@ function getActionLabel(ev: HouseholdActivityEventView): string {
       return count > 1
         ? t('householdActivity.actions.booksBatchGenresMulti', { count })
         : t('householdActivity.actions.booksBatchGenresSingle');
+    case 'books_batch_shelf':
+      return t('shelves.activityBatchAssigned', { count });
+    case 'shelves_config_updated':
+      return t('shelves.activityConfigUpdated');
     case 'photo_committed':
       return status === 'wish'
         ? t('householdActivity.actions.photoCommittedWish', { count })
@@ -422,6 +426,7 @@ function getIconComponent(actionType: HouseholdActivityActionType) {
     case 'loan_returned':
       return ArrowLeftRight;
     case 'books_batch_genres':
+    case 'books_batch_shelf':
       return Tags;
     case 'photo_committed':
       return Camera;

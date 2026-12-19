@@ -23,18 +23,21 @@ const props = withDefaults(
     showAttachSeries?: boolean;
     showExcludeSeries?: boolean;
     showMergeBooks?: boolean;
+    showAssignShelf?: boolean;
   }>(),
   {
     selectedBooks: () => [],
     showAttachSeries: false,
     showExcludeSeries: false,
-    showMergeBooks: false
+    showMergeBooks: false,
+    showAssignShelf: false
   }
 );
 
 const emit = defineEmits<{
   (e: 'action', action: BatchActionType): void;
   (e: 'open-genres'): void;
+  (e: 'open-shelf'): void;
   (e: 'open-attach-series'): void;
   (e: 'open-merge-books'): void;
   (e: 'exclude-series'): void;
@@ -100,6 +103,14 @@ const allBuiltinActions = computed<BuiltinActionItem[]>(() => {
       label: `${t('batch.attachSeries')} (${s.count})`,
       variant: 'default',
       run: () => emit('open-attach-series')
+    });
+  }
+  if (props.showAssignShelf && s.count > 0) {
+    items.push({
+      key: 'SHELF',
+      label: `${t('shelves.batchBtn')} (${s.count})`,
+      variant: 'default',
+      run: () => emit('open-shelf')
     });
   }
   if (s.count > 0) {

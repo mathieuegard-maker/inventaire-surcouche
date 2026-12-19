@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router';
 import {
   ChevronDown,
   ChevronUp,
+  FolderTree,
   GitMerge,
   Layers,
   MoreHorizontal,
@@ -25,6 +26,7 @@ import IntegralFields from '../components/books/IntegralFields.vue';
 import ConfirmDeleteModal from '../components/modals/ConfirmDeleteModal.vue';
 import LendModal from '../components/modals/LendModal.vue';
 import BatchGenreModal, { type BatchGenresSubmitPayload } from '../components/modals/BatchGenreModal.vue';
+import BatchShelfModal from '../components/modals/BatchShelfModal.vue';
 import SeriesAttachModal from '../components/modals/SeriesAttachModal.vue';
 import BookLookupModal, { type BookLookupHints } from '../components/modals/BookLookupModal.vue';
 import BookCreateModal from '../components/modals/BookCreateModal.vue';
@@ -131,6 +133,9 @@ const deleteOpen = ref(false);
 const lendOpen = ref(false);
 const genreOpen = ref(false);
 const wholeSeriesGenreMode = ref(false);
+const shelfModalOpen = ref(false);
+const wholeSeriesShelfMode = ref(false);
+const shelfModalBusy = ref(false);
 const attachOpen = ref(false);
 const mergeBooksModalOpen = ref(false);
 const mergeEntireMode = ref(false);
@@ -163,6 +168,45 @@ function openMergeWholeSeries(): void {
   actionsMenuOpen.value = false;
   mergeEntireMode.value = true;
   attachOpen.value = true;
+}
+
+const ownedSeriesBooks = computed(() => books.value.filter((b) => b.ownershipStatus === 'owned'));
+
+function openWholeSeriesShelf(): void {
+  actionsMenuOpen.value = false;
+  wholeSeriesShelfMode.value = true;
+  shelfModalOpen.value = true;
+}
+
+function openSelectedShelf(): void {
+  wholeSeriesShelfMode.value = false;
+  shelfModalOpen.value = true;
+}
+
+async function confirmAssignShelf(shelfId: string | null): Promise<void> {
+  if (shelfModalBusy.value || !series.value) return;
+  shelfModalBusy.value = true;
+  try {
+    if (wholeSeriesShelfMode.value) {
+      const res = await libraryStore.assignBatchShelf({ seriesIds: [series.value.id], shelfId });
+      const updatedSet = new Set(res.updatedBookIds);
+      books.value = books.value.map((b) => (updatedSet.has(b.id) ? { ...b, shelfId } : b));
+      uiStore.pushToast(t('shelves.batchSuccessToast', { count: res.updatedCount }), 'success');
+    } else {
+      const bids = selectedBooks.value.map((b) => b.id);
+      const res = await libraryStore.assignBatchShelf({ bookIds: bids, shelfId });
+      const updatedSet = new Set(res.updatedBookIds);
+      books.value = books.value.map((b) => (updatedSet.has(b.id) ? { ...b, shelfId } : b));
+      uiStore.pushToast(t('shelves.batchSuccessToast', { count: res.updatedCount }), 'success');
+      clearSelection();
+    }
+    shelfModalOpen.value = false;
+    wholeSeriesShelfMode.value = false;
+  } catch (err) {
+    uiStore.pushToast(getErrorMessage(err), 'danger');
+  } finally {
+    shelfModalBusy.value = false;
+  }
 }
 
 function openWholeSeriesGenres(): void {
@@ -763,6 +807,17 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
               </button>
 
               <button
+                v-if="ownedSeriesBooks.length > 0"
+                type="button"
+                class="ds-menu-item"
+                role="menuitem"
+                @click="openWholeSeriesShelf"
+              >
+                <span>{{ t('shelves.assignSeriesBtn') }}</span>
+                <FolderTree :size="15" aria-hidden="true" />
+              </button>
+
+              <button
                 type="button"
                 class="ds-menu-item"
                 role="menuitem"
@@ -969,12 +1024,24 @@ async function confirmGenres(payload: BatchGenresSubmitPayload): Promise<void> {
         show-attach-series
         show-exclude-series
         show-merge-books
+        show-assign-shelf
         @action="handleBatchAction"
         @open-genres="openSelectedGenres"
+        @open-shelf="openSelectedShelf"
         @open-attach-series="openAttachSelected"
         @open-merge-books="mergeBooksModalOpen = true"
         @exclude-series="excludeConfirmOpen = true"
         @clear="clearSelection"
+      />
+
+      <BatchShelfModal
+        :open="shelfModalOpen"
+        :target-mode="wholeSeriesShelfMode ? 'single-series' : 'books'"
+        :target-count="wholeSeriesShelfMode ? ownedSeriesBooks.length : selectedBooks.length"
+        :series-name="series?.canonicalName ?? ''"
+        :submitting="shelfModalBusy"
+        @close="shelfModalOpen = false; wholeSeriesShelfMode = false"
+        @submit="confirmAssignShelf"
       />
 
       <MergeBooksModal

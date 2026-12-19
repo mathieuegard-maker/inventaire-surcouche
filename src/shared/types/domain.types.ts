@@ -267,7 +267,27 @@ export interface BookView {
   readingState: UserReadingStateView | null;
   hasUserOverrides: boolean;
   hiddenSeriesIds: string[];
+  shelfId?: string | null;
   updatedAt: string;
+}
+
+export type ShelfLevelLabels = string[];
+
+export interface ShelfItem {
+  id: string;
+  parentId: string | null;
+  level: 1 | 2 | 3;
+  name: string;
+  sortOrder: number;
+  directBooksCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LibraryShelvesPayload {
+  levelLabels: ShelfLevelLabels;
+  shelves: ShelfItem[];
+  unassignedBooksCount: number;
 }
 
 export interface SeriesView {
@@ -1176,6 +1196,8 @@ export type HouseholdActivityActionType =
   | 'book_merged'
   | 'books_batch_status'
   | 'books_batch_genres'
+  | 'books_batch_shelf'
+  | 'shelves_config_updated'
   | 'photo_committed'
   | 'voice_committed'
   | 'series_batch_committed'

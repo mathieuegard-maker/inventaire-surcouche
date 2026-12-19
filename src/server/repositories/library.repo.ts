@@ -16,6 +16,7 @@ export interface LibraryRow {
   family_invite_code: string;
   friend_share_token: string;
   detach_policy?: FamilyDetachPolicy;
+  shelf_level_labels_json?: string;
   created_at: string;
   updated_at: string;
 }
@@ -38,6 +39,8 @@ export interface LibraryBookRow {
   added_at: string;
   updated_at: string;
   deleted_at: string | null;
+  shelf_id?: string | null;
+  shelf_updated_at?: string | null;
 }
 
 export class LibraryRepository {

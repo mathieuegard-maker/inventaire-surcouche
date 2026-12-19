@@ -37,6 +37,13 @@ export const syncOutboxItemSchema = z.discriminatedUnion('op', [
     op: z.literal('OFFLINE_SCAN'),
     isbn13: z.string().trim().min(10).max(20),
     timestamp: z.string().datetime()
+  }),
+  z.object({
+    id: z.string().min(1),
+    op: z.literal('SET_SHELF'),
+    bookId: z.string().min(1),
+    shelfId: z.string().trim().min(1).max(80).nullable(),
+    timestamp: z.string().datetime()
   })
 ]);
 

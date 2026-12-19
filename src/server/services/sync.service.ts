@@ -7,6 +7,7 @@ import type { CatalogRepository } from '../repositories/catalog.repo';
 import type { LibraryRepository } from '../repositories/library.repo';
 import type { LoanRepository } from '../repositories/loan.repo';
 import type { ReadingRepository } from '../repositories/reading.repo';
+import type { ShelfRepository } from '../repositories/shelf.repo';
 import type { IngestionService } from './acquisition/ingestion.service';
 import type { HouseholdActivityService } from './household-activity.service';
 import type { LibraryService, SyncPullPayload } from './library.service';
@@ -27,6 +28,7 @@ export class SyncService {
   private readonly libraryRepo: LibraryRepository;
   private readonly loanRepo: LoanRepository;
   private readonly readingRepo: ReadingRepository;
+  private readonly shelfRepo?: ShelfRepository;
   private readonly ingestionService: IngestionService;
   private readonly libraryService: LibraryService;
   private readonly activityService?: HouseholdActivityService;
@@ -36,6 +38,7 @@ export class SyncService {
     libraryRepo: LibraryRepository;
     loanRepo: LoanRepository;
     readingRepo: ReadingRepository;
+    shelfRepo?: ShelfRepository;
     ingestionService: IngestionService;
     libraryService: LibraryService;
     activityService?: HouseholdActivityService;
@@ -44,6 +47,7 @@ export class SyncService {
     this.libraryRepo = deps.libraryRepo;
     this.loanRepo = deps.loanRepo;
     this.readingRepo = deps.readingRepo;
+    this.shelfRepo = deps.shelfRepo;
     this.ingestionService = deps.ingestionService;
     this.libraryService = deps.libraryService;
     this.activityService = deps.activityService;
@@ -182,6 +186,30 @@ export class SyncService {
             id: op.id,
             applied: res.applied,
             reason: res.applied ? undefined : 'stale_timestamp_lww'
+          });
+        } else if (op.op === 'SET_SHELF') {
+          if (!this.shelfRepo) {
+            results.push({ id: op.id, applied: false, reason: 'shelf_service_unavailable' });
+            continue;
+          }
+          if (!this.catalogRepo.findAccessibleBookById(op.bookId, input.libraryId)) {
+            results.push({ id: op.id, applied: false, reason: 'book_not_found' });
+            continue;
+          }
+          if (op.shelfId && !this.shelfRepo.findById(input.libraryId, op.shelfId)) {
+            results.push({ id: op.id, applied: false, reason: 'shelf_not_found' });
+            continue;
+          }
+          const res = this.shelfRepo.setBookShelfLww({
+            libraryId: input.libraryId,
+            bookId: op.bookId,
+            shelfId: op.shelfId,
+            timestamp: op.timestamp
+          });
+          results.push({
+            id: op.id,
+            applied: res.applied,
+            reason: res.applied ? undefined : res.reason
           });
         } else if (op.op === 'OFFLINE_SCAN') {
           await this.ingestionService.resolveIsbns({
