@@ -2,8 +2,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { Gift } from '@lucide/vue';
+import { Gift, ScanBarcode } from '@lucide/vue';
 import BaseModal from '../base/BaseModal.vue';
+import FriendQuickCheckModal from '../modals/FriendQuickCheckModal.vue';
 import ListControlBar from '../base/ListControlBar.vue';
 import PaginationBar from '../base/PaginationBar.vue';
 import { useClientPagination } from '../../composables/useClientPagination';
@@ -41,6 +42,7 @@ const page = ref(1);
 const pageSize = ref(20);
 const busyBookId = ref<string | null>(null);
 const loginPromptOpen = ref(false);
+const scanCheckOpen = ref(false);
 
 const counts = computed(() => {
   const books = props.shared.books;
@@ -158,6 +160,17 @@ function goLoginToReserve(): void {
   <div class="ds-stack">
     <div v-if="shared.isOwnLibrary" class="ds-banner ds-banner--warning" role="status">
       {{ t('social.ownLibraryPreviewBanner') }}
+    </div>
+
+    <div class="ds-row ds-row--between">
+      <button
+        type="button"
+        class="ds-btn ds-btn--soft ds-btn--sm"
+        @click="scanCheckOpen = true"
+      >
+        <ScanBarcode :size="15" aria-hidden="true" />
+        <span>{{ t('social.scanCheckFriendBtn') }}</span>
+      </button>
     </div>
 
     <div class="ds-segmented shared-segmented" role="tablist">
@@ -288,6 +301,14 @@ function goLoginToReserve(): void {
       :total-items="filteredBooks.length"
       @update:page="(p) => (page = p)"
       @update:page-size="(s) => (pageSize = s)"
+    />
+
+    <FriendQuickCheckModal
+      :open="scanCheckOpen"
+      :token="token"
+      :friend-name="shared.ownerUsername || shared.libraryName"
+      @close="scanCheckOpen = false"
+      @updated-reservation="(p) => emit('updated-reservation', p)"
     />
 
     <BaseModal

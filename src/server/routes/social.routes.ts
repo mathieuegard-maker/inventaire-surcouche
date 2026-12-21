@@ -67,6 +67,17 @@ export function createSocialRoutes(deps: {
     return c.json({ ok: true, shared });
   });
 
+  // Vérification rapide par scan ISBN-13 face à la bibliothèque d'un ami (lecture seule, anti-spoiler)
+  router.get('/share/:token/check-isbn/:isbn', shareViewLimiter, async (c) => {
+    const token = c.req.param('token');
+    const isbn = c.req.param('isbn');
+    const rawSession = getCookie(c, SESSION_COOKIE_NAME);
+    const viewerAuth = rawSession ? deps.authService.resolveSessionByRawToken(rawSession) : null;
+    const result = await deps.socialService.checkIsbnForSharedLibrary(token, isbn, viewerAuth);
+    c.header('Cache-Control', 'no-store');
+    return c.json({ ok: true, result });
+  });
+
   // Réservation cadeau (strictement réservée aux amis inscrits et connectés hors foyer)
   router.post('/share/:token/reserve/:bookId', deps.requireAuth, (c) => {
     const auth = c.get('auth')!;

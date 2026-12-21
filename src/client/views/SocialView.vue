@@ -13,6 +13,7 @@ import {
   LogOut,
   RefreshCw,
   RotateCcw,
+  ScanBarcode,
   Share2,
   Trash2,
   UserMinus,
@@ -20,6 +21,7 @@ import {
   Users
 } from '@lucide/vue';
 import BaseModal from '../components/base/BaseModal.vue';
+import FriendQuickCheckModal from '../components/modals/FriendQuickCheckModal.vue';
 import HelpTooltip from '../components/base/HelpTooltip.vue';
 import QrCodeDisplay from '../components/base/QrCodeDisplay.vue';
 import { useAuthStore } from '../stores/auth.store';
@@ -85,6 +87,7 @@ const addingFriend = ref(false);
 const removeConfirmFriend = ref<FriendItem | null>(null);
 const removingFriend = ref(false);
 const restoringLibraryId = ref<string | null>(null);
+const scanCheckFriend = ref<FriendItem | null>(null);
 
 const isFamilyOwner = computed(() => authStore.profile?.library.role === 'owner');
 const familyMembers = computed(() => authStore.profile?.library.members ?? []);
@@ -557,11 +560,21 @@ async function handleRestoreFriend(libraryId: string): Promise<void> {
             <span class="ds-badge">{{ t('social.readonlyBadge') }}</span>
           </div>
 
-          <div class="ds-row ds-row--between">
-            <router-link :to="`/shared/${friend.shareToken}`" class="ds-btn ds-btn--primary ds-btn--sm">
-              <ExternalLink :size="14" aria-hidden="true" />
-              {{ t('social.viewCollectionBtn') }}
-            </router-link>
+          <div class="ds-row ds-row--between social-friend-actions">
+            <div class="ds-row social-friend-actions__primary">
+              <router-link :to="`/shared/${friend.shareToken}`" class="ds-btn ds-btn--primary ds-btn--sm">
+                <ExternalLink :size="14" aria-hidden="true" />
+                {{ t('social.viewCollectionBtn') }}
+              </router-link>
+              <button
+                type="button"
+                class="ds-btn ds-btn--soft ds-btn--sm"
+                @click="scanCheckFriend = friend"
+              >
+                <ScanBarcode :size="14" aria-hidden="true" />
+                {{ t('social.scanCheckBtn') }}
+              </button>
+            </div>
             <button
               type="button"
               class="ds-btn ds-btn--danger-soft ds-btn--sm"
@@ -573,6 +586,13 @@ async function handleRestoreFriend(libraryId: string): Promise<void> {
           </div>
         </article>
       </div>
+
+      <FriendQuickCheckModal
+        :open="Boolean(scanCheckFriend)"
+        :token="scanCheckFriend?.shareToken ?? ''"
+        :friend-name="scanCheckFriend?.ownerUsername || scanCheckFriend?.libraryName || ''"
+        @close="scanCheckFriend = null"
+      />
 
       <!-- Amis retirés (repliés par défaut, restauration en 1 clic) -->
       <details v-if="socialStore.removedFriends.length > 0" class="ds-card ds-accordion social-removed-accordion">
@@ -823,5 +843,11 @@ async function handleRestoreFriend(libraryId: string): Promise<void> {
 .social-removed-meta {
   margin: 2px 0 0;
   font-size: 0.82rem;
+}
+
+.social-friend-actions,
+.social-friend-actions__primary {
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 </style>

@@ -6,7 +6,7 @@ import { ref } from 'vue';
 import { apiRequest } from '../api/client';
 import { useAuthStore, type AuthProfile } from './auth.store';
 import { useLibraryStore } from './library.store';
-import type { FamilyDetachPolicy } from '../../shared/types/domain.types';
+import type { FamilyDetachPolicy, ParentIntegralRef, RelatedOwnershipHint } from '../../shared/types/domain.types';
 
 export type GiftReservationStatus = 'available' | 'reserved_by_me' | 'reserved_by_other';
 
@@ -104,6 +104,29 @@ export interface SharedLibraryData {
   canReserveGifts: boolean;
   alreadyFriend: boolean;
   books: SharedBookItem[];
+}
+
+export interface SharedIsbnCheckData {
+  isbn13: string;
+  isOwnLibrary: boolean;
+  canReserveGifts: boolean;
+  found: boolean;
+  ownerUsername: string;
+  book: {
+    id: string;
+    title: string;
+    seriesName: string | null;
+    volumeLabel: string | null;
+    isIntegral: boolean;
+    includedVolumes: string[];
+    authors: string[];
+    coverUrl: string | null;
+    ownershipStatus: 'owned' | 'wish' | 'none';
+    isLent: boolean;
+    ownedViaIntegral: ParentIntegralRef | null;
+    relatedOwnership: RelatedOwnershipHint | null;
+    giftReservation: GiftReservationStatus | null;
+  } | null;
 }
 
 export const useSocialStore = defineStore('social', () => {
@@ -240,6 +263,13 @@ export const useSocialStore = defineStore('social', () => {
     return res.shared;
   }
 
+  async function checkIsbnForFriend(token: string, isbn: string): Promise<SharedIsbnCheckData> {
+    const res = await apiRequest<{ ok: true; result: SharedIsbnCheckData }>(
+      `/api/social/share/${encodeURIComponent(token)}/check-isbn/${encodeURIComponent(isbn)}`
+    );
+    return res.result;
+  }
+
   async function reserveGift(token: string, bookId: string): Promise<GiftReservationStatus> {
     const res = await apiRequest<{ ok: true; status: GiftReservationStatus }>(
       `/api/social/share/${encodeURIComponent(token)}/reserve/${encodeURIComponent(bookId)}`,
@@ -276,6 +306,7 @@ export const useSocialStore = defineStore('social', () => {
     detachFamilyMember,
     regenerateToken,
     fetchSharedLibrary,
+    checkIsbnForFriend,
     reserveGift,
     cancelGiftReservation,
     resetState

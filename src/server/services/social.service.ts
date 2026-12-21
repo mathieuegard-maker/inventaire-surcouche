@@ -12,6 +12,8 @@ import type { AuthSessionContext } from './auth.service';
 import type { HouseholdActivityService } from './household-activity.service';
 import type { FamilyDetachPolicy } from '../../shared/types/domain.types';
 import { AppError } from '../middleware/error.middleware';
+import { isbnUtil } from '../../shared/bibliographic/isbn.util';
+import type { ParentIntegralRef, RelatedOwnershipHint } from '../../shared/types/domain.types';
 
 export type GiftReservationStatus = 'available' | 'reserved_by_me' | 'reserved_by_other';
 
@@ -100,6 +102,29 @@ export interface SharedLibraryPayload {
   canReserveGifts: boolean;
   alreadyFriend: boolean;
   books: SharedBookView[];
+}
+
+export interface SharedIsbnCheckPayload {
+  isbn13: string;
+  isOwnLibrary: boolean;
+  canReserveGifts: boolean;
+  found: boolean;
+  ownerUsername: string;
+  book: {
+    id: string;
+    title: string;
+    seriesName: string | null;
+    volumeLabel: string | null;
+    isIntegral: boolean;
+    includedVolumes: string[];
+    authors: string[];
+    coverUrl: string | null;
+    ownershipStatus: 'owned' | 'wish' | 'none';
+    isLent: boolean;
+    ownedViaIntegral: ParentIntegralRef | null;
+    relatedOwnership: RelatedOwnershipHint | null;
+    giftReservation: GiftReservationStatus | null;
+  } | null;
 }
 
 function generateShareCode(prefix: 'FAM' | 'PUB'): string {
@@ -768,6 +793,85 @@ export class SocialService {
       canReserveGifts,
       alreadyFriend,
       books
+    };
+  }
+
+  /**
+   * Vérifie en lecture seule si un ami possède un livre scanné (ISBN-13) :
+   * gère aussi les autres éditions et intégrales, sans jamais exposer étagère,
+   * note de lecture, nom d'emprunteur ni réservation au propriétaire (anti-spoiler).
+   */
+  async checkIsbnForSharedLibrary(
+    token: string,
+    rawIsbn: string,
+    viewerAuth: AuthSessionContext | null
+  ): Promise<SharedIsbnCheckPayload> {
+    const cleanToken = extractTokenCode(token);
+    const lib = this.libraryRepo.findByFriendShareToken(cleanToken);
+    if (!lib) {
+      throw new AppError(404, 'SHARED_LIBRARY_NOT_FOUND', 'Bibliothèque introuvable ou lien révoqué.');
+    }
+
+    const isbn13 = isbnUtil.normalizeToIsbn13(rawIsbn);
+    if (!isbn13) {
+      throw new AppError(400, 'INVALID_ISBN', 'Code-barres ISBN-13 invalide.');
+    }
+
+    const isOwnLibrary = Boolean(viewerAuth && viewerAuth.libraryId === lib.id);
+    const canReserveGifts = Boolean(viewerAuth && !isOwnLibrary);
+    const ownerUsername = this.libraryRepo.mapUsernamesByIds([lib.owner_user_id]).get(lib.owner_user_id) ?? '';
+
+    const resolved = await this.ingestionService.resolveIsbns({
+      rawIsbns: [isbn13],
+      channel: 'barcode_simple',
+      action: 'preview',
+      userId: viewerAuth?.userId ?? 'anon-share',
+      libraryId: lib.id,
+      skipActivityLog: true
+    });
+
+    const first = resolved.results[0];
+    if (!first || !first.found || !first.book) {
+      return {
+        isbn13,
+        isOwnLibrary,
+        canReserveGifts,
+        found: false,
+        ownerUsername,
+        book: null
+      };
+    }
+
+    const b = first.book;
+    let giftReservation: GiftReservationStatus | null = null;
+    if (b.ownershipStatus === 'wish' && canReserveGifts && viewerAuth) {
+      const existing = this.socialRepo.findReservation(lib.id, b.id);
+      if (!existing) giftReservation = 'available';
+      else if (existing.reserved_by_user_id === viewerAuth.userId) giftReservation = 'reserved_by_me';
+      else giftReservation = 'reserved_by_other';
+    }
+
+    return {
+      isbn13,
+      isOwnLibrary,
+      canReserveGifts,
+      found: true,
+      ownerUsername,
+      book: {
+        id: b.id,
+        title: b.title,
+        seriesName: b.seriesName,
+        volumeLabel: b.volumeLabel,
+        isIntegral: b.isIntegral,
+        includedVolumes: b.includedVolumes,
+        authors: b.authors,
+        coverUrl: b.coverUrl,
+        ownershipStatus: b.ownershipStatus,
+        isLent: Boolean(b.activeLoan),
+        ownedViaIntegral: b.ownedViaIntegral ?? null,
+        relatedOwnership: b.relatedOwnership ?? null,
+        giftReservation
+      }
     };
   }
 
